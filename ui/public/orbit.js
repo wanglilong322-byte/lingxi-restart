@@ -1,4 +1,4 @@
-// Luminous orbit ribbon adapted from R4 Orbit.jsx, harmonized with active LX-B1 skin CSS vars.
+// 轻量轨道光带，色值实时跟随当前数字生命主题（--beam / --accent / --hot）。
 function parseHexRgb(raw, fallback) {
   const s = String(raw || "").trim();
   const m = s.match(/^#([0-9a-f]{6})$/i);
@@ -16,13 +16,13 @@ export function mountOrbit(canvas) {
   let t = 0;
 
   function paletteFor(p) {
-    const cs = getComputedStyle(document.body);
-    const tone = parseHexRgb(cs.getPropertyValue("--tone"), [136, 233, 252]);
-    const alt = parseHexRgb(cs.getPropertyValue("--alt-beam"), [130, 186, 255]);
-    const warn = parseHexRgb(cs.getPropertyValue("--warning"), [239, 189, 139]);
-    if (p === "interrupted") return warn;
-    if (p === "thinking") return alt;
-    return tone;
+    const cs = getComputedStyle(document.documentElement);
+    const beam = parseHexRgb(cs.getPropertyValue("--beam"), [36, 222, 239]);
+    const accent = parseHexRgb(cs.getPropertyValue("--accent"), [152, 235, 255]);
+    const hot = parseHexRgb(cs.getPropertyValue("--hot"), [255, 179, 100]);
+    if (p === "interrupted") return hot;
+    if (p === "thinking") return accent;
+    return beam;
   }
 
   function draw(now) {
@@ -55,7 +55,7 @@ export function mountOrbit(canvas) {
     const [r, g, b] = paletteFor(phase);
 
     const glow = ctx.createRadialGradient(cx, cy, 1, cx, cy, rect.width * 0.48);
-    glow.addColorStop(0, `rgba(${r},${g},${b},0.3)`);
+    glow.addColorStop(0, `rgba(${r},${g},${b},0.32)`);
     glow.addColorStop(1, `rgba(${r},${g},${b},0)`);
     ctx.fillStyle = glow;
     ctx.fillRect(0, 0, rect.width, rect.height);

@@ -13,19 +13,14 @@ import { HabitMemorySlot, type HabitCategory } from "../slots/memory.ts";
 import { ResultToolRegistry, type ResultToolPlugin } from "../slots/tools.ts";
 import { startOfflineStubServer, type OfflineStubServer } from "./offline-stub.ts";
 
-export const SKIN_IDS = [
-  "tide",
-  "aurora",
-  "ink",
-  "forest",
-  "dusk",
-  "orbit",
-  "sakura",
-  "silk",
-  "eclipse",
+export const THEME_IDS = [
+  "deep-echo",
+  "floating-garden",
+  "city-pulse",
+  "sound-sculpture",
 ] as const;
 
-export type SkinId = (typeof SKIN_IDS)[number];
+export type ThemeId = (typeof THEME_IDS)[number];
 
 export interface ShellServerOptions {
   host?: string;
@@ -36,7 +31,7 @@ export interface ShellServerOptions {
   allowedTier1Actions?: string[];
   auditLogPath?: string;
   habitStorePath?: string;
-  uiPrefsPath?: string;
+  themePrefsPath?: string;
   approvalTimeoutMs?: number;
   runner?: DesktopRunner;
   fallbackRunner?: DesktopRunner;
@@ -75,8 +70,12 @@ const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
   "/mark.svg": { file: "mark.svg", contentType: "image/svg+xml" },
   "/dolphin.js": { file: "dolphin.js", contentType: "text/javascript; charset=utf-8" },
   "/orbit.js": { file: "orbit.js", contentType: "text/javascript; charset=utf-8" },
-  "/skins.js": { file: "skins.js", contentType: "text/javascript; charset=utf-8" },
+  "/themes.js": { file: "themes.js", contentType: "text/javascript; charset=utf-8" },
   "/app.js": { file: "app.js", contentType: "text/javascript; charset=utf-8" },
+  "/logos/deep-echo.png": { file: "logos/deep-echo.png", contentType: "image/png" },
+  "/logos/floating-garden.png": { file: "logos/floating-garden.png", contentType: "image/png" },
+  "/logos/city-pulse.png": { file: "logos/city-pulse.png", contentType: "image/png" },
+  "/logos/sound-sculpture.png": { file: "logos/sound-sculpture.png", contentType: "image/png" },
 };
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
@@ -116,27 +115,27 @@ function loadRecentAudit(auditLogPath: string, limit = 50): AuditLogEntry[] {
   return lines.slice(-limit).map((line) => JSON.parse(line) as AuditLogEntry);
 }
 
-function isSkinId(value: unknown): value is SkinId {
-  return typeof value === "string" && (SKIN_IDS as readonly string[]).includes(value);
+function isThemeId(value: unknown): value is ThemeId {
+  return typeof value === "string" && (THEME_IDS as readonly string[]).includes(value);
 }
 
-function loadSavedSkin(uiPrefsPath: string): SkinId {
-  if (!fs.existsSync(uiPrefsPath)) {
-    return "tide";
+function loadSavedTheme(themePrefsPath: string): ThemeId {
+  if (!fs.existsSync(themePrefsPath)) {
+    return "deep-echo";
   }
   try {
-    const parsed = JSON.parse(fs.readFileSync(uiPrefsPath, "utf8")) as { skin?: unknown };
-    return isSkinId(parsed.skin) ? parsed.skin : "tide";
+    const parsed = JSON.parse(fs.readFileSync(themePrefsPath, "utf8")) as { theme?: unknown };
+    return isThemeId(parsed.theme) ? parsed.theme : "deep-echo";
   } catch {
-    return "tide";
+    return "deep-echo";
   }
 }
 
-function saveSkin(uiPrefsPath: string, skin: SkinId): void {
-  fs.mkdirSync(path.dirname(uiPrefsPath), { recursive: true });
+function saveTheme(themePrefsPath: string, theme: ThemeId): void {
+  fs.mkdirSync(path.dirname(themePrefsPath), { recursive: true });
   fs.writeFileSync(
-    uiPrefsPath,
-    `${JSON.stringify({ skin, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+    themePrefsPath,
+    `${JSON.stringify({ theme, updatedAt: new Date().toISOString() }, null, 2)}\n`,
     "utf8",
   );
 }
@@ -152,10 +151,10 @@ export async function createShellServer(
   const allowedApps = options.allowedApps ?? [];
   const allowedTier1Actions = options.allowedTier1Actions ?? ["click", "set-value", "focus", "scroll"];
   const auditLogPath = options.auditLogPath ?? path.join(projectRoot, "logs", "shell-audit.jsonl");
-  const uiPrefsPath = options.uiPrefsPath ?? path.join(projectRoot, "data", "ui-prefs.json");
+  const themePrefsPath = options.themePrefsPath ?? path.join(projectRoot, "data", "theme-prefs.json");
   const approvalTimeoutMs = options.approvalTimeoutMs ?? 30_000;
 
-  let activeSkin: SkinId = loadSavedSkin(uiPrefsPath);
+  let activeTheme: ThemeId = loadSavedTheme(themePrefsPath);
 
   const primaryRunner = options.runner ?? new AgentDesktopClient();
   const handRouter = new DesktopHandRouter({
@@ -292,8 +291,8 @@ export async function createShellServer(
           resultTools: resultToolNames,
           hands: handRouter.listHands(),
           ui: {
-            skin: activeSkin,
-            skins: SKIN_IDS,
+            theme: activeTheme,
+            themes: THEME_IDS,
           },
           duplex: duplexSlot.getStats(),
           memory: {
@@ -320,21 +319,21 @@ export async function createShellServer(
         return;
       }
 
-      if (req.method === "GET" && pathname === "/api/ui/skin") {
-        sendJson(res, 200, { ok: true, skin: activeSkin, skins: SKIN_IDS });
+      if (req.method === "GET" && pathname === "/api/ui/theme") {
+        sendJson(res, 200, { ok: true, theme: activeTheme, themes: THEME_IDS });
         return;
       }
 
-      if (req.method === "POST" && pathname === "/api/ui/skin") {
+      if (req.method === "POST" && pathname === "/api/ui/theme") {
         const body = await readJsonBody(req);
-        if (!isSkinId(body.skin)) {
-          sendJson(res, 400, { ok: false, error: "INVALID_SKIN", allowed: SKIN_IDS });
+        if (!isThemeId(body.theme)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_THEME", allowed: THEME_IDS });
           return;
         }
-        activeSkin = body.skin;
-        saveSkin(uiPrefsPath, activeSkin);
-        broadcast("skin_changed", { skin: activeSkin });
-        sendJson(res, 200, { ok: true, skin: activeSkin });
+        activeTheme = body.theme;
+        saveTheme(themePrefsPath, activeTheme);
+        broadcast("theme_changed", { theme: activeTheme });
+        sendJson(res, 200, { ok: true, theme: activeTheme });
         return;
       }
 

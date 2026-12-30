@@ -4,13 +4,13 @@ import fs from "node:fs";
 import path from "node:path";
 import { AgentDesktopClient } from "../src/desktop/agent-desktop-client.ts";
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
-import { createShellServer, SKIN_IDS } from "../src/shell/server.ts";
+import { createShellServer, THEME_IDS } from "../src/shell/server.ts";
 import { createObsidianExampleTool } from "../examples/obsidian-tool.ts";
 
 const PROJECT_ROOT = "F:\\新灵犀-新起跑";
 const AUDIT_LOG_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-audit.jsonl");
 const HABIT_STORE_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-habits.json");
-const UI_PREFS_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-ui-prefs.json");
+const THEME_PREFS_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-theme-prefs.json");
 const OBSIDIAN_SANDBOX = path.join(PROJECT_ROOT, "data", "obsidian-sandbox");
 const TARGET_SCRIPT = path.join(PROJECT_ROOT, "scripts", "harmless-target.ps1");
 const TARGET_TITLE = "LingxiGateTestTarget";
@@ -96,7 +96,7 @@ async function main(): Promise<void> {
   fs.mkdirSync(path.dirname(AUDIT_LOG_PATH), { recursive: true });
   fs.writeFileSync(AUDIT_LOG_PATH, "", "utf8");
   fs.rmSync(HABIT_STORE_PATH, { force: true });
-  fs.rmSync(UI_PREFS_PATH, { force: true });
+  fs.rmSync(THEME_PREFS_PATH, { force: true });
 
   const client = new AgentDesktopClient();
   const exampleGate = new HardPermissionGate({
@@ -119,7 +119,7 @@ async function main(): Promise<void> {
     allowedTier1Actions: ["click", "set-value", "focus", "scroll"],
     auditLogPath: AUDIT_LOG_PATH,
     habitStorePath: HABIT_STORE_PATH,
-    uiPrefsPath: UI_PREFS_PATH,
+    themePrefsPath: THEME_PREFS_PATH,
     approvalTimeoutMs: 10_000,
     runner: client,
     resultTools: [obsidianPlugin],
@@ -175,19 +175,36 @@ async function main(): Promise<void> {
   })();
 
   try {
-    // 1. Dynamic Island + 9-Skin UI Assets & Status
-    for (const asset of ["/", "/style.css", "/mark.svg", "/dolphin.js", "/orbit.js", "/skins.js", "/app.js"]) {
+    // 1. Digital Life 4-Theme UI Assets & Status
+    for (const asset of [
+      "/",
+      "/style.css",
+      "/orbit.js",
+      "/themes.js",
+      "/app.js",
+      "/logos/deep-echo.png",
+      "/logos/floating-garden.png",
+      "/logos/city-pulse.png",
+      "/logos/sound-sculpture.png",
+    ]) {
       const r = await fetch(`${shell.url}${asset}`);
       assert.equal(r.status, 200, `Expected 200 for ${asset}`);
       if (asset === "/") {
         const html = await r.text();
-        assert.ok(html.includes("island-card"));
-        assert.ok(html.includes("skin-canvas"));
-        assert.ok(html.includes("skin-picker"));
+        assert.ok(html.includes("ambient-canvas"));
+        assert.ok(html.includes("edge-strip"));
+        assert.ok(html.includes("island-drawer"));
+        assert.ok(html.includes("brand-logo"));
+        assert.ok(html.includes("theme-picker"));
         assert.ok(html.includes("orbit-canvas"));
         assert.ok(html.includes("approval-modal"));
+        assert.equal(html.includes("skins.js"), false);
+        assert.equal(html.includes("skin-picker"), false);
       }
     }
+    assert.equal((await fetch(`${shell.url}/skins.js`)).status, 404);
+    assert.equal((await fetch(`${shell.url}/api/ui/skin`)).status, 404);
+
     const statusRes = await fetch(`${shell.url}/api/status`);
     const statusJson = (await statusRes.json()) as Record<string, unknown>;
     assert.deepEqual(statusJson.activeTools, [
@@ -197,17 +214,17 @@ async function main(): Promise<void> {
     ]);
     assert.equal("apiKey" in (statusJson.llm as Record<string, unknown>), false);
 
-    // 2. Cycle ALL 9 skins + verify persistence + invalid skin 400
-    const badSkin = await postJson(`${shell.url}/api/ui/skin`, { skin: "not-a-skin" });
-    assert.equal(badSkin.status, 400);
-    for (const skin of SKIN_IDS) {
-      const switched = await postJson(`${shell.url}/api/ui/skin`, { skin });
+    // 2. Cycle ALL 4 Digital Life themes + verify persistence + invalid theme 400
+    const badTheme = await postJson(`${shell.url}/api/ui/theme`, { theme: "not-a-theme" });
+    assert.equal(badTheme.status, 400);
+    for (const theme of THEME_IDS) {
+      const switched = await postJson(`${shell.url}/api/ui/theme`, { theme });
       assert.equal(switched.status, 200);
-      assert.equal(switched.json.skin, skin);
-      const saved = JSON.parse(fs.readFileSync(UI_PREFS_PATH, "utf8")) as { skin: string };
-      assert.equal(saved.skin, skin);
-      const readBack = (await (await fetch(`${shell.url}/api/ui/skin`)).json()) as { skin: string };
-      assert.equal(readBack.skin, skin);
+      assert.equal(switched.json.theme, theme);
+      const saved = JSON.parse(fs.readFileSync(THEME_PREFS_PATH, "utf8")) as { theme: string };
+      assert.equal(saved.theme, theme);
+      const readBack = (await (await fetch(`${shell.url}/api/ui/theme`)).json()) as { theme: string };
+      assert.equal(readBack.theme, theme);
     }
 
     // 3. Duplex frame-diff dedup & interrupt
@@ -312,16 +329,16 @@ async function main(): Promise<void> {
     const counter2 = await readCounter(shell.url, win.id);
     assert.equal(counter2.name, "Clicks: 2");
 
-    const skinChangedEvents = sseEvents.filter((e) => e.event === "skin_changed").length;
-    assert.equal(skinChangedEvents, SKIN_IDS.length);
+    const themeChangedEvents = sseEvents.filter((e) => e.event === "theme_changed").length;
+    assert.equal(themeChangedEvents, THEME_IDS.length);
 
     console.log(
       JSON.stringify(
         {
           ok: true,
           shellUrl: shell.url,
-          skinsVerified: SKIN_IDS.length,
-          skinChangedSseEvents: skinChangedEvents,
+          themesVerified: THEME_IDS.length,
+          themeChangedSseEvents: themeChangedEvents,
           activeTools: shell.activeTools,
           duplex: {
             framesAccepted: (fr3.json.stats as { keyframesAccepted: number }).keyframesAccepted,
@@ -351,7 +368,7 @@ async function main(): Promise<void> {
     await sseTask;
     await shell.close();
     fs.rmSync(HABIT_STORE_PATH, { force: true });
-    fs.rmSync(UI_PREFS_PATH, { force: true });
+    fs.rmSync(THEME_PREFS_PATH, { force: true });
     if (!targetProc.killed && targetProc.exitCode === null) {
       targetProc.kill("SIGKILL");
     }

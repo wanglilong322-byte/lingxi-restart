@@ -2,7 +2,7 @@
 
 ## 1. 产品北极星
 **灵犀就是 Pi，Pi 就是灵犀**。本项目在 `F:\新灵犀-新起跑\` 独立演进，彻底与老仓及历史赛马解耦：
-- **桌面交互**：呼出式**灵动岛浮窗**（集成 LX-B1 质感与 9 套实时皮肤），摒弃繁琐表单与僵硬一问一答。
+- **桌面交互**：呼出式**灵犀数字生命浮窗**（深海回响 / 浮游之庭 / 城市脉络 0.6.5 / 声音雕塑 0.7.6 四套外观与独立 logo），摒弃繁琐表单与僵硬一问一答。
 - **核心通道**：**实时双工流** — 语音可随时打断（联动 `session.abort()` 与播报停顿），看屏经帧差去重只传关键帧。
 - **任务目标**：**一句话直接拿结果** — 批量/文件等任务走通用 `tools` 插件扩展提速；界面操控与结果核验走桌面底座。
 
@@ -11,7 +11,7 @@
 - **桌面控制单一契约**：`src/desktop/contract.ts` 统一定义 `DesktopRunner`、`DesktopEnvelope` 与 `DesktopHandRouter`：
   - **主力右手**：`vercel-labs/agent-desktop` v1.4.1（Rust，Apache-2.0），通过 Windows UIA `snapshot ref` 无头操控，默认不抢鼠标与焦点。
   - **预留备用手插槽**：`DesktopHandRouter.fallback` 留空预留，不提前混入 MiniSkydive；未来遇自绘界面/纯像素场景时按需补位。
-- **UI 壳与九套皮肤**：只读借鉴 `LX-B1` 的灵动岛质感与 9 套程序化 Canvas 皮肤（`tide` 深海水母、`aurora` 极光雪峰、`ink` 烟雨山水、`forest` 林间流萤、`dusk` 落日风帆、`orbit` 星河漫游、`sakura` 樱吹雪、`eclipse` 鎏金引力、`silk` 云上流绢）及 `R4` 轻量动效/票据打断思路，零新增重依赖。
+- **UI 壳与四套数字生命外观**：只读参考 `灵犀数字生命-20261228` 的四套设计与各自 MIT 授权 logo（`deep-echo` 深海回响、`floating-garden` 浮游之庭、`city-pulse` 城市脉络 0.6.5 俯冲版、`sound-sculpture` 声音雕塑 0.7.6 回响版），提供边缘光条、浮窗抽屉、程序化 2D Canvas 动景与本地持久化（`data/theme-prefs.json`），零新增重依赖。
 
 ## 3. Harness 外层三插槽（`src/slots/`）
 1. **`duplex`（实时双工流）**：维护单调递增 `generation` 票据；`interrupt()` 一键停播并触发 `session.abort()`；`ingestFrame()` 做归一化 L1 帧差去重与保活节奏控制，只放行关键帧。
@@ -22,12 +22,12 @@
 由于 `Pi` 扩展在进程内运行且无沙箱隔离，所有 `Harness → DesktopRunner` 调用必过 `src/gate/hard-gate.ts`：
 - **Tier 0 只读放行**：`snapshot`、`list-windows`、`status`、`find`、`get` 等默认放行。
 - **Tier 1 白名单 + 审计日志**：常规 UI 动作需同时命中 `allowedTier1Actions` 与 `allowedApps`/`allowedWindows`，并实时写入 JSONL 审计日志与 SSE。
-- **Tier 2 高危本地硬确认**：关应用、系统级表面、剪贴板写入、`--headed`、危险按键及所有未识别命令默认拦截，须经灵动岛本地确认弹窗显式放行。
+- **Tier 2 高危本地硬确认**：关应用、系统级表面、剪贴板写入、`--headed`、危险按键及所有未识别命令默认拦截，须经浮窗本地确认弹窗显式放行。
 - **硬底线精简原则**：仅拦截真实密钥正则（`sk-...` / `AIza...` / `ghp_...` / 私钥头）与受保护路径（`.env.local`、`lingxi-agi`、`新灵犀开发\源码`），不堆砌泛化敏感词拦截。
 
 ## 5. 里程碑与验收口径
 - **Phase 1（已完成）**：双底座验证 + 硬权限闸门 + 端到端无头 `snapshot ref → click → verify` 闭环。
 - **Phase 2（已完成）**：零构建灵犀 UI 壳 + 本地确认弹窗 + 离线 OpenAI SSE 回放通道。
 - **Phase 3（已完成）**：立项对齐、`DesktopRunner` 契约收口、三插槽可运行骨架。
-- **Phase 4（当前）**：套入 LX-B1 灵动岛设计与 9 套实时换肤（含本地持久化）+ 通用 `tools` 插槽清理。
-- **验收铁律**：硬边界零越界、本机实测全绿、9 套皮肤实时切换与持久化验证通过、零孤儿进程；未填真 Key 的云端推理项诚实标注 `未验证`。
+- **Phase 4（当前）**：套入灵犀数字生命 4 套设计（深海回响 / 浮游之庭 / 城市脉络 / 声音雕塑）及 logo、动景、持久化与通用 `tools` 插槽清理。
+- **验收铁律**：硬边界零越界、本机实测全绿、4 套外观实时切换与持久化验证通过、零孤儿进程；未填真 Key 的云端推理项诚实标注 `未验证`。

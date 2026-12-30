@@ -1,23 +1,20 @@
 import { mountOrbit } from "/orbit.js";
 import {
-  DAYTIME_SKINS,
-  SKIN_IDS,
-  applySkin,
-  createSceneRenderer,
-  sampleSkinThumbnail,
-  themes,
-} from "/skins.js";
+  THEME_IDS,
+  THEMES,
+  applyTheme,
+  createAmbientRenderer,
+  renderThemePreview,
+} from "/themes.js";
 
-const SKIN_STORAGE_KEY = "lingxi.skin";
+const THEME_STORAGE_KEY = "lingxi.theme";
 const el = (id) => document.getElementById(id);
 const orbit = mountOrbit(el("orbit-canvas"));
-const skinCanvas = el("skin-canvas");
-const renderScene = createSceneRenderer(skinCanvas);
-const prefersReducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches ?? false;
+const ambient = createAmbientRenderer(el("ambient-canvas"));
 
 const state = {
-  skin: "tide",
-  skinBeforePicker: "tide",
+  theme: "deep-echo",
+  themeBeforePicker: "deep-echo",
   selectedWindow: null,
   lastSnapshotId: null,
   lastRefs: [],
@@ -41,36 +38,40 @@ function setRibbon(text) {
   el("prompt-output").textContent = text;
 }
 
-function updateSkinUI(id) {
-  const theme = themes[id];
+function updateThemeUI(id) {
+  const theme = THEMES[id];
   if (!theme) return;
-  el("skin-name").textContent = theme.name;
-  el("current-skin-pill").textContent = theme.name;
-  el("skin-mode-badge").textContent = DAYTIME_SKINS.has(id) ? "浅色" : "深色";
-  for (const btn of el("skin-grid").querySelectorAll("[data-skin-option]")) {
-    const active = btn.getAttribute("data-skin-option") === id;
+  const logo = el("brand-logo");
+  logo.src = theme.logo;
+  logo.dataset.shape = theme.logoShape;
+  el("greeting-text").textContent = theme.greeting;
+  el("current-theme-badge").textContent = theme.name;
+  el("theme-name").textContent = theme.name;
+  el("theme-badge").textContent = theme.badge;
+  for (const btn of el("theme-grid").querySelectorAll("[data-theme-option]")) {
+    const active = btn.getAttribute("data-theme-option") === id;
     btn.setAttribute("aria-checked", String(active));
   }
 }
 
-async function selectSkin(id, { persist = true } = {}) {
-  if (!SKIN_IDS.includes(id)) return false;
-  applySkin(id);
-  state.skin = id;
-  updateSkinUI(id);
+async function selectTheme(id, { persist = true } = {}) {
+  if (!THEME_IDS.includes(id)) return false;
+  applyTheme(id);
+  ambient.setTheme(id);
+  state.theme = id;
+  updateThemeUI(id);
   try {
-    localStorage.setItem(SKIN_STORAGE_KEY, id);
+    localStorage.setItem(THEME_STORAGE_KEY, id);
   } catch {
     // ignore storage quota errors
   }
-  renderScene(performance.now() * 0.001, prefersReducedMotion);
   if (persist) {
-    el("skin-save-status").textContent = `已切换并保存：${themes[id].name}`;
+    el("theme-save-status").textContent = `已切换并保存：${THEMES[id].name}`;
     try {
-      await fetch("/api/ui/skin", {
+      await fetch("/api/ui/theme", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ skin: id }),
+        body: JSON.stringify({ theme: id }),
       });
     } catch {
       // keep localStorage state even if offline
@@ -79,74 +80,84 @@ async function selectSkin(id, { persist = true } = {}) {
   return true;
 }
 
-function buildSkinPicker() {
-  const grid = el("skin-grid");
+function buildThemePicker() {
+  const grid = el("theme-grid");
   grid.innerHTML = "";
-  for (const id of SKIN_IDS) {
-    const theme = themes[id];
+  for (const id of THEME_IDS) {
+    const theme = THEMES[id];
     const btn = document.createElement("button");
     btn.type = "button";
-    btn.className = "skin-option";
+    btn.className = "theme-option";
     btn.setAttribute("role", "radio");
-    btn.setAttribute("data-skin-option", id);
-    btn.setAttribute("aria-checked", String(id === state.skin));
+    btn.setAttribute("data-theme-option", id);
+    btn.setAttribute("aria-checked", String(id === state.theme));
 
-    const thumb = document.createElement("canvas");
-    thumb.className = "skin-thumb";
-    thumb.width = 240;
-    thumb.height = 108;
-    sampleSkinThumbnail(id, thumb, 2.6);
+    const previewWrap = document.createElement("div");
+    previewWrap.className = "theme-preview-wrap";
+
+    const canvas = document.createElement("canvas");
+    canvas.className = "theme-preview-canvas";
+    canvas.width = 280;
+    canvas.height = 158;
+    renderThemePreview(id, canvas, 2.4);
+
+    const miniLogo = document.createElement("img");
+    miniLogo.className = "theme-mini-logo";
+    miniLogo.src = theme.logo;
+    miniLogo.alt = theme.name;
+    previewWrap.append(canvas, miniLogo);
 
     const meta = document.createElement("div");
-    meta.className = "skin-meta";
-    const name = document.createElement("span");
-    name.textContent = theme.name;
+    meta.className = "theme-option-meta";
+    const copy = document.createElement("div");
+    const title = document.createElement("b");
+    title.textContent = theme.name;
+    const sub = document.createElement("small");
+    sub.textContent = theme.subtitle;
+    copy.append(title, sub);
     const radio = document.createElement("i");
-    radio.className = "skin-radio";
-    meta.append(name, radio);
+    radio.className = "theme-radio";
+    meta.append(copy, radio);
 
-    btn.append(thumb, meta);
+    btn.append(previewWrap, meta);
     btn.addEventListener("click", () => {
-      selectSkin(id, { persist: true });
+      selectTheme(id, { persist: true });
     });
     grid.append(btn);
   }
 }
 
-function startSceneLoop() {
-  const start = performance.now();
-  function frame(now) {
-    requestAnimationFrame(frame);
-    if (document.hidden) return;
-    renderScene((now - start) * 0.001, prefersReducedMotion);
-  }
-  renderScene(0, prefersReducedMotion);
-  requestAnimationFrame(frame);
-}
-
-function toggleSkinPicker(forceOpen) {
-  const picker = el("skin-picker");
-  const btn = el("btn-toggle-skins");
+function toggleThemePicker(forceOpen) {
+  const picker = el("theme-picker");
+  const btn = el("btn-toggle-themes");
   const open = typeof forceOpen === "boolean" ? forceOpen : picker.classList.contains("hidden");
   if (open) {
-    state.skinBeforePicker = state.skin;
+    state.themeBeforePicker = state.theme;
     picker.classList.remove("hidden");
-    el("skin-save-status").textContent = "点击皮肤即时预览并保存到本项目";
+    el("theme-save-status").textContent = "点击切换即时生效并持久化至本项目";
   } else {
     picker.classList.add("hidden");
   }
   btn.setAttribute("aria-expanded", String(open));
 }
 
+function toggleEdgeFold() {
+  const drawer = el("island-drawer");
+  const folded = drawer.classList.toggle("drawer-folded");
+  el("edge-strip").setAttribute("aria-expanded", String(!folded));
+}
+
 function updateDuplexUI(stats) {
   if (!stats) return;
   const phase = stats.phase || "idle";
+  const energy = phase === "listening" ? 0.55 : phase === "thinking" ? 0.72 : phase === "interrupted" ? 0.8 : 0.14;
   el("phase-label").textContent = phaseLabels[phase] || phase;
   el("duplex-phase-badge").textContent = phase;
   el("duplex-gen").textContent = String(stats.generation ?? 0);
   el("duplex-frames").textContent = `${stats.totalFrames ?? 0} / ${stats.keyframesAccepted ?? 0}`;
   el("duplex-dedup").textContent = `${Math.round((stats.dedupRatio ?? 0) * 100)}%`;
-  orbit.setState(phase, phase === "listening" ? 0.55 : phase === "thinking" ? 0.7 : 0.15);
+  orbit.setState(phase, energy);
+  ambient.setState(phase, energy);
 }
 
 function renderAudit() {
@@ -199,12 +210,12 @@ function renderMemory(memory) {
     actions.style.display = "flex";
     actions.style.gap = "4px";
     const okBtn = document.createElement("button");
-    okBtn.className = "pill primary";
+    okBtn.className = "chrome-btn primary";
     okBtn.type = "button";
     okBtn.textContent = "记住";
     okBtn.addEventListener("click", () => confirmHabit(p.id, true));
     const noBtn = document.createElement("button");
-    noBtn.className = "pill";
+    noBtn.className = "chrome-btn";
     noBtn.type = "button";
     noBtn.textContent = "忽略";
     noBtn.addEventListener("click", () => confirmHabit(p.id, false));
@@ -221,7 +232,7 @@ function renderMemory(memory) {
     const txt = document.createElement("span");
     txt.textContent = `[${h.category}] ${h.key}: ${h.summary}`;
     const delBtn = document.createElement("button");
-    delBtn.className = "pill";
+    delBtn.className = "chrome-btn";
     delBtn.type = "button";
     delBtn.textContent = "移除";
     delBtn.addEventListener("click", async () => {
@@ -271,7 +282,7 @@ function renderRefs() {
     info.className = "meta-mono";
     info.textContent = `${r.ref_id} · ${r.role} · ${r.name}`;
     const btn = document.createElement("button");
-    btn.className = "pill";
+    btn.className = "chrome-btn";
     btn.type = "button";
     btn.textContent = "点击";
     btn.addEventListener("click", () => clickRef(r.ref_id));
@@ -324,16 +335,16 @@ async function refreshStatus() {
     ? data.llm.model || data.llm.provider
     : "离线 Stub";
 
-  const savedSkin = data.ui?.skin;
-  if (savedSkin && SKIN_IDS.includes(savedSkin)) {
-    let localSkin = null;
+  const savedTheme = data.ui?.theme;
+  if (savedTheme && THEME_IDS.includes(savedTheme)) {
+    let localTheme = null;
     try {
-      localSkin = localStorage.getItem(SKIN_STORAGE_KEY);
+      localTheme = localStorage.getItem(THEME_STORAGE_KEY);
     } catch {
-      localSkin = null;
+      localTheme = null;
     }
-    const target = localSkin && SKIN_IDS.includes(localSkin) ? localSkin : savedSkin;
-    await selectSkin(target, { persist: target !== savedSkin });
+    const target = localTheme && THEME_IDS.includes(localTheme) ? localTheme : savedTheme;
+    await selectTheme(target, { persist: target !== savedTheme });
   }
 
   updateDuplexUI(data.duplex);
@@ -442,7 +453,8 @@ async function runPrompt(evt) {
   const text = el("prompt-input").value.trim();
   const mode = el("mode-select").value;
   if (!text) return;
-  orbit.setState("thinking", 0.7);
+  orbit.setState("thinking", 0.72);
+  ambient.setState("thinking", 0.65);
   setRibbon(`正在执行 (${mode})…`);
   const res = await fetch("/api/session/prompt", {
     method: "POST",
@@ -535,6 +547,7 @@ function toggleVoice() {
     const transcript = [...e.results].map((r) => r[0].transcript).join("");
     el("prompt-input").value = transcript;
     orbit.setState("listening", 0.6);
+    ambient.setState("listening", 0.5);
   };
   rec.onend = () => {
     state.recognition = null;
@@ -586,34 +599,35 @@ function connectEvents() {
     if (payload.stats) updateDuplexUI(payload.stats);
   });
   es.addEventListener("memory_updated", (e) => renderMemory(JSON.parse(e.data)));
-  es.addEventListener("skin_changed", (e) => {
+  es.addEventListener("theme_changed", (e) => {
     const payload = JSON.parse(e.data);
-    if (payload?.skin && payload.skin !== state.skin) {
-      selectSkin(payload.skin, { persist: false });
+    if (payload?.theme && payload.theme !== state.theme) {
+      selectTheme(payload.theme, { persist: false });
     }
   });
 }
 
-// Immediately apply local persisted skin before first paint
-let initialSkin = "tide";
+// Apply persisted local theme before first paint
+let initialTheme = "deep-echo";
 try {
-  const stored = localStorage.getItem(SKIN_STORAGE_KEY);
-  if (stored && SKIN_IDS.includes(stored)) initialSkin = stored;
+  const stored = localStorage.getItem(THEME_STORAGE_KEY);
+  if (stored && THEME_IDS.includes(stored)) initialTheme = stored;
 } catch {
-  initialSkin = "tide";
+  initialTheme = "deep-echo";
 }
-state.skin = initialSkin;
-applySkin(initialSkin);
-buildSkinPicker();
-updateSkinUI(initialSkin);
-startSceneLoop();
+state.theme = initialTheme;
+applyTheme(initialTheme);
+ambient.setTheme(initialTheme);
+buildThemePicker();
+updateThemeUI(initialTheme);
 
-el("btn-toggle-skins").addEventListener("click", () => toggleSkinPicker());
-el("btn-skin-revert").addEventListener("click", () => selectSkin(state.skinBeforePicker, { persist: true }));
-el("btn-skin-save").addEventListener("click", () => {
-  selectSkin(state.skin, { persist: true });
-  toggleSkinPicker(false);
-  setRibbon(`已保存皮肤：${themes[state.skin].name}`);
+el("edge-strip").addEventListener("click", toggleEdgeFold);
+el("btn-toggle-themes").addEventListener("click", () => toggleThemePicker());
+el("btn-theme-revert").addEventListener("click", () => selectTheme(state.themeBeforePicker, { persist: true }));
+el("btn-theme-done").addEventListener("click", () => {
+  selectTheme(state.theme, { persist: true });
+  toggleThemePicker(false);
+  setRibbon(`已保存外观：${THEMES[state.theme].name}`);
 });
 el("btn-toggle-drawer").addEventListener("click", () => {
   const drawer = el("drawer");
