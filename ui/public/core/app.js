@@ -42,12 +42,23 @@ let state={place:initialPlace,...pref,
  page:detached?'history':'',back:[],filter:'all',menu:'',title:'',id:0,focusId:0,queue:[],log:[],draft:'',intent:'auto',life:false,listening:false,step:0,pinned:false,status:'',revising:0,group:0,scope:true,selected:0,branch:-1,moment:-1,composing:false};
 const s=state;
 
+let navigating=false,initialSynced=false;
 const bridge=createLingxiBridge({
- onStatusChange:()=>{if(s.page==='setting')layers()},
+ onStatusChange:(st)=>{
+  if(!initialSynced&&st?.ui?.theme){
+   initialSynced=true;
+   const serverIdx=THEME_INDEX_BY_ID[st.ui.theme];
+   if(!qTheme&&typeof serverIdx==='number'&&serverIdx<3&&serverIdx!==s.skin){
+    s.follow=false;applySkin(serverIdx);render();wake();
+   }
+  }
+  if(s.page==='setting')layers()
+ },
  onThemeChanged:(themeId)=>{
+  if(navigating)return;
   const idx=THEME_INDEX_BY_ID[themeId];
-  if(idx===3){location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place);return}
-  if(typeof idx==='number'&&idx!==s.skin){s.follow=false;applySkin(idx);render();wake()}
+  if(idx===3){navigating=true;location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place);return}
+  if(typeof idx==='number'&&idx!==s.skin){s.follow=false;applySkin(idx);try{history.replaceState(null,'','/?theme='+THEME_ID_BY_INDEX[idx]+'&place='+encodeURIComponent(s.place))}catch{}render();wake()}
  }
 });
 const ctx={s,skins,thumbs,ico,esc,getTime,native:isNative,detached,bridge};
@@ -1033,8 +1044,15 @@ function act(a,v,ev){
  case 'new':if(s.branch>=0)setBranch(-1);closePages();changeIntent(v||'make');break;
  case 'skin':{
    const next=+v;
-   if(next===3){bridge.setTheme('sound-sculpture').then(()=>{location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place)});break}
-   s.follow=false;applySkin(next);bridge.setTheme(THEME_ID_BY_INDEX[next]);render();wake();break;
+   if(next===3){
+     if(navigating)break;
+     navigating=true;
+     bridge.setTheme('sound-sculpture').finally(()=>{location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place)});
+     break;
+   }
+   s.follow=false;applySkin(next);bridge.setTheme(THEME_ID_BY_INDEX[next]);
+   try{history.replaceState(null,'','/?theme='+THEME_ID_BY_INDEX[next]+'&place='+encodeURIComponent(s.place))}catch{}
+   render();wake();break;
  }
  case 'bridgeObserve':
    bridge.observe('list-windows',[]).then(r=>{

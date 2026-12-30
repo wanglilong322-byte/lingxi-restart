@@ -8,9 +8,14 @@ import {liveMark} from './sign.js';
 import {parts,sections,chapters,states,foot,sheet,mainView,html,button,tool,stamp,drawer,subPage,ribbon,showRows} from './views.js';
 import {createLingxiBridge,THEME_ID_BY_INDEX} from '/bridge.js';
 import {thumbs} from '/core/thumbs.js';
+let navigating=false;
 const bridge=createLingxiBridge({
  onStatusChange:()=>{if(s.page==='settings')sub()},
- onThemeChanged:(themeId)=>{if(themeId!=='sound-sculpture')location.href='/?theme='+encodeURIComponent(themeId)+'&place='+encodeURIComponent(s.mode)}
+ onThemeChanged:(themeId)=>{
+  if(navigating||themeId==='sound-sculpture')return;
+  navigating=true;
+  location.href='/?theme='+encodeURIComponent(themeId)+'&place='+encodeURIComponent(s.mode);
+ }
 });
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],root=document.body,web=window.lxShell;
 const lab=location.hash==='#lab',desktop=!!web,record=web?.role==='records';
@@ -266,8 +271,10 @@ function act(op,v){
  case 'switch-theme':{
   const idx=+v;
   if(idx!==3&&THEME_ID_BY_INDEX[idx]){
+   if(navigating)break;
+   navigating=true;
    const nextId=THEME_ID_BY_INDEX[idx];
-   bridge.setTheme(nextId).then(()=>{location.href='/?theme='+encodeURIComponent(nextId)+'&place='+encodeURIComponent(s.mode)});
+   bridge.setTheme(nextId).finally(()=>{location.href='/?theme='+encodeURIComponent(nextId)+'&place='+encodeURIComponent(s.mode)});
   }
   break;
  }

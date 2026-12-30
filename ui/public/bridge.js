@@ -77,6 +77,8 @@ export function createLingxiBridge(hooks = {}) {
   let cachedStatus = null;
   let pendingApprovalId = null;
   let activePromptCount = 0;
+  let lastLocalTheme = null;
+  let lastLocalThemeAt = 0;
 
   async function resolveApproval(approved) {
     const id = pendingApprovalId;
@@ -121,22 +123,25 @@ export function createLingxiBridge(hooks = {}) {
   }
 
   async function setTheme(themeId) {
-    if (!THEME_ID_BY_INDEX.includes(themeId)) return false;
+    if (!THEME_ID_BY_INDEX.includes(themeId)) return { ok: false, theme: themeId };
+    lastLocalTheme = themeId;
+    lastLocalThemeAt = Date.now();
     try {
       localStorage.setItem("lingxi.theme", themeId);
     } catch {
       // ignore storage quota errors
     }
     try {
-      await fetch("/api/ui/theme", {
+      const res = await fetch("/api/ui/theme", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ theme: themeId }),
       });
+      return { ok: res.ok, theme: themeId };
     } catch {
-      // keep localStorage state
+      // keep localStorage state even if offline
+      return { ok: false, theme: themeId };
     }
-    return true;
   }
 
   async function sendPrompt(promptText) {
@@ -257,7 +262,12 @@ export function createLingxiBridge(hooks = {}) {
     });
     es.addEventListener("theme_changed", (e) => {
       const payload = JSON.parse(e.data);
-      if (payload?.theme) hooks.onThemeChanged?.(payload.theme);
+      const nextTheme = payload?.theme;
+      if (!nextTheme) return;
+      if (nextTheme === lastLocalTheme && Date.now() - lastLocalThemeAt < 2000) {
+        return;
+      }
+      hooks.onThemeChanged?.(nextTheme);
     });
   } catch {
     // ignore SSE init errors
