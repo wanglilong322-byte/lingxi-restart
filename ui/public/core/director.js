@@ -69,20 +69,14 @@ const fall=t=>t**5*(56+t*(-140+t*(120-35*t)));
 export function speedPulse(t){return ease(gate(.33,.674,t))*(1-ease(gate(.674,.91,t)))}
 export function divePose(t,id,a=HOME,b=LANDS[id]){
  if(t<=0)return a.slice();if(t>=1)return b.slice();
- const h=fall(t),align=soft(t/.625),brake=soft(gate(.59,.985,t));
+ const h=fall(t),align=soft(t/.625);
  const drift=turn(bearing(a),bearing(b)),swivel=soft(gate(.008,.82,t));
- const theta=bearing(a)+drift*swivel,sign=Math.sign(drift)||1;
- // Aim at the selected roof first. Tip the sightline up through the last
- // hundred metres so the camera meets the facade instead of piercing it.
+ const theta=bearing(a)+drift*swivel;
  const X=mix(a[3],b[3],align),Z=mix(a[5],b[5],align);
- const y=mix(a[1],b[1],h),lead=[60,148,27][id],Y=mix(a[4],b[4]+lead*(1-brake),soft(t/.662));
- const bankIn=soft(gate(.04,.44,t))*(1-soft(gate(.44,.77,t)));
- const flare=soft(gate(.57,.787,t))*(1-soft(gate(.787,1,t)));
- const r=mix(arm(a),arm(b),h)+[52,57,116][id]*speedPulse(t);
- const breathing=soft(gate(.26,.565,t))*(1-soft(gate(.565,.944,t)));
- const fov=mix(a[6],b[6],brake)+7.45*breathing;
- const roll=a[7]*(1-align)+sign*(3.87*bankIn-1.38*flare);
- return [X+Math.cos(theta)*r,y,Z+Math.sin(theta)*r,X,Y,Z,fov,roll]
+ const y=mix(a[1],b[1],h),Y=mix(a[4],b[4],align);
+ const r=mix(arm(a),arm(b),h);
+ const fov=mix(a[6],b[6],soft(t));
+ return [X+Math.cos(theta)*r,y,Z+Math.sin(theta)*r,X,Y,Z,fov,0]
 }
 export function tourPose(t){
  if(t<=TOUR_LAND)return divePose((t-TOUR_IN)/DIVE_TIME,0,HOME,TOUR_PEARL);
@@ -92,7 +86,7 @@ export function linkPose(a,b,t){
  // Lift over roofs only on a lateral hop, never when cancelling a dive.
  const p=polar(a,b,soft(t)),lift=Math.max(0,745-Math.max(a[1],b[1]));
  const hump=16*t*t*(1-t)*(1-t);
- p[1]+=hump*lift;p[6]+=6.34*hump;p[7]+=clamp((b[2]-a[2])*.004,-2.6,2.6)*hump;
+ p[1]+=hump*lift;p[6]+=3.2*hump;p[7]=0;
  return p
 }
 function fit(a,aspect){
@@ -161,7 +155,7 @@ export function cameraRig(w){
    destination=id<0?(tripBack?fromAbove:home).slice():LANDS[id].slice();
    const same=source.every((v,k)=>Math.abs(v-destination[k])<1e-5);
    if(same){mode='rest';duration=0}
-   else if(tripBack&&prevMode==='dive'){
+   else if(tripBack&&prevMode==='dive'&&!wasFree&&prevProgress<1){
     // Retrace only the distance already flown if Esc arrived mid-dive.
     mode='up';offset=prevProgress;duration=Math.max(.24,REJOIN_TIME*offset)
    }else if(id<0||reset){mode='reset';duration=wasFree||reset?0.95:REJOIN_TIME}
@@ -208,9 +202,9 @@ export function cameraRig(w){
   ctrl.enabled=free;
   const aspect=cam.aspect,form=fit(cur,aspect),r=Math.max(0,Math.min(1,(aspect-.74)/.46));
   if(gateMix>0){
-   // Real lens withdrawal in world space with a slight bank into the drawer.
+   // Real lens withdrawal in world space without horizon roll.
    for(let k=0;k<3;k++)form[k]+=(form[k]-form[k+3])*.108*gateMix;
-   form[6]+=gateMix*2.4;form[7]-=gateMix*1.14
+   form[6]+=gateMix*2.4
   }
   const slide=ease(side);
   if(slide>0&&r>0){
