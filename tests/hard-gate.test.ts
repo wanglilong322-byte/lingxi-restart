@@ -237,6 +237,7 @@ describe("HardPermissionGate and Pi Desktop Harness", () => {
       { command: "type", text: "%APPDATA%\\lingxi-agi\\", targetWindow: "LingxiGateTestTarget" },
       { command: "type", text: "read .env.local", targetWindow: "LingxiGateTestTarget" },
       { command: "type", text: "sk-testsecretkey1234567890", targetWindow: "LingxiGateTestTarget" },
+      { command: "type", text: "sk-ws-H.FAKEORG.0000.FAKETOKEN1234567890", targetWindow: "LingxiGateTestTarget" },
     ];
 
     for (const payload of blockedPayloads) {

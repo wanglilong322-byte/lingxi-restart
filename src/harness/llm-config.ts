@@ -155,6 +155,8 @@ export async function createConfiguredModelRuntime(
   });
 
   if (config.baseUrl) {
+    const isDashScope = /dashscope|qwencloud/i.test(config.baseUrl);
+    const supportsImages = /omni|vl|vision/i.test(config.model);
     modelRuntime.registerProvider(config.provider, {
       baseUrl: config.baseUrl,
       apiKey: config.apiKey || "local-no-key",
@@ -164,7 +166,7 @@ export async function createConfiguredModelRuntime(
           id: config.model,
           name: config.model,
           reasoning: false,
-          input: ["text"],
+          input: supportsImages ? ["text", "image"] : ["text"],
           cost: {
             input: 0,
             output: 0,
@@ -173,6 +175,16 @@ export async function createConfiguredModelRuntime(
           },
           contextWindow: 128000,
           maxTokens: 4096,
+          ...(isDashScope
+            ? {
+                compat: {
+                  supportsStore: false,
+                  supportsDeveloperRole: false,
+                  supportsReasoningEffort: false,
+                  maxTokensField: "max_tokens" as const,
+                },
+              }
+            : {}),
         },
       ],
     });

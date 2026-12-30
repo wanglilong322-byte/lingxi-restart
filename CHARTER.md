@@ -36,4 +36,5 @@
 - **Phase 3（已完成）**：立项对齐、`DesktopRunner` 契约收口、三插槽可运行骨架。
 - **Phase 4（已完成）**：1:1 复刻灵犀数字生命四套原版 WebGL 设计（统一横向海豚 logo、`1 主核 + 4 副核` 跨皮肤共享项目模型、深海回响/浮游之庭 3D 环绕）并桥接后端与通用 `tools` 插槽。
 - **Phase 5（已完成）**：轻量化多代理编排底座（`src/orchestrator/` + `data/board.json` + REST/SSE）、灵犀 Pi 主控 `board_*` 工具、`Codex`/`Antigravity`/`DSH` 只读探测 adapter（含非敏感 `lastProbedAt` 与摘要）、「项目 ↔ 看板」实时联动、assignee 筛选与行内拦截回显，全部 4 套皮肤验收通过。
-- **验收铁律**：硬边界零越界、本机实测全绿、4 套原版 WebGL 场景实机渲染通过且零报错、零孤儿进程；未填真 Key 的云端推理项诚实标注 `未验证`。
+- **Phase 6（已完成）**：`.env.local` 接入阿里云百炼 DashScope `qwen3.8-omni-flash`（补齐 `compat` 参数与带点号 `sk-ws-` 密钥闸门），跑通 `npm run e2e:llm`（`Clicks: 0 -> 1` + Tier 2 拦截）与 `18765` `/api/session/prompt`（`mode: "live"` 实调 `board_list`）。
+- **验收铁律**：硬边界零越界、本机实测全绿、4 套原版 WebGL 场景实机渲染通过且零报错、零孤儿进程；未实测项诚实标注 `未验证`。

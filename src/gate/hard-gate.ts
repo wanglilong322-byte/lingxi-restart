@@ -92,7 +92,7 @@ export const DANGEROUS_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 export const SECRET_PATTERNS: readonly RegExp[] = [
-  /\bsk-[A-Za-z0-9_-]{16,}/,
+  /\bsk-[A-Za-z0-9_.-]{16,}/,
   /\bAIza[0-9A-Za-z_-]{20,}/,
   /\bghp_[0-9A-Za-z]{20,}/,
   /-----BEGIN [A-Z ]*PRIVATE KEY-----/,

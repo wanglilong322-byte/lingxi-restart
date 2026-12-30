@@ -6,7 +6,7 @@
 - 全局规则与硬边界：`AGENTS.md`（≤50 行）
 - 立项方案与插槽设计：`CHARTER.md`
 ## 当前阶段
-**Phase 5 — 灵犀（Pi）主控多代理编排看板闭环（`board_*` 工具 + 只读探测 adapter + 四套皮肤工作进展交互）**
+**Phase 6 — 已接入真实大模型（DashScope `qwen3.8-omni-flash`），`Pi → 硬闸门 → agent-desktop` 与多代理看板实链全绿**
 ## 双手策略（单一契约）
 - 统一经 `src/desktop/contract.ts`（`DesktopRunner` / `DesktopEnvelope`）：主力右手 `agent-desktop` v1.4.1（UIA 无头操控）；预留备用手插槽，不提前混入 MiniSkydive。
 ## 快速命令
