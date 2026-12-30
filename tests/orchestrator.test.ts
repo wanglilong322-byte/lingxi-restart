@@ -2,11 +2,13 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { AdapterRegistry, ReadOnlyProbeAdapter, createDefaultAdapters } from "../src/orchestrator/adapters.ts";
-import { canTransitionTaskStatus, type AdapterDispatchConfirmResult, type AdapterDispatchDraft, type BoardTask } from "../src/orchestrator/contract.ts";
+import { AdapterRegistry, LiveCliAdapter, ReadOnlyProbeAdapter, createDefaultAdapters } from "../src/orchestrator/adapters.ts";
+import { canTransitionTaskStatus, type AdapterDispatchConfirmResult, type AdapterDispatchDraft, type BoardTask, type OrchestratorRunRecord } from "../src/orchestrator/contract.ts";
 import { DispatchDraftManager } from "../src/orchestrator/dispatch.ts";
 import { BOARD_TOOL_NAMES, createBoardResultTools } from "../src/orchestrator/pi-board-tools.ts";
+import { ExternalRunManager, parseStreamLine } from "../src/orchestrator/runner.ts";
 import { KanbanBoardStore } from "../src/orchestrator/store.ts";
+import { createTaskWorktree, inspectWorktreeDiff, removeTaskWorktree } from "../src/orchestrator/worktree.ts";
 import { createShellServer } from "../src/shell/server.ts";
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
 import { createLingxiHarness } from "../src/harness/pi-session.ts";
@@ -125,7 +127,7 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
       assert.equal(tCase.assignee, "codex");
       store.remove(tCase.id);
       assert.equal(store.list({ status: "running" }).length, 1);
-      assert.deepEqual(store.counts(), { queued: 1, running: 1, blocked: 0, done: 0 });
+      assert.deepEqual(store.counts(), { queued: 1, running: 1, review: 0, blocked: 0, done: 0 });
 
       // Persistence reload check
       const reloaded = new KanbanBoardStore({ storePath: TMP_BOARD });
@@ -723,6 +725,211 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
     } finally {
       controller.abort();
       await sseReader;
+      await shell.close();
+      cleanup(TMP_HTTP_BOARD);
+      cleanup(TMP_AUDIT);
+    }
+  });
+
+  it("Test 9: WorktreeManager isolates task edits, inspects diff, removes worktree/branch, and blocks traversal", async () => {
+    const wt = await createTaskWorktree(PROJECT_ROOT, "t9-worktree-demo");
+    const markerFile = path.join(wt.worktreePath, "wt-isolation-marker.txt");
+    try {
+      assert.ok(fs.existsSync(wt.worktreePath));
+      assert.ok(wt.branch.startsWith("lx/task-"));
+      assert.ok(wt.baseCommit.length >= 4);
+
+      fs.writeFileSync(markerFile, "isolated edit\n", "utf8");
+      // Main working tree must stay completely untouched
+      assert.equal(fs.existsSync(path.join(PROJECT_ROOT, "wt-isolation-marker.txt")), false);
+
+      const diff = await inspectWorktreeDiff(wt.worktreePath, wt.baseCommit);
+      assert.equal(diff.hasChanges, true);
+      assert.ok(diff.changedFiles.some((f) => f.includes("wt-isolation-marker.txt")));
+
+      // Path-traversal guard must refuse paths outside .worktrees/
+      const badRm = await removeTaskWorktree(PROJECT_ROOT, path.join(PROJECT_ROOT, "src"), "main");
+      assert.equal(badRm.ok, false);
+      assert.equal(badRm.error, "PATH_OUTSIDE_WORKTREES_ROOT");
+    } finally {
+      const removed = await removeTaskWorktree(PROJECT_ROOT, wt.worktreePath, wt.branch);
+      assert.equal(removed.ok, true);
+      assert.equal(fs.existsSync(wt.worktreePath), false);
+    }
+  });
+
+  it("Test 10: LiveCliAdapter + ExternalRunManager enforce preview/confirm, stream-json review gate, failure blocked, and cancel", async () => {
+    cleanup(TMP_BOARD);
+    const mockScript = path.join(PROJECT_ROOT, "logs", "test-mock-cli-agent.mjs");
+    fs.writeFileSync(
+      mockScript,
+      [
+        'const mode = process.argv[2] || "ok";',
+        'if (mode === "sleep") {',
+        '  console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "sleeping..." }] } }));',
+        '  setTimeout(() => process.exit(0), 15000);',
+        '} else if (mode === "fail") {',
+        '  console.error("mock boom");',
+        '  process.exit(2);',
+        '} else {',
+        '  console.log(JSON.stringify({ type: "assistant", message: { content: [{ type: "text", text: "working on task" }] } }));',
+        '  console.log(JSON.stringify({ type: "result", result: "MOCK_DONE_OK" }));',
+        '  process.exit(0);',
+        '}',
+      ].join("\n"),
+      "utf8",
+    );
+
+    assert.equal(parseStreamLine('{"type":"result","result":"hello"}').isResult, true);
+    assert.equal(parseStreamLine('{"item":{"text":"codex step"}}').text, "codex step");
+    assert.equal(
+      parseStreamLine('{"event":"result","result":{"status":"SUCCESS","response":"LINGXI_OK\\n"}}').text,
+      "LINGXI_OK",
+    );
+    assert.equal(
+      parseStreamLine('{"event":"step_update","step_update":{"step_type":"agent_response","text_delta":"hi"}}').text,
+      "hi",
+    );
+
+    const boardStore = new KanbanBoardStore({ storePath: TMP_BOARD });
+    const runEvents: OrchestratorRunRecord[] = [];
+    const runManager = new ExternalRunManager({
+      onRunUpdate: (r) => runEvents.push(r),
+      onTaskTransition: (taskId, patch) => {
+        boardStore.update(taskId, patch);
+      },
+    });
+
+    let scriptMode = "ok";
+    const adapter = new LiveCliAdapter({
+      id: "antigravity",
+      name: "Antigravity",
+      repoRoot: PROJECT_ROOT,
+      runManager,
+      resolveBinary: () => process.execPath,
+      targetBoundary: "test boundary",
+      fallbackProbeDetail: "missing",
+      buildCommand: (bin) => ({ command: bin, args: [mockScript, scriptMode] }),
+    });
+    const registry = new AdapterRegistry([adapter]);
+    await registry.probeAll();
+    const dispatchManager = new DispatchDraftManager({ adapterRegistry: registry, boardStore });
+    const tools = createBoardResultTools({ boardStore, adapterRegistry: registry, dispatchManager, runManager });
+    const previewTool = tools.find((t) => t.name === "board_dispatch_preview")!;
+    const inspectTool = tools.find((t) => t.name === "board_inspect_run")!;
+
+    try {
+      // Direct unconfirmed dispatch MUST be refused
+      const direct = await adapter.dispatch({ taskId: "x", title: "direct", projectId: "p" });
+      assert.equal(direct.accepted, false);
+
+      // 1) Success flow: preview -> confirm -> running -> review -> inspect -> approve(done)
+      const task = boardStore.create({ title: "Mock live ok", projectId: "p1", assignee: "antigravity" });
+      const previewOut = JSON.parse(
+        (await previewTool.execute({ taskId: task.id, executionMode: "read-only" })).text,
+      ) as { ok: boolean; draft: AdapterDispatchDraft; awaitingHumanConfirm: boolean };
+      assert.equal(previewOut.ok, true);
+      assert.equal(previewOut.awaitingHumanConfirm, true);
+      assert.equal(previewOut.draft.channelStatus, "live-authorized");
+      assert.equal(boardStore.get(task.id)?.status, "queued");
+
+      const confirmOut = await dispatchManager.confirm(previewOut.draft.draftId, true);
+      assert.equal(confirmOut.ok, true);
+      assert.ok(confirmOut.ok && confirmOut.result.executed);
+      const runId = confirmOut.ok ? confirmOut.result.runId! : "";
+
+      // Wait briefly for child exit -> review
+      for (let i = 0; i < 40; i += 1) {
+        if (boardStore.get(task.id)?.status === "review") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(boardStore.get(task.id)?.status, "review");
+
+      const inspectOut = JSON.parse((await inspectTool.execute({ runId })).text) as {
+        ok: boolean;
+        run: OrchestratorRunRecord;
+      };
+      assert.equal(inspectOut.ok, true);
+      assert.equal(inspectOut.run.status, "review");
+      assert.equal(inspectOut.run.exitCode, 0);
+      assert.ok(inspectOut.run.outputExcerpt.includes("MOCK_DONE_OK"));
+
+      const approved = boardStore.update(task.id, { status: "done" });
+      assert.equal(approved?.status, "done");
+
+      // 2) Failure flow: exit 2 -> blocked
+      scriptMode = "fail";
+      const failTask = boardStore.create({ title: "Mock live fail", projectId: "p1", assignee: "antigravity" });
+      const pFail = await dispatchManager.preview({ taskId: failTask.id, executionMode: "read-only" });
+      assert.equal(pFail.ok, true);
+      if (pFail.ok) await dispatchManager.confirm(pFail.draft.draftId, true);
+      for (let i = 0; i < 40; i += 1) {
+        if (boardStore.get(failTask.id)?.status === "blocked") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(boardStore.get(failTask.id)?.status, "blocked");
+
+      // 3) Cancel flow: sleep -> cancel -> queued
+      scriptMode = "sleep";
+      const sleepTask = boardStore.create({ title: "Mock live cancel", projectId: "p1", assignee: "antigravity" });
+      const pSleep = await dispatchManager.preview({ taskId: sleepTask.id, executionMode: "read-only" });
+      assert.equal(pSleep.ok, true);
+      if (pSleep.ok) await dispatchManager.confirm(pSleep.draft.draftId, true);
+      await new Promise((r) => setTimeout(r, 120));
+      assert.equal(boardStore.get(sleepTask.id)?.status, "running");
+      const cancelled = await adapter.cancel(sleepTask.id);
+      assert.equal(cancelled.cancelled, true);
+      for (let i = 0; i < 40; i += 1) {
+        if (boardStore.get(sleepTask.id)?.status === "queued") break;
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      assert.equal(boardStore.get(sleepTask.id)?.status, "queued");
+      assert.ok(runEvents.length >= 3);
+    } finally {
+      runManager.dispose();
+      cleanup(mockScript);
+      cleanup(TMP_BOARD);
+    }
+  });
+
+  it("Test 11: Shell server exposes /api/orchestrator/runs, /cancel, and /cleanup routes", async () => {
+    cleanup(TMP_HTTP_BOARD);
+    cleanup(TMP_AUDIT);
+
+    const shell = await createShellServer({
+      port: 0,
+      projectRoot: PROJECT_ROOT,
+      runner: {
+        handId: "mock-desktop",
+        capabilities: ["uia"],
+        async run(command): Promise<DesktopEnvelope> {
+          return { ok: true, command, data: [] };
+        },
+      },
+      boardStorePath: TMP_HTTP_BOARD,
+      auditLogPath: TMP_AUDIT,
+      adapters: createDefaultAdapters({ PATH: "" }),
+    });
+
+    try {
+      const runsRes = await fetch(`${shell.url}/api/orchestrator/runs`).then((r) => r.json());
+      assert.equal(runsRes.ok, true);
+      assert.deepEqual(runsRes.runs, []);
+
+      const missingRun = await fetch(`${shell.url}/api/orchestrator/runs/nonexistent`);
+      assert.equal(missingRun.status, 404);
+
+      const cancelRes = await fetch(`${shell.url}/api/orchestrator/runs/task-x/cancel`, {
+        method: "POST",
+      }).then((r) => r.json());
+      assert.equal(cancelRes.ok, true);
+      assert.equal(cancelRes.cancelled, false);
+
+      const cleanupRes = await fetch(`${shell.url}/api/orchestrator/runs/run-x/cleanup`, {
+        method: "POST",
+      });
+      assert.equal(cleanupRes.status, 400);
+    } finally {
       await shell.close();
       cleanup(TMP_HTTP_BOARD);
       cleanup(TMP_AUDIT);

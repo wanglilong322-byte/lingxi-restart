@@ -2,13 +2,21 @@ import { Type } from "typebox";
 import { findSecretOrProtectedViolation } from "../gate/hard-gate.ts";
 import type { ResultToolPlugin } from "../slots/tools.ts";
 import type { AdapterRegistry } from "./adapters.ts";
-import { isBoardTaskStatus, type BoardTaskStatus } from "./contract.ts";
+import {
+  isBoardTaskStatus,
+  type BoardTaskStatus,
+  type ExecutionMode,
+} from "./contract.ts";
+import type { DispatchDraftManager } from "./dispatch.ts";
+import type { ExternalRunManager } from "./runner.ts";
 import type { KanbanBoardStore } from "./store.ts";
 
 export const BOARD_TOOL_NAMES = [
   "board_list",
   "board_create_task",
   "board_update_task",
+  "board_dispatch_preview",
+  "board_inspect_run",
 ] as const;
 
 export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
@@ -16,14 +24,33 @@ export type BoardToolName = (typeof BOARD_TOOL_NAMES)[number];
 export interface BoardToolsOptions {
   boardStore: KanbanBoardStore;
   adapterRegistry?: AdapterRegistry;
+  dispatchManager?: DispatchDraftManager;
+  runManager?: ExternalRunManager;
 }
 
 const BoardStatusSchema = Type.Union([
   Type.Literal("queued"),
   Type.Literal("running"),
+  Type.Literal("review"),
   Type.Literal("blocked"),
   Type.Literal("done"),
 ]);
+
+const BoardDispatchPreviewParams = Type.Object({
+  taskId: Type.String({ description: "Existing Kanban task ID to draft dispatch for" }),
+  adapterId: Type.Optional(Type.String({ description: "Optional adapter override (antigravity, codex, dsh)" })),
+  executionMode: Type.Optional(
+    Type.Union([Type.Literal("read-only"), Type.Literal("worktree-edit")], {
+      description: "Execution mode: 'worktree-edit' (isolated git worktree, default) or 'read-only' (analysis only)",
+    }),
+  ),
+  note: Type.Optional(Type.String({ description: "Optional concise instructions or acceptance criteria" })),
+});
+
+const BoardInspectRunParams = Type.Object({
+  runId: Type.Optional(Type.String({ description: "Specific runId to inspect" })),
+  taskId: Type.Optional(Type.String({ description: "Task ID to list recent runs for" })),
+});
 
 const BoardListParams = Type.Object({
   status: Type.Optional(BoardStatusSchema),
@@ -73,7 +100,7 @@ function checkTextViolation(values: Array<unknown>): string | null {
  * External adapters (Codex / Antigravity / DSH) remain read-only probes.
  */
 export function createBoardResultTools(options: BoardToolsOptions): ResultToolPlugin[] {
-  const { boardStore, adapterRegistry } = options;
+  const { boardStore, adapterRegistry, dispatchManager, runManager } = options;
 
   const listTool: ResultToolPlugin<typeof BoardListParams, Record<string, unknown>> = {
     name: "board_list",
@@ -202,5 +229,58 @@ export function createBoardResultTools(options: BoardToolsOptions): ResultToolPl
     },
   };
 
-  return [listTool, createTool, updateTool];
+  const dispatchPreviewTool: ResultToolPlugin<typeof BoardDispatchPreviewParams, Record<string, unknown>> = {
+    name: "board_dispatch_preview",
+    label: "Board Dispatch Preview",
+    description:
+      "Prepare a human-confirmed dispatch draft for an external assistant (antigravity / codex / dsh). Opens the preview confirmation modal in the UI via SSE; NEVER executes the external assistant directly until the user clicks confirm.",
+    parameters: BoardDispatchPreviewParams,
+    async execute(params) {
+      if (!dispatchManager) {
+        return toOutput({ ok: false, error: "DISPATCH_MANAGER_UNAVAILABLE" });
+      }
+      const outcome = await dispatchManager.preview({
+        taskId: typeof params.taskId === "string" ? params.taskId : "",
+        ...(typeof params.adapterId === "string" && params.adapterId.trim()
+          ? { adapterId: params.adapterId.trim() }
+          : {}),
+        ...(params.executionMode === "read-only" || params.executionMode === "worktree-edit"
+          ? { executionMode: params.executionMode as ExecutionMode }
+          : {}),
+        ...(typeof params.note === "string" && params.note.trim() ? { note: params.note.trim() } : {}),
+      });
+      if (!outcome.ok) {
+        return toOutput({ ...outcome });
+      }
+      return toOutput({
+        ok: true,
+        draft: outcome.draft,
+        awaitingHumanConfirm: true,
+        message: "已弹出派单预览确认窗口，请用户在界面上核对原文并点击确认后才会启动外部助手。",
+      });
+    },
+  };
+
+  const inspectRunTool: ResultToolPlugin<typeof BoardInspectRunParams, Record<string, unknown>> = {
+    name: "board_inspect_run",
+    label: "Board Inspect Run",
+    description:
+      "Read-only inspection of external assistant run records (status, exitCode, durationMs, worktreeBranch, changedFiles, diffStat, outputExcerpt, progressEvents) so the master brain can accept or reject tasks in 'review' state.",
+    parameters: BoardInspectRunParams,
+    async execute(params) {
+      if (!runManager) {
+        return toOutput({ ok: false, error: "RUN_MANAGER_UNAVAILABLE", runs: [] });
+      }
+      const runId = typeof params.runId === "string" ? params.runId.trim() : "";
+      if (runId) {
+        const run = runManager.getRun(runId);
+        if (!run) return toOutput({ ok: false, error: "RUN_NOT_FOUND", runId });
+        return toOutput({ ok: true, run });
+      }
+      const taskId = typeof params.taskId === "string" && params.taskId.trim() ? params.taskId.trim() : undefined;
+      return toOutput({ ok: true, runs: runManager.listRuns(taskId) });
+    },
+  };
+
+  return [listTool, createTool, updateTool, dispatchPreviewTool, inspectRunTool];
 }

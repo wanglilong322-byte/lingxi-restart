@@ -225,6 +225,8 @@ async function main(): Promise<void> {
       "board_list",
       "board_create_task",
       "board_update_task",
+      "board_dispatch_preview",
+      "board_inspect_run",
       "obsidian_write_note",
     ]);
     assert.equal("apiKey" in (statusJson.llm as Record<string, unknown>), false);

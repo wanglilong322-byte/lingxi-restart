@@ -35,6 +35,7 @@ import {
   type OrchestratorStateSnapshot,
 } from "../orchestrator/contract.ts";
 import { createBoardResultTools } from "../orchestrator/pi-board-tools.ts";
+import { ExternalRunManager } from "../orchestrator/runner.ts";
 import { KanbanBoardStore } from "../orchestrator/store.ts";
 import { startOfflineStubServer, type OfflineStubServer } from "./offline-stub.ts";
 
@@ -559,21 +560,45 @@ export async function createShellServer(
     onChange: (snapshot) => broadcast("memory_updated", snapshot),
   });
 
-  const adapterRegistry = new AdapterRegistry(options.adapters ?? createDefaultAdapters());
-  await adapterRegistry.probeAll();
-
   const boardStorePath = options.boardStorePath ?? path.join(projectRoot, "data", "board.json");
   let boardStore!: KanbanBoardStore;
+  let adapterRegistry!: AdapterRegistry;
+  let runManager!: ExternalRunManager;
   const buildOrchestratorState = (): OrchestratorStateSnapshot => ({
     tasks: boardStore.list(),
     counts: boardStore.counts(),
     adapters: adapterRegistry.snapshots(),
+    runs: runManager.listRuns(),
     updatedAt: new Date().toISOString(),
   });
   boardStore = new KanbanBoardStore({
     storePath: boardStorePath,
     onChange: () => broadcast("orchestrator_updated", buildOrchestratorState()),
   });
+
+  runManager = new ExternalRunManager({
+    onRunUpdate: (run) => {
+      broadcast("orchestrator_run_updated", run);
+      broadcast("orchestrator_updated", buildOrchestratorState());
+    },
+    onTaskTransition: (taskId, patch) => {
+      try {
+        boardStore.update(taskId, patch);
+      } catch {
+        // ignore transition errors if task was deleted mid-run
+      }
+    },
+  });
+
+  adapterRegistry = new AdapterRegistry(
+    options.adapters ??
+      createDefaultAdapters(process.env, {
+        repoRoot: projectRoot,
+        runManager,
+        enableLive: true,
+      }),
+  );
+  await adapterRegistry.probeAll();
 
   const dispatchManager = new DispatchDraftManager({
     adapterRegistry,
@@ -583,7 +608,12 @@ export async function createShellServer(
   });
 
   const registry = new ResultToolRegistry();
-  for (const boardTool of createBoardResultTools({ boardStore, adapterRegistry })) {
+  for (const boardTool of createBoardResultTools({
+    boardStore,
+    adapterRegistry,
+    dispatchManager,
+    runManager,
+  })) {
     registry.register(boardTool);
   }
   for (const plugin of options.resultTools ?? []) {
@@ -606,7 +636,7 @@ export async function createShellServer(
     "你是灵犀（Lingxi），极速静默桌面助手。",
     "提速规则：连续步骤优先用 desktop_batch 一次合并执行（如 [launch, wait 400ms, list-windows] 或 [press ctrl+a, press backspace]），避免一步一往返。",
     "双通道定位：原生软件（记事本/设置）走 UIA（list-windows/snapshot/click/type）；Electron/自绘软件（QQ/微信/PS）或 UIA 失败时走视觉闭环（desktop_screen_locate → desktop_type_at → desktop_visual_verify，聊天软件严禁误填顶部搜索栏）。",
-    "按键（press --headed）传 targetWindow 会自动前置聚焦窗口。看板外部代理（codex/antigravity/dsh）均为 dry-run 待授权，禁止谎称已在后台运行。",
+    "按键（press --headed）传 targetWindow 会自动前置聚焦窗口。看板外部助手（antigravity/codex）支持经 board_dispatch_preview 弹出原文预览窗由用户确认后启动（隔离 git worktree 或只读模式）；严禁谎称未经用户确认的任务已在后台运行；任务进入 review 后可调用 board_inspect_run 只读验收并汇报结果。",
     "desktop_act / desktop_batch 优先传结构化字段（x/y 坐标、windowId、key、targetRef、text），底层自动补齐 --headed/--force/--xy/--stdin；无 @ref 文本输入请直接用 desktop_type_at。",
     ...(resultToolNames.length > 0 ? [`扩展工具: ${resultToolNames.join(", ")}。`] : []),
     "回复极简（≤1句），直接报结果。",
@@ -1024,10 +1054,15 @@ export async function createShellServer(
 
       if (req.method === "POST" && pathname === "/api/orchestrator/dispatch/preview") {
         const body = await readJsonBody(req);
+        const execMode =
+          body.executionMode === "read-only" || body.executionMode === "worktree-edit"
+            ? body.executionMode
+            : undefined;
         const outcome = await dispatchManager.preview({
           taskId: typeof body.taskId === "string" ? body.taskId : "",
           ...(typeof body.adapterId === "string" ? { adapterId: body.adapterId } : {}),
           ...(typeof body.note === "string" ? { note: body.note } : {}),
+          ...(execMode ? { executionMode: execMode } : {}),
         });
         if (!outcome.ok) {
           const status = outcome.error === "TASK_NOT_FOUND" ? 404 : 400;
@@ -1035,6 +1070,36 @@ export async function createShellServer(
           return;
         }
         sendJson(res, 200, outcome);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/orchestrator/runs") {
+        const taskId = reqUrl.searchParams.get("taskId") ?? undefined;
+        sendJson(res, 200, { ok: true, runs: runManager.listRuns(taskId) });
+        return;
+      }
+
+      const orchRunCancelMatch = pathname.match(/^\/api\/orchestrator\/runs\/([^/]+)\/cancel$/);
+      if (req.method === "POST" && orchRunCancelMatch) {
+        const taskId = decodeURIComponent(orchRunCancelMatch[1]);
+        const cancelled = runManager.cancelTask(taskId);
+        sendJson(res, 200, { ok: true, taskId, cancelled });
+        return;
+      }
+
+      const orchRunCleanupMatch = pathname.match(/^\/api\/orchestrator\/runs\/([^/]+)\/cleanup$/);
+      if (req.method === "POST" && orchRunCleanupMatch) {
+        const runId = decodeURIComponent(orchRunCleanupMatch[1]);
+        const cleaned = await runManager.cleanupRunWorktree(runId);
+        sendJson(res, cleaned.ok ? 200 : 400, cleaned);
+        return;
+      }
+
+      const orchRunGetMatch = pathname.match(/^\/api\/orchestrator\/runs\/([^/]+)$/);
+      if (req.method === "GET" && orchRunGetMatch) {
+        const runId = decodeURIComponent(orchRunGetMatch[1]);
+        const run = runManager.getRun(runId);
+        sendJson(res, run ? 200 : 404, run ? { ok: true, run } : { ok: false, error: "RUN_NOT_FOUND" });
         return;
       }
 
@@ -1477,6 +1542,7 @@ export async function createShellServer(
         await stubServer.close();
         stubServer = undefined;
       }
+      runManager.dispose();
       await disposeWarmLiveHarness();
       await primaryHarness.dispose();
       await (primaryRunner as { dispose?: () => Promise<void> | void }).dispose?.();

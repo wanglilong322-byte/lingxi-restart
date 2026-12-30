@@ -1,6 +1,10 @@
 import { findSecretOrProtectedViolation } from "../gate/hard-gate.ts";
 import type { AdapterRegistry } from "./adapters.ts";
-import type { AdapterDispatchConfirmResult, AdapterDispatchDraft } from "./contract.ts";
+import type {
+  AdapterDispatchConfirmResult,
+  AdapterDispatchDraft,
+  ExecutionMode,
+} from "./contract.ts";
 import type { KanbanBoardStore } from "./store.ts";
 
 export interface DispatchDraftManagerOptions {
@@ -15,6 +19,7 @@ export interface DispatchPreviewInput {
   taskId: string;
   adapterId?: string;
   note?: string;
+  executionMode?: ExecutionMode;
 }
 
 export type DispatchPreviewOutcome =
@@ -105,6 +110,7 @@ export class DispatchDraftManager {
       projectId: task.projectId,
       summary: task.summary,
       ...(note ? { note } : {}),
+      ...(input.executionMode ? { executionMode: input.executionMode } : {}),
     });
 
     const payloadViolation = findSecretOrProtectedViolation(rawDraft.payloadText);

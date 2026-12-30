@@ -1,10 +1,14 @@
-export const TASK_STATUSES = ["queued", "running", "blocked", "done"] as const;
+export const TASK_STATUSES = ["queued", "running", "review", "blocked", "done"] as const;
 
 export type BoardTaskStatus = (typeof TASK_STATUSES)[number];
 
 export type AdapterHealth = "ready" | "standby" | "unavailable";
 
 export type AdapterDispatchChannelStatus = "dry-run-unauthorized" | "live-authorized";
+
+export type ExecutionMode = "read-only" | "worktree-edit";
+
+export type OrchestratorRunStatus = "running" | "review" | "done" | "blocked" | "cancelled";
 
 export interface BoardTask {
   id: string;
@@ -14,6 +18,9 @@ export interface BoardTask {
   status: BoardTaskStatus;
   summary: string;
   updatedAt: string;
+  lastRunId?: string;
+  worktreeBranch?: string;
+  changedFilesCount?: number;
 }
 
 export interface CreateTaskInput {
@@ -30,6 +37,31 @@ export interface UpdateTaskInput {
   assignee?: string;
   status?: BoardTaskStatus;
   summary?: string;
+  lastRunId?: string;
+  worktreeBranch?: string;
+  changedFilesCount?: number;
+}
+
+export interface OrchestratorRunRecord {
+  runId: string;
+  taskId: string;
+  adapterId: string;
+  adapterName: string;
+  status: OrchestratorRunStatus;
+  executionMode: ExecutionMode;
+  startedAt: string;
+  finishedAt?: string;
+  durationMs?: number;
+  exitCode?: number | null;
+  worktreePath?: string;
+  worktreeBranch?: string;
+  baseCommit?: string;
+  prompt: string;
+  outputExcerpt: string;
+  progressEvents: string[];
+  changedFiles: string[];
+  diffStat: string;
+  error?: string;
 }
 
 export interface AdapterProbeResult {
@@ -57,6 +89,7 @@ export interface AdapterDispatchDraftRequest {
   projectId: string;
   summary?: string;
   note?: string;
+  executionMode?: ExecutionMode;
 }
 
 export interface AdapterDispatchDraft {
@@ -68,6 +101,7 @@ export interface AdapterDispatchDraft {
   title: string;
   summary: string;
   note: string;
+  executionMode?: ExecutionMode;
   channelStatus: AdapterDispatchChannelStatus;
   channelLabel: string;
   readOnly: boolean;
@@ -93,6 +127,9 @@ export interface AdapterDispatchConfirmResult {
   payloadText: string;
   message: string;
   timestamp: string;
+  runId?: string;
+  worktreePath?: string;
+  worktreeBranch?: string;
 }
 
 export interface AdapterDispatchResult {
@@ -143,13 +180,15 @@ export interface OrchestratorStateSnapshot {
   tasks: BoardTask[];
   counts: Record<BoardTaskStatus, number>;
   adapters: AdapterStatusSnapshot[];
+  runs?: OrchestratorRunRecord[];
   updatedAt: string;
 }
 
 const ALLOWED_TRANSITIONS: Record<BoardTaskStatus, readonly BoardTaskStatus[]> = {
-  queued: ["queued", "running", "blocked", "done"],
-  running: ["running", "blocked", "done", "queued"],
-  blocked: ["blocked", "queued", "running", "done"],
+  queued: ["queued", "running", "review", "blocked", "done"],
+  running: ["running", "review", "blocked", "done", "queued"],
+  review: ["review", "done", "queued", "blocked", "running"],
+  blocked: ["blocked", "queued", "running", "review", "done"],
   done: ["done", "queued"],
 };
 

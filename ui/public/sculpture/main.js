@@ -382,6 +382,18 @@ function act(op,v){
  case 'orch-dispatch':
   if(v)bridge.openOrchestratorDispatchPreview(v).then(r=>{if(!r?.ok)note(bridge.formatOrchestratorError(r))});
   break;
+ case 'orch-cancel':
+  if(v)bridge.cancelOrchestratorTask(v).then(r=>{note(r?.cancelled?'已中止外部助手运行':'当前没有运行中的任务')});
+  break;
+ case 'orch-approve':
+  if(v)bridge.updateOrchestratorTask(v,{status:'done'}).then(r=>{note(r?.ok?'已验收通过':'操作失败')});
+  break;
+ case 'orch-reject':
+  if(v)bridge.updateOrchestratorTask(v,{status:'queued'}).then(r=>{note(r?.ok?'已打回待办':'操作失败')});
+  break;
+ case 'orch-cleanup':
+  if(v)bridge.cleanupOrchestratorRun(v).then(r=>{note(r?.ok?'已清理隔离分支':'分支清理跳过')});
+  break;
  case 'orch-filter':
   bridge.setOrchestratorFilter(v||'all');
   break;

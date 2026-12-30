@@ -63,7 +63,7 @@ function sanitizeLoadedTask(raw: unknown): BoardTask | null {
     return null;
   }
   const status: BoardTaskStatus = isBoardTaskStatus(obj.status) ? obj.status : "queued";
-  return {
+  const task: BoardTask = {
     id,
     title,
     projectId: typeof obj.projectId === "string" && obj.projectId.trim() ? obj.projectId.trim() : "default",
@@ -72,6 +72,16 @@ function sanitizeLoadedTask(raw: unknown): BoardTask | null {
     summary: typeof obj.summary === "string" ? obj.summary : "",
     updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt.trim() ? obj.updatedAt : new Date(0).toISOString(),
   };
+  if (typeof obj.lastRunId === "string" && obj.lastRunId.trim()) {
+    task.lastRunId = obj.lastRunId.trim();
+  }
+  if (typeof obj.worktreeBranch === "string" && obj.worktreeBranch.trim()) {
+    task.worktreeBranch = obj.worktreeBranch.trim();
+  }
+  if (typeof obj.changedFilesCount === "number" && Number.isFinite(obj.changedFilesCount)) {
+    task.changedFilesCount = Math.max(0, Math.floor(obj.changedFilesCount));
+  }
+  return task;
 }
 
 /**
@@ -199,6 +209,25 @@ export class KanbanBoardStore {
       status: nextStatus,
       summary: patch.summary !== undefined ? patch.summary.trim() : current.summary,
       updatedAt: new Date().toISOString(),
+      ...(patch.lastRunId !== undefined
+        ? patch.lastRunId
+          ? { lastRunId: patch.lastRunId }
+          : {}
+        : current.lastRunId
+          ? { lastRunId: current.lastRunId }
+          : {}),
+      ...(patch.worktreeBranch !== undefined
+        ? patch.worktreeBranch
+          ? { worktreeBranch: patch.worktreeBranch }
+          : {}
+        : current.worktreeBranch
+          ? { worktreeBranch: current.worktreeBranch }
+          : {}),
+      ...(patch.changedFilesCount !== undefined
+        ? { changedFilesCount: Math.max(0, Math.floor(patch.changedFilesCount)) }
+        : current.changedFilesCount !== undefined
+          ? { changedFilesCount: current.changedFilesCount }
+          : {}),
     };
     this.tasks[idx] = updated;
     this.saveToDisk();
@@ -221,6 +250,7 @@ export class KanbanBoardStore {
     const result: Record<BoardTaskStatus, number> = {
       queued: 0,
       running: 0,
+      review: 0,
       blocked: 0,
       done: 0,
     };

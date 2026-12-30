@@ -19,23 +19,25 @@ export const SHARED_LOGS_KEY = "lingxi.shared.logs.v1";
 export const ORCH_STATUS_LABEL = {
   queued: "待办",
   running: "执行中",
+  review: "待验收",
   blocked: "阻塞",
   done: "已完成",
 };
 
-const ORCH_STATUS_LIST = ["queued", "running", "blocked", "done"];
+const ORCH_STATUS_LIST = ["queued", "running", "review", "blocked", "done"];
 
 const ORCH_ALLOWED_NEXT = {
-  queued: ["queued", "running", "blocked", "done"],
-  running: ["running", "blocked", "done", "queued"],
-  blocked: ["blocked", "queued", "running", "done"],
+  queued: ["queued", "running", "review", "blocked", "done"],
+  running: ["running", "review", "blocked", "done", "queued"],
+  review: ["review", "done", "queued", "blocked", "running"],
+  blocked: ["blocked", "queued", "running", "review", "done"],
   done: ["done", "queued"],
 };
 
 export const ORCH_ASSIGNEE_OPTIONS = [
   { id: "lingxi", label: "灵犀" },
-  { id: "codex", label: "Codex (只读)" },
-  { id: "antigravity", label: "Antigravity (只读)" },
+  { id: "antigravity", label: "Antigravity" },
+  { id: "codex", label: "Codex" },
   { id: "dsh", label: "DSH (只读)" },
 ];
 
@@ -128,8 +130,8 @@ function resolveProjectList(projects) {
 }
 
 function buildCountsText(counts) {
-  const c = counts || { queued: 0, running: 0, blocked: 0, done: 0 };
-  return `${c.queued || 0} 待办 · ${c.running || 0} 运行 · ${c.blocked || 0} 阻塞 · ${c.done || 0} 完成`;
+  const c = counts || { queued: 0, running: 0, review: 0, blocked: 0, done: 0 };
+  return `${c.queued || 0} 待办 · ${c.running || 0} 运行 · ${c.review || 0} 待验收 · ${c.blocked || 0} 阻塞 · ${c.done || 0} 完成`;
 }
 
 function buildAdaptersHtml(adapters) {
@@ -141,9 +143,11 @@ function buildAdaptersHtml(adapters) {
       const time = formatProbeTime(a.lastProbedAt || a.lastProbeAt);
       const header = [a.name || a.id, a.summary || "", time ? `探测于 ${time}` : ""].filter(Boolean).join(" · ");
       const tooltip = [header, a.detail || ""].filter(Boolean).join("\n");
+      const modeTag = a.readOnly ? "只读" : "实连";
+      const liveAttr = a.readOnly ? "" : ' data-live="1"';
       return (
-        '<span class="lx-orch-chip" data-health="' + escHtml(a.health || "standby") + '" title="' + escHtml(tooltip) + '">' +
-        '<i class="lx-orch-dot" aria-hidden="true"></i><b>' + escHtml(a.name || a.id) + '</b><em>' + (a.readOnly ? "只读" : "") + '</em></span>'
+        '<span class="lx-orch-chip" data-health="' + escHtml(a.health || "standby") + '"' + liveAttr + ' title="' + escHtml(tooltip) + '">' +
+        '<i class="lx-orch-dot" aria-hidden="true"></i><b>' + escHtml(a.name || a.id) + '</b><em>' + modeTag + '</em></span>'
       );
     })
     .join("");
@@ -155,9 +159,13 @@ const DISPATCHABLE_ADAPTERS = new Set(["codex", "antigravity", "dsh"]);
 function buildTasksHtml(tasks, projectMap, attr, activeFilter = "all") {
   const delAction = attr === "data-do" ? "orch-delete" : "orchDelete";
   const dispatchAction = attr === "data-do" ? "orch-dispatch" : "orchDispatch";
+  const cancelAction = attr === "data-do" ? "orch-cancel" : "orchCancel";
+  const approveAction = attr === "data-do" ? "orch-approve" : "orchApprove";
+  const rejectAction = attr === "data-do" ? "orch-reject" : "orchReject";
+  const cleanupAction = attr === "data-do" ? "orch-cleanup" : "orchCleanup";
   const allTasks = Array.isArray(tasks) ? tasks : [];
   if (allTasks.length === 0) {
-    return '<p class="lx-orch-empty">暂无编排卡片（灵犀主控可建卡，Codex / Antigravity / DSH 默认只读探测）</p>';
+    return '<p class="lx-orch-empty">暂无编排卡片（灵犀主控可拆单并通过预览确认调度外部助手）</p>';
   }
   const filtered = activeFilter && activeFilter !== "all"
     ? allTasks.filter((t) => String(t.assignee || "") === activeFilter)
@@ -175,14 +183,27 @@ function buildTasksHtml(tasks, projectMap, attr, activeFilter = "all") {
     const projDisplay = t.projectId && t.projectId !== "default"
       ? (projectMap.get(t.projectId) || t.projectId)
       : "";
-    const metaParts = [assigneeDisplay, projDisplay, t.summary || ""].filter(Boolean);
+    const wtMeta = t.worktreeBranch
+      ? `${t.worktreeBranch}${typeof t.changedFilesCount === "number" ? ` (${t.changedFilesCount}文件)` : ""}`
+      : "";
+    const metaParts = [assigneeDisplay, projDisplay, wtMeta, t.summary || ""].filter(Boolean);
     const options = ORCH_STATUS_LIST.map((st) => {
       const sel = st === status ? " selected" : "";
       const dis = !allowed.includes(st) ? " disabled" : "";
       return '<option value="' + st + '"' + sel + dis + '>' + escHtml(ORCH_STATUS_LABEL[st] || st) + '</option>';
     }).join("");
-    const dispatchBtn = DISPATCHABLE_ADAPTERS.has(assigneeKey)
-      ? '<button type="button" class="lx-orch-dispatch" ' + attr + '="' + dispatchAction + '" data-v="' + escHtml(t.id) + '" title="预览派单原文（dry-run / 待授权）">派单</button>'
+    const dispatchBtn = DISPATCHABLE_ADAPTERS.has(assigneeKey) && status !== "running"
+      ? '<button type="button" class="lx-orch-dispatch" ' + attr + '="' + dispatchAction + '" data-v="' + escHtml(t.id) + '" title="预览派单原文并确认">派单</button>'
+      : "";
+    const cancelBtn = status === "running"
+      ? '<button type="button" class="lx-orch-cancel" ' + attr + '="' + cancelAction + '" data-v="' + escHtml(t.id) + '" title="中止运行中的外部助手">取消</button>'
+      : "";
+    const reviewBtns = status === "review"
+      ? '<button type="button" class="lx-orch-approve" ' + attr + '="' + approveAction + '" data-v="' + escHtml(t.id) + '" title="验收通过">通过</button>' +
+        '<button type="button" class="lx-orch-reject" ' + attr + '="' + rejectAction + '" data-v="' + escHtml(t.id) + '" title="打回待办">打回</button>'
+      : "";
+    const cleanupBtn = t.worktreeBranch && t.lastRunId && status !== "running"
+      ? '<button type="button" class="lx-orch-cleanup" ' + attr + '="' + cleanupAction + '" data-v="' + escHtml(t.lastRunId) + '" title="清理隔离 worktree 分支">清分支</button>'
       : "";
     return (
       '<div class="lx-orch-task" data-task-id="' + escHtml(t.id) + '">' +
@@ -190,7 +211,10 @@ function buildTasksHtml(tasks, projectMap, attr, activeFilter = "all") {
       '<span class="lx-orch-task-copy"><b>' + escHtml(t.title) + '</b><small>' + escHtml(metaParts.join(" · ")) + '</small></span>' +
       '<span class="lx-orch-task-actions">' +
       '<select class="lx-orch-status-select" data-task-id="' + escHtml(t.id) + '" aria-label="流转状态">' + options + '</select>' +
+      reviewBtns +
+      cancelBtn +
       dispatchBtn +
+      cleanupBtn +
       '<button type="button" class="lx-orch-del" ' + attr + '="' + delAction + '" data-v="' + escHtml(t.id) + '" aria-label="删除卡片" title="删除测试卡片">×</button>' +
       '</span></div>'
     );
@@ -519,14 +543,35 @@ export function createLingxiBridge(hooks = {}) {
   function showDispatchPreviewModal(draft) {
     const modal = ensureDispatchModal(handleDispatchDecision);
     pendingDispatchDraft = draft;
-    const isDryRun = draft.channelStatus !== "live-authorized";
-    document.getElementById("dispatch-channel-badge").textContent = isDryRun ? "dry-run / 待授权" : "已授权通道";
-    document.getElementById("dispatch-adapter").textContent = `${draft.adapterName || draft.adapterId} (${draft.adapterId})`;
-    document.getElementById("dispatch-channel").textContent = draft.channelLabel || (isDryRun ? "dry-run / 待授权" : "已授权");
+    const isLive = draft.channelStatus === "live-authorized";
+    const badge = document.getElementById("dispatch-channel-badge");
+    badge.textContent = isLive ? "实连 · 待人工确认" : "dry-run / 待授权";
+    badge.dataset.live = isLive ? "1" : "0";
+    const modeText = draft.executionMode === "read-only" ? "只读分析模式" : "隔离 git worktree 模式";
+    document.getElementById("dispatch-adapter").textContent = `${draft.adapterName || draft.adapterId} (${draft.adapterId}) · ${modeText}`;
+    document.getElementById("dispatch-channel").textContent = draft.channelLabel || (isLive ? "实连通道（需确认）" : "dry-run / 待授权");
     document.getElementById("dispatch-boundary").textContent = draft.targetBoundary || "-";
     document.getElementById("dispatch-payload").textContent = draft.payloadText || "-";
-    document.getElementById("btn-dispatch-confirm").textContent = isDryRun ? "确认 dry-run 派单" : "确认派单";
+    document.getElementById("btn-dispatch-confirm").textContent = isLive ? "确认启动外部助手" : "确认 dry-run 派单";
     modal.classList.remove("hidden");
+  }
+
+  async function cancelOrchestratorTask(taskId) {
+    const res = await fetch(`/api/orchestrator/runs/${encodeURIComponent(taskId)}/cancel`, {
+      method: "POST",
+    });
+    const data = await res.json();
+    await refreshOrchestrator();
+    return data;
+  }
+
+  async function cleanupOrchestratorRun(runId) {
+    const res = await fetch(`/api/orchestrator/runs/${encodeURIComponent(runId)}/cleanup`, {
+      method: "POST",
+    });
+    const data = await res.json();
+    await refreshOrchestrator();
+    return data;
   }
 
   async function previewOrchestratorDispatch(taskId, opts = {}) {
@@ -1174,10 +1219,24 @@ export function createLingxiBridge(hooks = {}) {
       const data = JSON.parse(e.data);
       cachedOrchestrator = {
         tasks: Array.isArray(data.tasks) ? data.tasks : [],
-        counts: data.counts || { queued: 0, running: 0, blocked: 0, done: 0 },
+        counts: data.counts || { queued: 0, running: 0, review: 0, blocked: 0, done: 0 },
         adapters: Array.isArray(data.adapters) ? data.adapters : [],
+        runs: Array.isArray(data.runs) ? data.runs : [],
         updatedAt: data.updatedAt || null,
       };
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    });
+    es.addEventListener("orchestrator_dispatch_draft", (e) => {
+      try {
+        const draft = JSON.parse(e.data);
+        if (draft && draft.draftId && !pendingDispatchDraft) {
+          showDispatchPreviewModal(draft);
+        }
+      } catch {
+        // ignore malformed event
+      }
+    });
+    es.addEventListener("orchestrator_run_updated", () => {
       hooks.onOrchestratorChange?.(cachedOrchestrator);
     });
   } catch {
@@ -2033,6 +2092,8 @@ export function createLingxiBridge(hooks = {}) {
     confirmOrchestratorDispatch,
     openOrchestratorDispatchPreview,
     closeOrchestratorDispatchModal,
+    cancelOrchestratorTask,
+    cleanupOrchestratorRun,
     setOrchestratorFilter,
     getOrchestratorFilter: () => activeAssigneeFilter,
     clearOrchestratorError,
