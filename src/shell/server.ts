@@ -2,11 +2,18 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
+import { WebSocketServer } from "ws";
 import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
+import { QwenOmniRealtimeSession, type WebSocketLike } from "../duplex/realtime-bridge.ts";
 import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard-gate.ts";
 import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
-import { loadLlmConfig, type LlmConfig } from "../harness/llm-config.ts";
+import {
+  loadLlmConfig,
+  loadRealtimeConfig,
+  type LlmConfig,
+  type RealtimeVoiceConfig,
+} from "../harness/llm-config.ts";
 import { createLingxiHarness } from "../harness/pi-session.ts";
 import { DuplexSlot, type FrameInput } from "../slots/duplex.ts";
 import { HabitMemorySlot, type HabitCategory } from "../slots/memory.ts";
@@ -47,6 +54,8 @@ export interface ShellServerOptions {
   fallbackRunner?: DesktopRunner;
   resultTools?: ResultToolPlugin[];
   adapters?: AgentAdapter[];
+  realtimeConfigOverride?: RealtimeVoiceConfig;
+  createRealtimeWebSocket?: (url: string, options: { headers: Record<string, string> }) => WebSocketLike;
 }
 
 export interface PendingApprovalRecord {
@@ -193,6 +202,8 @@ export async function createShellServer(
 
   const sseClients = new Set<http.ServerResponse>();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
+  const activeRealtimeSessions = new Set<QwenOmniRealtimeSession>();
+  const wss = new WebSocketServer({ noServer: true });
   let stubServer: OfflineStubServer | undefined;
 
   const broadcast = (event: string, data: unknown): void => {
@@ -385,6 +396,9 @@ export async function createShellServer(
 
       if (req.method === "GET" && pathname === "/api/status") {
         const llmState = loadLlmConfig(projectRoot);
+        const rtState = options.realtimeConfigOverride
+          ? { config: options.realtimeConfigOverride, missing: [] as string[] }
+          : loadRealtimeConfig(projectRoot);
         sendJson(res, 200, {
           ok: true,
           activeTools: primaryHarness.activeTools,
@@ -395,6 +409,13 @@ export async function createShellServer(
             themes: THEME_IDS,
           },
           duplex: duplexSlot.getStats(),
+          realtime: {
+            configured: Boolean(rtState.config),
+            model: rtState.config?.model ?? null,
+            voice: rtState.config?.voice ?? null,
+            wsPath: "/api/duplex/ws",
+            activeConnections: activeRealtimeSessions.size,
+          },
           memory: {
             confirmed: memorySlot.listConfirmed(),
             pending: memorySlot.listPending(),
@@ -726,6 +747,111 @@ export async function createShellServer(
     }
   });
 
+  server.on("upgrade", (req, socket, head) => {
+    const reqUrl = new URL(req.url ?? "/", `http://${host}`);
+    if (reqUrl.pathname !== "/api/duplex/ws") {
+      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+      socket.destroy();
+      return;
+    }
+
+    wss.handleUpgrade(req, socket, head, (clientWs) => {
+      const rtConfig =
+        options.realtimeConfigOverride ?? loadRealtimeConfig(projectRoot).config;
+      if (!rtConfig) {
+        clientWs.send(
+          JSON.stringify({
+            type: "error",
+            code: "REALTIME_UNCONFIGURED",
+            message: "Realtime voice model is not configured in .env.local",
+          }),
+        );
+        clientWs.close(1008, "unconfigured");
+        return;
+      }
+
+      const habitPrompt = memorySlot.formatForSystemPrompt();
+      const rtInstructions = [
+        "你是灵犀（Lingxi），运行在桌面灵动岛上的实时双工语音助手。回答简洁自然、直达结果。",
+        habitPrompt,
+      ]
+        .filter(Boolean)
+        .join("\n\n");
+
+      const rtSession = new QwenOmniRealtimeSession({
+        config: rtConfig,
+        duplexSlot,
+        instructions: rtInstructions,
+        ...(options.createRealtimeWebSocket
+          ? { createWebSocket: options.createRealtimeWebSocket }
+          : {}),
+        onClientEvent: (event) => {
+          if (clientWs.readyState === 1) {
+            clientWs.send(JSON.stringify(event));
+          }
+        },
+        onClose: () => {
+          activeRealtimeSessions.delete(rtSession);
+          if (clientWs.readyState === 1) {
+            clientWs.close(1000, "upstream_closed");
+          }
+        },
+      });
+
+      activeRealtimeSessions.add(rtSession);
+      rtSession.connect();
+
+      clientWs.on("message", async (data, isBinary) => {
+        if (isBinary) {
+          const buf = Buffer.isBuffer(data)
+            ? data
+            : Buffer.from(data as ArrayBuffer);
+          rtSession.appendAudioBuffer(buf);
+          return;
+        }
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(data.toString()) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+        const msgType = String(msg.type ?? "");
+        if (msgType === "audio" && typeof msg.data === "string") {
+          rtSession.appendAudioBase64(msg.data);
+        } else if (msgType === "image" && typeof msg.data === "string") {
+          const decision = rtSession.appendImageFrame({
+            imageBase64: msg.data,
+            ...(Array.isArray(msg.samples) ? { samples: msg.samples as number[] } : {}),
+            ...(typeof msg.hash === "string" ? { hash: msg.hash } : {}),
+            ...(typeof msg.force === "boolean" ? { force: msg.force } : {}),
+            ...(typeof msg.timestampMs === "number" ? { timestampMs: msg.timestampMs } : {}),
+            source: typeof msg.source === "string" ? msg.source : "browser_screen",
+          });
+          if (clientWs.readyState === 1) {
+            clientWs.send(JSON.stringify({ type: "frame_decision", decision }));
+          }
+        } else if (msgType === "text" && typeof msg.text === "string") {
+          rtSession.sendTextTurn(msg.text);
+        } else if (msgType === "interrupt") {
+          await rtSession.interrupt(
+            typeof msg.reason === "string" ? msg.reason : "client_barge_in",
+          );
+        } else if (msgType === "commit") {
+          rtSession.commitAudio();
+        } else if (msgType === "ping" && clientWs.readyState === 1) {
+          clientWs.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+        }
+      });
+
+      const cleanup = () => {
+        rtSession.close();
+        activeRealtimeSessions.delete(rtSession);
+      };
+      clientWs.on("close", cleanup);
+      clientWs.on("error", cleanup);
+    });
+  });
+
   await new Promise<void>((resolve) => server.listen(requestedPort, host, () => resolve()));
   const address = server.address();
   if (!address || typeof address !== "object") {
@@ -737,6 +863,11 @@ export async function createShellServer(
     port: address.port,
     activeTools: primaryHarness.activeTools,
     async close(): Promise<void> {
+      for (const rt of [...activeRealtimeSessions]) {
+        rt.close();
+      }
+      activeRealtimeSessions.clear();
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
       for (const entry of [...pendingApprovals.values()]) {
         entry.resolve(false);
       }

@@ -19,6 +19,19 @@ const bridge=createLingxiBridge({
  onOrchestratorChange:()=>{
   if(s.panel==='all'&&!bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'}))show('all');
   bridge.patchProjectBoardSummaries(document);
+ },
+ onVoiceStateChange:(v)=>{
+  if(v.event==='ready'){
+   note('实时双工语音已连接 · 可随时打断');
+  }else if(v.event==='user_transcript'&&v.isFinal&&v.text){
+   logs.unshift({when:stamp(),role:'user',msg:v.text});syncShared();
+  }else if(v.event==='assistant_transcript_done'&&v.text){
+   logs.unshift({when:stamp(),role:'friend',msg:v.text});syncShared();note(v.text);
+  }else if(v.event==='interrupt'){
+   note('已打断播报');
+  }else if(v.event==='error'&&v.message){
+   note('语音通道：'+v.message);
+  }
  }
 });
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],root=document.body,web=window.lxShell;
@@ -100,10 +113,17 @@ function notify(action,txt){logs.unshift({when:stamp(),role:action,msg:txt});web
 const mic=localSound((a,warn)=>{
  s.mic=a;s.waiting=mic.pending;if(!a&&!s.waiting)web?.micOff();root.classList.toggle('hasMic',a);wake();
  if(warn)note(warn);
- if(a){if(s.panel==='sound')dismiss();if(s.paused)s.paused=false;note('正在拾音　·　仅在本机分析，不保存声音')}
+ if(a){
+  if(s.panel==='sound')dismiss();
+  if(s.paused)s.paused=false;
+  if(bridge.isRealtimeConfigured()&&!bridge.isVoiceActive()){
+   note('正在连接实时双工语音…');
+   bridge.startVoice().catch(()=>{});
+  }else note('正在拾音　·　仅在本机分析，不保存声音');
+ }
  if(s.mode==='work')bar()
 });
-function stopSound(){mic.stop();s.space=false;pressedTry=false;P.volume=0;trial=0;root.classList.remove('testing')}
+function stopSound(){mic.stop();if(bridge.isVoiceActive())bridge.stopVoice();s.space=false;pressedTry=false;P.volume=0;trial=0;root.classList.remove('testing')}
 function sub(){float.innerHTML=s.page?subPage(s,logs,desktop,{thumbs,bridge}):''}
 function getPrefs(){
  try{let values=JSON.parse(localStorage.getItem('lxSculpture-076')||'{}');
@@ -664,7 +684,8 @@ window.addEventListener('keydown',e=>{
  if(e.key==='Escape'){
   e.preventDefault();
   if(e.repeat)return;
-  if(bridge.isPromptActive())bridge.interrupt('ui_escape');
+  if(bridge.isVoiceActive())bridge.interruptVoice('ui_escape');
+  else if(bridge.isPromptActive())bridge.interrupt('ui_escape');
   openTime=performance.now();
   if(s.mode==='work'){to('island');return}
   if(s.page){s.page='';sub();return}

@@ -782,6 +782,296 @@ export function createLingxiBridge(hooks = {}) {
     // ignore SSE init errors
   }
 
+  // Realtime duplex voice controller (qwen3.8-omni-flash-realtime via backend /api/duplex/ws relay).
+  let voiceWs = null;
+  let voiceReady = false;
+  let voiceActive = false;
+  let voicePhase = "idle";
+  let voiceGeneration = 0;
+  let voiceLevel = 0;
+  let voiceMicStream = null;
+  let voiceMicCtx = null;
+  let voiceMicNode = null;
+  let voiceMicSource = null;
+  let voicePlayCtx = null;
+  let voiceNextPlayTime = 0;
+  let voicePlaySources = [];
+  let voicePreReadyQueue = [];
+  let voiceAssistantBuf = "";
+  let voiceEpoch = 0;
+
+  function getVoiceState() {
+    return {
+      active: voiceActive,
+      ready: voiceReady,
+      phase: voicePhase,
+      generation: voiceGeneration,
+      level: voiceLevel,
+      configured: Boolean(cachedStatus?.realtime?.configured),
+      model: cachedStatus?.realtime?.model || null,
+      voice: cachedStatus?.realtime?.voice || null,
+    };
+  }
+
+  function emitVoiceState(extra = {}) {
+    hooks.onVoiceStateChange?.({ ...getVoiceState(), ...extra });
+  }
+
+  function flushVoicePlayback() {
+    for (const src of voicePlaySources) {
+      try {
+        src.stop();
+        src.disconnect();
+      } catch {
+        // ignore stopped node
+      }
+    }
+    voicePlaySources = [];
+    voiceNextPlayTime = 0;
+  }
+
+  function decodeBase64Pcm24(base64) {
+    const bin = atob(base64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i += 1) {
+      bytes[i] = bin.charCodeAt(i);
+    }
+    const int16 = new Int16Array(bytes.buffer);
+    const float32 = new Float32Array(int16.length);
+    for (let i = 0; i < int16.length; i += 1) {
+      float32[i] = int16[i] / 32768;
+    }
+    return float32;
+  }
+
+  function playPcm24Base64(base64, generation) {
+    if (!voicePlayCtx || voicePlayCtx.state === "closed") return;
+    if (typeof generation === "number" && generation < voiceGeneration) return;
+    const samples = decodeBase64Pcm24(base64);
+    if (samples.length === 0) return;
+    const buf = voicePlayCtx.createBuffer(1, samples.length, 24000);
+    buf.getChannelData(0).set(samples);
+    const src = voicePlayCtx.createBufferSource();
+    src.buffer = buf;
+    src.connect(voicePlayCtx.destination);
+    const startAt = Math.max(voicePlayCtx.currentTime + 0.02, voiceNextPlayTime);
+    voiceNextPlayTime = startAt + buf.duration;
+    voicePlaySources.push(src);
+    src.onended = () => {
+      voicePlaySources = voicePlaySources.filter((n) => n !== src);
+    };
+    src.start(startAt);
+  }
+
+  function stopVoice(reason = "") {
+    voiceEpoch += 1;
+    voiceActive = false;
+    voiceReady = false;
+    voicePhase = "idle";
+    voiceLevel = 0;
+    voicePreReadyQueue = [];
+    voiceAssistantBuf = "";
+    flushVoicePlayback();
+    if (voiceMicStream) {
+      for (const track of voiceMicStream.getTracks()) {
+        track.onended = null;
+        track.stop();
+      }
+      voiceMicStream = null;
+    }
+    if (voiceMicNode) {
+      try { voiceMicNode.disconnect(); } catch {}
+      voiceMicNode = null;
+    }
+    if (voiceMicSource) {
+      try { voiceMicSource.disconnect(); } catch {}
+      voiceMicSource = null;
+    }
+    if (voiceMicCtx && voiceMicCtx.state !== "closed") {
+      voiceMicCtx.close().catch(() => {});
+    }
+    voiceMicCtx = null;
+    if (voicePlayCtx && voicePlayCtx.state !== "closed") {
+      voicePlayCtx.close().catch(() => {});
+    }
+    voicePlayCtx = null;
+    if (voiceWs) {
+      const ws = voiceWs;
+      voiceWs = null;
+      try { ws.close(1000, "client_stop"); } catch {}
+    }
+    emitVoiceState({ event: "stopped", ...(reason ? { reason } : {}) });
+  }
+
+  async function startVoice() {
+    if (voiceActive) return { ok: true, alreadyActive: true };
+    if (!cachedStatus) await refreshStatus();
+    if (!cachedStatus?.realtime?.configured) {
+      const errMsg = "实时双工语音模型未配置";
+      emitVoiceState({ event: "error", message: errMsg });
+      return { ok: false, error: "REALTIME_UNCONFIGURED", message: errMsg };
+    }
+    const epoch = ++voiceEpoch;
+    voiceActive = true;
+    voiceReady = false;
+    voicePhase = "connecting";
+    voiceAssistantBuf = "";
+    voicePreReadyQueue = [];
+    emitVoiceState({ event: "connecting" });
+
+    try {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/api/duplex/ws`);
+      ws.binaryType = "arraybuffer";
+      voiceWs = ws;
+
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      voicePlayCtx = new AudioCtx({ sampleRate: 24000, latencyHint: "interactive" });
+      await voicePlayCtx.resume().catch(() => {});
+      if (epoch !== voiceEpoch) {
+        stopVoice();
+        return { ok: false, error: "CANCELLED" };
+      }
+
+      ws.addEventListener("message", (ev) => {
+        if (epoch !== voiceEpoch) return;
+        let msg;
+        try {
+          msg = JSON.parse(String(ev.data || "{}"));
+        } catch {
+          return;
+        }
+        if (msg.type === "ready") {
+          voiceReady = true;
+          voicePhase = "listening";
+          if (typeof msg.generation === "number") voiceGeneration = msg.generation;
+          for (const chunk of voicePreReadyQueue) {
+            if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
+          }
+          voicePreReadyQueue = [];
+          emitVoiceState({ event: "ready", model: msg.model, voice: msg.voice });
+        } else if (msg.type === "barge_in" || msg.type === "interrupt") {
+          if (typeof msg.generation === "number") voiceGeneration = msg.generation;
+          else voiceGeneration += 1;
+          voiceAssistantBuf = "";
+          voicePhase = "listening";
+          flushVoicePlayback();
+          emitVoiceState({ event: "interrupt", reason: msg.reason });
+        } else if (msg.type === "speech_stopped") {
+          voicePhase = "thinking";
+          emitVoiceState({ event: "speech_stopped" });
+        } else if (msg.type === "user_transcript") {
+          emitVoiceState({ event: "user_transcript", text: msg.text, isFinal: Boolean(msg.isFinal) });
+        } else if (msg.type === "assistant_transcript_delta") {
+          voiceAssistantBuf += msg.delta || "";
+          emitVoiceState({ event: "assistant_transcript_delta", delta: msg.delta || "", text: voiceAssistantBuf });
+        } else if (msg.type === "assistant_transcript_done") {
+          const text = msg.text || voiceAssistantBuf;
+          voiceAssistantBuf = "";
+          emitVoiceState({ event: "assistant_transcript_done", text });
+        } else if (msg.type === "audio_delta") {
+          voicePhase = "speaking";
+          playPcm24Base64(msg.audio, msg.generation);
+          emitVoiceState({ event: "audio_delta" });
+        } else if (msg.type === "response_done") {
+          voicePhase = "listening";
+          emitVoiceState({ event: "response_done", status: msg.status });
+        } else if (msg.type === "error") {
+          emitVoiceState({ event: "error", message: msg.message || msg.code || "实时语音错误" });
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        if (epoch === voiceEpoch && voiceActive) {
+          stopVoice("closed");
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        if (epoch === voiceEpoch) {
+          emitVoiceState({ event: "error", message: "实时双工 WebSocket 连接失败" });
+        }
+      });
+
+      if (navigator.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+        if (epoch !== voiceEpoch) {
+          for (const t of stream.getTracks()) t.stop();
+          return { ok: false, error: "CANCELLED" };
+        }
+        voiceMicStream = stream;
+        const micCtx = new AudioCtx({ sampleRate: 16000, latencyHint: "interactive" });
+        voiceMicCtx = micCtx;
+        await micCtx.audioWorklet.addModule("/duplex-mic-worklet.js");
+        if (epoch !== voiceEpoch) {
+          stopVoice();
+          return { ok: false, error: "CANCELLED" };
+        }
+        voiceMicSource = micCtx.createMediaStreamSource(stream);
+        voiceMicNode = new AudioWorkletNode(micCtx, "lingxi-duplex-mic");
+        voiceMicNode.port.onmessage = (e) => {
+          if (epoch !== voiceEpoch || !voiceActive) return;
+          const payload = e.data;
+          if (!payload?.pcm) return;
+          voiceLevel = payload.level || 0;
+          const buf = payload.pcm.buffer;
+          if (voiceReady && ws.readyState === WebSocket.OPEN) {
+            ws.send(buf);
+          } else if (voicePreReadyQueue.length < 30) {
+            voicePreReadyQueue.push(buf);
+          }
+        };
+        const silent = micCtx.createGain();
+        silent.gain.value = 0;
+        voiceMicSource.connect(voiceMicNode).connect(silent).connect(micCtx.destination);
+        await micCtx.resume().catch(() => {});
+        const track = stream.getAudioTracks()[0];
+        if (track) {
+          track.onended = () => {
+            if (epoch === voiceEpoch) {
+              emitVoiceState({ event: "error", message: "麦克风已断开" });
+              stopVoice("mic_ended");
+            }
+          };
+        }
+      }
+
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      stopVoice("start_failed");
+      emitVoiceState({ event: "error", message: msg });
+      return { ok: false, error: msg };
+    }
+  }
+
+  function interruptVoice(reason = "ui_barge_in") {
+    voiceGeneration += 1;
+    voiceAssistantBuf = "";
+    flushVoicePlayback();
+    if (voiceWs && voiceWs.readyState === WebSocket.OPEN) {
+      voiceWs.send(JSON.stringify({ type: "interrupt", reason }));
+      emitVoiceState({ event: "interrupt", reason });
+      return Promise.resolve({ ok: true, via: "ws" });
+    }
+    return interrupt(reason);
+  }
+
+  function sendVoiceText(text) {
+    const trimmed = String(text || "").trim();
+    if (!trimmed || !voiceWs || voiceWs.readyState !== WebSocket.OPEN) return false;
+    voiceWs.send(JSON.stringify({ type: "text", text: trimmed }));
+    return true;
+  }
+
   refreshStatus();
   refreshOrchestrator();
 
@@ -789,6 +1079,13 @@ export function createLingxiBridge(hooks = {}) {
     getStatus: () => cachedStatus,
     getOrchestratorState: () => cachedOrchestrator,
     isPromptActive: () => activePromptCount > 0,
+    isRealtimeConfigured: () => Boolean(cachedStatus?.realtime?.configured),
+    isVoiceActive: () => voiceActive,
+    getVoiceState,
+    startVoice,
+    stopVoice,
+    interruptVoice,
+    sendVoiceText,
     refreshStatus,
     refreshOrchestrator,
     probeOrchestratorAdapters,

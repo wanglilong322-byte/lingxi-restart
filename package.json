@@ -7,9 +7,11 @@
     "test:slots": "node --test tests/slots.test.ts",
     "test:orchestrator": "node --test tests/orchestrator.test.ts",
     "test:ui-invariants": "node --test tests/city-pulse-invariants.test.ts",
+    "test:realtime": "node --test tests/realtime-duplex.test.ts",
     "test:prompt-loop": "node --test tests/llm-prompt-loop.test.ts",
     "e2e": "node scripts/e2e-closed-loop.ts",
     "e2e:llm": "node scripts/e2e-llm-prompt.ts",
+    "e2e:realtime": "node scripts/e2e-realtime.ts",
     "shell": "node src/shell/start.ts",
     "e2e:shell": "node scripts/e2e-shell.ts"
   },

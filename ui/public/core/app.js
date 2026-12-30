@@ -64,6 +64,25 @@ const bridge=createLingxiBridge({
  onOrchestratorChange:()=>{
   if(s.page==='progress'&&!bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'}))layers();
   bridge.patchProjectBoardSummaries(document);
+ },
+ onVoiceStateChange:(v)=>{
+  if(v.event==='ready'){
+   s.listening=true;pulse=.8;
+   notify('实时双工语音已连接（'+String(v.model||'qwen3.8-omni-flash-realtime')+'）· 可随时打断',2600);
+   render();
+  }else if(v.event==='user_transcript'&&v.isFinal&&v.text){
+   saveLog(v.text,'user',0);render();
+  }else if(v.event==='assistant_transcript_done'&&v.text){
+   saveLog(v.text,'friend',0);pulse=.7;render();
+  }else if(v.event==='audio_delta'){
+   pulse=.45;wake();
+  }else if(v.event==='interrupt'){
+   pulse=.9;notify('已打断播报，继续聆听',1200);
+  }else if(v.event==='error'&&v.message){
+   notify('语音通道：'+v.message,3200);
+  }else if(v.event==='stopped'){
+   if(s.listening){s.listening=false;render()}
+  }
  }
 });
 const ctx={s,skins,thumbs,ico,esc,getTime,native:isNative,detached,bridge};
@@ -680,7 +699,7 @@ function go(to,pin=false){
  root.classList.remove('toDrawer','climbing');root.style.removeProperty('--gate');
  const prev=s.place;s.place=to;s.page='';s.back=[];s.menu='';s.pinned=pin;notify('');
  root.classList.remove('orbitingSpace');
- stopDwell();if(to==='edge'){s.listening=false;clearTimeout(listenTimer)}
+ stopDwell();if(to==='edge'){bridge.stopVoice();s.listening=false;clearTimeout(listenTimer)}
  if(to!==prev){forgetGaze();gazeX=gazeY=0;sx=sy=px=py=light=hoverLight=0;slideTimeline=0}
  if(to==='work'&&prev!=='work'){s.selected=0;s.branch=-1;bx=0;by=0;push=0;s.composing=false;s.scope=true;s.life=false;alpha=0;pulse=.73;swimGoal=0;swimYaw=0;goal=0;camera=0;if(s.skin!==2)map?.resetView?.()}
  // Start native sizing first. Do not render a 3D skyline into the small drawer on the way out.
@@ -915,7 +934,7 @@ document.addEventListener('dblclick',ev=>{
 function viewBar(){
  const small=!inWork();$('#emblem small').textContent=small?v:'';
  const word='<span class="word" aria-label="灵犀">灵犀</span>';
- const title='<div class="identity">'+word+(small?'<span class="stateNote">'+heart()+esc(s.listening?'聆听示意':s.queue.length?'本次 · '+s.queue.length+' 件事':'待命中')+'</span>':'<span class="letters">Lingxdive</span>')+'</div>';
+ const title='<div class="identity">'+word+(small?'<span class="stateNote">'+heart()+esc(bridge.isVoiceActive()?'双工语音中':s.listening?'聆听示意':s.queue.length?'本次 · '+s.queue.length+' 件事':'待命中')+'</span>':'<span class="letters">Lingxdive</span>')+'</div>';
  const closeNative=isNative?I('quit','x','退出样片','iconbtn quit','',18):'';
  const buttons=!small?'':I('work','orbit',commandName,'iconbtn heroNav','',22)+
   I('page','history','聊天记录','iconbtn','history',19)+I('page','palette','换肤','iconbtn','skin',19)+I('page','sliders-horizontal','设置','iconbtn','settings',19)+'<i class="hairline"></i>'+
@@ -941,7 +960,7 @@ function inputBar(){
  const work=inWork(),island=s.place==='island';
  if(work&&!s.composing||!work&&!island){$('#inputBar').innerHTML='';return}
  const kind=s.intent==='auto'?I('menu','plus','新建或选择指令方式','iconbtn addBtn','type',21):btn('intent',kinds[s.intent]+ico('x',13),'取消指定类型','typeFlag','auto');
- const help=s.listening?'聆听示意 · 此处不收音':s.mute?(s.bubbles&&s.skin===1?'无语音回复  ·  未开麦':'静音样片  ·  未开麦'):'陪聊示意  ·  仅文字';
+ const help=bridge.isVoiceActive()?'实时双工语音中 · 说话可随时打断':s.listening?'聆听示意 · 此处不收音':s.mute?(s.bubbles&&s.skin===1?'无语音回复  ·  未开麦':'静音样片  ·  未开麦'):'陪聊示意  ·  仅文字';
  const field='<input aria-label="交代一件事" id="instruction" placeholder="'+(s.listening?'在这里输入你想说的话':instructions[s.intent])+'" value="'+esc(s.draft)+'" autocomplete="off" spellcheck="false" maxlength="1400">';
  $('#inputBar').innerHTML=(work?I('cancelInput','x','取消输入','iconbtn cancelInput'):'')+'<div class="commandWrap"><div class="entry">'+kind+'<i class="hairline"></i>'+field+'<div id="endButton">'+barAction()+'</div></div></div>'+
   '<div class="assist">'+(s.listening?wave():'')+'<span>'+help+'</span></div>';
@@ -1076,6 +1095,15 @@ function submit(){
 }
 function toggleListening(){
  if(s.draft.trim()){submit();return}
+ if(bridge.isVoiceActive()){
+  bridge.stopVoice();clearTimeout(listenTimer);s.listening=false;render();focusCmd();return;
+ }
+ if(!inspect&&bridge.isRealtimeConfigured()){
+  clearTimeout(listenTimer);s.listening=true;pulse=1;render();focusCmd();
+  notify('正在连接 qwen3.8-omni-flash-realtime 实时双工语音…',2200);
+  bridge.startVoice();
+  return;
+ }
  s.listening=!s.listening;clearTimeout(listenTimer);
  if(s.listening&&!inspect)listenTimer=setTimeout(()=>{s.listening=false;render()},5600);
  pulse=1;render();focusCmd();
@@ -1307,7 +1335,8 @@ document.addEventListener('keydown',e=>{
  if(e.key==='Escape'){
   e.preventDefault();
   if(e.repeat)return;
-  if(bridge.isPromptActive())bridge.interrupt('ui_escape');
+  if(bridge.isVoiceActive())bridge.interruptVoice('ui_escape');
+  else if(bridge.isPromptActive())bridge.interrupt('ui_escape');
   if(s.place==='work'){go('island',true);return}
   if(s.menu||s.page){closePages();return}
   if(s.listening){s.listening=false;clearTimeout(listenTimer);render();return}
