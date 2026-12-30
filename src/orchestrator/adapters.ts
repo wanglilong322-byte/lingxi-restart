@@ -1,6 +1,60 @@
+import { execFile } from "node:child_process";
 import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
+import { promisify } from "node:util";
+
+const execFileAsync = promisify(execFile);
+
+export type ProcessListProbeFn = () => Promise<Set<string>> | Set<string>;
+
+const PROCESS_CACHE_TTL_MS = 1_500;
+
+/**
+ * Parses `tasklist /FO CSV /NH` stdout into a lowercased Set of image names.
+ */
+export function parseTasklistCsv(output: string): Set<string> {
+  const names = new Set<string>();
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("\"")) continue;
+    const endQuote = line.indexOf("\"", 1);
+    if (endQuote <= 1) continue;
+    const imageName = line.slice(1, endQuote).trim().toLowerCase();
+    if (imageName) names.add(imageName);
+  }
+  return names;
+}
+
+/**
+ * Read-only local process snapshot (Windows `tasklist`, zero network, zero process interference).
+ * Gracefully returns an empty set on non-Windows platforms or timeout/error.
+ */
+export async function listRunningProcessNames(): Promise<Set<string>> {
+  if (process.platform !== "win32") {
+    return new Set();
+  }
+  try {
+    const { stdout } = await execFileAsync("tasklist", ["/FO", "CSV", "/NH"], {
+      timeout: 2_500,
+      windowsHide: true,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    return parseTasklistCsv(String(stdout ?? ""));
+  } catch {
+    return new Set();
+  }
+}
+
+function findMatchingProcesses(running: Set<string>, candidates: readonly string[]): string[] {
+  const matched: string[] = [];
+  for (const name of candidates) {
+    if (running.has(name.toLowerCase())) {
+      matched.push(name);
+    }
+  }
+  return matched;
+}
 import type {
   AdapterCancelResult,
   AdapterDispatchChannelStatus,
@@ -246,6 +300,7 @@ export interface LiveCliAdapterConfig {
   repoRoot: string;
   runManager: ExternalRunManager;
   resolveBinary: () => string | null;
+  probeProcesses?: () => Promise<string[]> | string[];
   buildCommand: (
     binPath: string,
     ctx: { workDir: string; prompt: string; executionMode: ExecutionMode },
@@ -268,6 +323,7 @@ export class LiveCliAdapter implements AgentAdapter {
   private readonly repoRoot: string;
   private readonly runManager: ExternalRunManager;
   private readonly resolveBinary: LiveCliAdapterConfig["resolveBinary"];
+  private readonly probeProcesses?: LiveCliAdapterConfig["probeProcesses"];
   private readonly buildCommand: LiveCliAdapterConfig["buildCommand"];
   private readonly targetBoundary: string;
   private readonly fallbackProbeDetail: string;
@@ -284,6 +340,7 @@ export class LiveCliAdapter implements AgentAdapter {
     this.repoRoot = config.repoRoot;
     this.runManager = config.runManager;
     this.resolveBinary = config.resolveBinary;
+    this.probeProcesses = config.probeProcesses;
     this.buildCommand = config.buildCommand;
     this.targetBoundary = config.targetBoundary;
     this.fallbackProbeDetail = config.fallbackProbeDetail;
@@ -317,13 +374,26 @@ export class LiveCliAdapter implements AgentAdapter {
     const probedAt = new Date().toISOString();
     try {
       this.binaryPath = this.resolveBinary();
+      let runningProcs: string[] = [];
+      if (this.probeProcesses) {
+        try {
+          runningProcs = await this.probeProcesses();
+        } catch {
+          runningProcs = [];
+        }
+      }
+      const procSuffix = runningProcs.length > 0 ? `；运行中进程：${runningProcs.join(" / ")}` : "";
       if (this.binaryPath) {
         this.health = "ready";
-        this.summary = "CLI 就绪（预览确认后真执行）";
-        this.detail = `已检出 ${path.basename(this.binaryPath)}（仅人工预览确认后启动，默认隔离 worktree）`;
+        this.summary = runningProcs.length > 0 ? "CLI 与桌面端就绪（预览确认后真执行）" : "CLI 就绪（预览确认后真执行）";
+        this.detail = `已检出 ${path.basename(this.binaryPath)}${procSuffix}（仅人工预览确认后启动，默认隔离 worktree）`;
+      } else if (runningProcs.length > 0) {
+        this.health = "standby";
+        this.summary = "桌面端运行中（待配 CLI）";
+        this.detail = `已检出运行中进程：${runningProcs.join(" / ")}；${this.fallbackProbeDetail}`;
       } else {
         this.health = "standby";
-        this.summary = "待命（未检出 CLI）";
+        this.summary = "待命（未检出 CLI / 进程）";
         this.detail = this.fallbackProbeDetail;
       }
     } catch (err) {
@@ -516,13 +586,45 @@ export interface DefaultAdaptersOptions {
   repoRoot?: string;
   runManager?: ExternalRunManager;
   enableLive?: boolean;
+  /** Optional injectable process-list probe for deterministic unit testing. */
+  processProbeFn?: ProcessListProbeFn;
 }
+
+const CODEX_PROCESS_NAMES = ["ChatGPT.exe", "codex.exe"] as const;
+const AGY_PROCESS_NAMES = ["Antigravity.exe", "agy.exe"] as const;
+const DSH_PROCESS_NAMES = ["dsh.exe", "deepseek-harness.exe"] as const;
 
 export function createDefaultAdapters(
   env: NodeJS.ProcessEnv = process.env,
   options: DefaultAdaptersOptions = {},
 ): AgentAdapter[] {
   const enableLive = Boolean(options.enableLive && options.runManager && options.repoRoot);
+  const processProbeFn: ProcessListProbeFn = options.processProbeFn ?? listRunningProcessNames;
+
+  let cachedProcs: { at: number; names: Set<string> } | null = null;
+  let inflightProcs: Promise<Set<string>> | null = null;
+
+  const getRunningProcesses = async (): Promise<Set<string>> => {
+    const now = Date.now();
+    if (cachedProcs && now - cachedProcs.at < PROCESS_CACHE_TTL_MS) {
+      return cachedProcs.names;
+    }
+    if (!inflightProcs) {
+      inflightProcs = (async () => {
+        try {
+          const result = await processProbeFn();
+          const normalized = new Set([...result].map((s) => String(s).trim().toLowerCase()).filter(Boolean));
+          cachedProcs = { at: Date.now(), names: normalized };
+          return normalized;
+        } catch {
+          return new Set<string>();
+        } finally {
+          inflightProcs = null;
+        }
+      })();
+    }
+    return inflightProcs;
+  };
 
   const resolveCodexBin = (): string | null => {
     const configured = env.CODEX_BIN?.trim();
@@ -534,6 +636,12 @@ export function createDefaultAdapters(
     const configured = env.ANTIGRAVITY_CLI?.trim();
     if (configured && existsSync(configured)) return configured;
     return findBinaryOnPath(["agy"], env);
+  };
+
+  const resolveDshBin = (): string | null => {
+    const configured = env.DSH_BIN?.trim();
+    if (configured && existsSync(configured)) return configured;
+    return findBinaryOnPath(["dsh"], env);
   };
 
   const codexBoundary =
@@ -548,6 +656,7 @@ export function createDefaultAdapters(
         repoRoot: options.repoRoot!,
         runManager: options.runManager!,
         resolveBinary: resolveCodexBin,
+        probeProcesses: async () => findMatchingProcesses(await getRunningProcesses(), CODEX_PROCESS_NAMES),
         targetBoundary: codexBoundary,
         fallbackProbeDetail: "只读探测：PATH 未检出 codex CLI（配置 CODEX_BIN 后可自动升级实连）",
         buildCommand: (binPath, ctx) => ({
@@ -568,27 +677,37 @@ export function createDefaultAdapters(
         channelLabel: "dry-run / 待授权（未接入真实 Codex 通道）",
         targetBoundary:
           "目标：Codex 适配器 · 仅限当前独立工作区 F:\\新灵犀-新起跑\\ · 当前未接入真实通道（dry-run / 待授权），严禁后台自动向真实 Codex 线程或 CLI 发消息，严禁触碰老仓、老赛马、日常安装版与真实密钥/声纹。",
-        probeFn() {
+        async probeFn() {
           const configured = env.CODEX_BIN?.trim();
-          if (configured && existsSync(configured)) {
+          const binPath = configured && existsSync(configured) ? configured : findBinaryOnPath(["codex"], env);
+          const running = findMatchingProcesses(await getRunningProcesses(), CODEX_PROCESS_NAMES);
+          const procLabel = running.join(" / ");
+          if (binPath && running.length > 0) {
             return {
               health: "ready",
-              summary: "CLI 就绪（只读）",
-              detail: `只读探测：已检出 CODEX_BIN（${path.basename(configured)}，不主动派单）`,
+              summary: "CLI 与桌面端就绪（只读）",
+              detail: `只读探测：已检出 ${path.basename(binPath)}；运行中进程：${procLabel}（不主动派单）`,
             };
           }
-          const found = findBinaryOnPath(["codex"], env);
-          if (found) {
+          if (binPath) {
+            const source = configured && configured === binPath ? "CODEX_BIN" : "PATH";
             return {
               health: "ready",
               summary: "CLI 就绪（只读）",
-              detail: `只读探测：PATH 已检出 ${path.basename(found)}（不主动派单）`,
+              detail: `只读探测：${source} 已检出 ${path.basename(binPath)}（未检出运行中桌面端进程，不主动派单）`,
+            };
+          }
+          if (running.length > 0) {
+            return {
+              health: "ready",
+              summary: "桌面端运行中（只读）",
+              detail: `只读探测：检测到运行中进程 ${procLabel}（未检出 codex CLI，不主动派单）`,
             };
           }
           return {
             health: "standby",
-            summary: "待命（未检出 CLI）",
-            detail: "只读探测：PATH 未检出 codex CLI",
+            summary: "待命（未检出 CLI / 进程）",
+            detail: "只读探测：PATH 未检出 codex CLI，且未检出 ChatGPT.exe / codex.exe",
           };
         },
       });
@@ -600,6 +719,7 @@ export function createDefaultAdapters(
         repoRoot: options.repoRoot!,
         runManager: options.runManager!,
         resolveBinary: resolveAgyBin,
+        probeProcesses: async () => findMatchingProcesses(await getRunningProcesses(), AGY_PROCESS_NAMES),
         targetBoundary: agyBoundary,
         fallbackProbeDetail: "只读探测：PATH 未检出 agy CLI",
         buildCommand: (binPath, ctx) => ({
@@ -625,24 +745,35 @@ export function createDefaultAdapters(
         channelLabel: "dry-run / 待授权（未接入真实 Antigravity 通道）",
         targetBoundary:
           "目标：Antigravity 适配器 · 仅限当前独立工作区 F:\\新灵犀-新起跑\\ · 当前未接入真实通道（dry-run / 待授权），严禁后台自动向其他 Antigravity 线程发消息，严禁触碰老仓、老赛马、日常安装版与真实密钥/声纹。",
-        probeFn() {
+        async probeFn() {
           const configured = env.ANTIGRAVITY_CLI?.trim();
-          if (configured && existsSync(configured)) {
+          const binPath = configured && existsSync(configured) ? configured : findBinaryOnPath(["agy"], env);
+          const running = findMatchingProcesses(await getRunningProcesses(), AGY_PROCESS_NAMES);
+          const hasAgentEnv = Boolean(env.ANTIGRAVITY_AGENT?.trim());
+          const procLabel = running.join(" / ");
+          if (binPath && running.length > 0) {
+            return {
+              health: "ready",
+              summary: "CLI 与桌面端就绪（只读）",
+              detail: `只读探测：已检出 ${path.basename(binPath)}；运行中进程：${procLabel}（不干扰在线会话）`,
+            };
+          }
+          if (binPath) {
+            const source = configured && configured === binPath ? "ANTIGRAVITY_CLI" : "PATH";
             return {
               health: "ready",
               summary: "CLI 就绪（只读）",
-              detail: `只读探测：已检出 ANTIGRAVITY_CLI（${path.basename(configured)}，不干扰在线会话）`,
+              detail: `只读探测：${source} 已检出 ${path.basename(binPath)}（不干扰在线会话）`,
             };
           }
-          const found = findBinaryOnPath(["agy"], env);
-          if (found) {
+          if (running.length > 0) {
             return {
               health: "ready",
-              summary: "CLI 就绪（只读）",
-              detail: `只读探测：PATH 已检出 ${path.basename(found)}（不干扰在线会话）`,
+              summary: "桌面端运行中（只读）",
+              detail: `只读探测：检测到运行中进程 ${procLabel}${hasAgentEnv ? " 及 ANTIGRAVITY_AGENT" : ""}（被动只读，不干扰在线会话）`,
             };
           }
-          if (env.ANTIGRAVITY_AGENT?.trim()) {
+          if (hasAgentEnv) {
             return {
               health: "ready",
               summary: "在线环境可见（只读）",
@@ -652,7 +783,7 @@ export function createDefaultAdapters(
           return {
             health: "standby",
             summary: "被动待命（只读）",
-            detail: "只读探测：被动待命（不干扰在线会话）",
+            detail: "只读探测：未检出 agy CLI 或 Antigravity.exe 进程（不干扰在线会话）",
           };
         },
       });
@@ -663,27 +794,38 @@ export function createDefaultAdapters(
     channelLabel: "dry-run / 待授权（未接入真实 DSH 通道）",
     targetBoundary:
       "目标：DSH 适配器 · 仅限当前独立工作区 F:\\新灵犀-新起跑\\ · 当前未接入真实通道（dry-run / 待授权），仅本地演练记录，不主动外联或拉起子进程，严禁触碰老仓、老赛马、日常安装版与真实密钥/声纹。",
-    probeFn() {
-      const bin = env.DSH_BIN?.trim();
-      if (bin && existsSync(bin)) {
-        return {
-          health: "ready",
-          summary: "CLI 就绪（只读）",
-          detail: `只读探测：已检出 DSH_BIN（${path.basename(bin)}，不主动派单）`,
-        };
-      }
+    async probeFn() {
+      const binPath = resolveDshBin();
       const endpoint = env.DSH_ENDPOINT?.trim();
+      const running = findMatchingProcesses(await getRunningProcesses(), DSH_PROCESS_NAMES);
+      const procLabel = running.join(" / ");
+      const hints: string[] = [];
+      if (binPath) {
+        const source = env.DSH_BIN?.trim() === binPath ? "DSH_BIN" : "PATH";
+        hints.push(`${source} 已检出 ${path.basename(binPath)}`);
+      }
       if (endpoint) {
+        hints.push("已配置 DSH_ENDPOINT");
+      }
+      if (running.length > 0) {
+        hints.push(`运行中进程：${procLabel}`);
+      }
+      if (hints.length > 0) {
+        let summary = "环境已检出（只读）";
+        if (binPath && running.length > 0) summary = "CLI 与进程就绪（只读）";
+        else if (binPath) summary = "CLI 就绪（只读）";
+        else if (endpoint) summary = "端点已配置（只读）";
+        else summary = "本地进程运行中（只读）";
         return {
           health: "ready",
-          summary: "端点已配置（只读）",
-          detail: "只读探测：已配置 DSH_ENDPOINT（仅状态记录，不主动外联）",
+          summary,
+          detail: `只读探测：${hints.join("；")}（不主动外联或派单）`,
         };
       }
       return {
         health: "standby",
         summary: "待命（未配置）",
-        detail: "只读探测：未配置 DSH_BIN / DSH_ENDPOINT",
+        detail: "只读探测：未配置 DSH_BIN / DSH_ENDPOINT，且未检出本地进程",
       };
     },
   });

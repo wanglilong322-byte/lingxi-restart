@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
-import { AdapterRegistry, LiveCliAdapter, ReadOnlyProbeAdapter, createDefaultAdapters } from "../src/orchestrator/adapters.ts";
+import { AdapterRegistry, LiveCliAdapter, ReadOnlyProbeAdapter, createDefaultAdapters, parseTasklistCsv } from "../src/orchestrator/adapters.ts";
 import { canTransitionTaskStatus, type AdapterDispatchConfirmResult, type AdapterDispatchDraft, type BoardTask, type OrchestratorRunRecord } from "../src/orchestrator/contract.ts";
 import { DispatchDraftManager } from "../src/orchestrator/dispatch.ts";
 import { BOARD_TOOL_NAMES, createBoardResultTools } from "../src/orchestrator/pi-board-tools.ts";
@@ -30,10 +30,13 @@ function cleanup(filePath: string): void {
 describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
   it("Test 1: default Codex / Antigravity / DSH adapters satisfy AgentAdapter contract and stay read-only", async () => {
     const registry = new AdapterRegistry(
-      createDefaultAdapters({
-        PATH: "",
-        DSH_ENDPOINT: "http://127.0.0.1:9999",
-      }),
+      createDefaultAdapters(
+        {
+          PATH: "",
+          DSH_ENDPOINT: "http://127.0.0.1:9999",
+        },
+        { processProbeFn: () => new Set() },
+      ),
     );
     const ids = registry.list().map((a) => a.id);
     assert.deepEqual(ids, ["codex", "antigravity", "dsh"]);
@@ -933,6 +936,72 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
       await shell.close();
       cleanup(TMP_HTTP_BOARD);
       cleanup(TMP_AUDIT);
+    }
+  });
+
+  it("Test 12: Local environment health-check probes running processes read-only with caching and graceful errors", async () => {
+    const parsed = parseTasklistCsv(
+      [
+        '"ChatGPT.exe","1234","Console","1","120,000 K"',
+        '"Antigravity.exe","5678","Console","1","240,000 K"',
+        '"dsh.exe","9012","Console","1","45,000 K"',
+        "",
+        "not-csv",
+      ].join("\r\n"),
+    );
+    assert.deepEqual([...parsed], ["chatgpt.exe", "antigravity.exe", "dsh.exe"]);
+
+    let probeCalls = 0;
+    const registry = new AdapterRegistry(
+      createDefaultAdapters(
+        { PATH: "", ANTIGRAVITY_AGENT: "1" },
+        {
+          processProbeFn: () => {
+            probeCalls += 1;
+            return parsed;
+          },
+        },
+      ),
+    );
+    const probes = await registry.probeAll();
+    assert.equal(probeCalls, 1, "probeAll() should share cached process snapshot across adapters");
+    assert.equal(probes.length, 3);
+
+    const codex = registry.get("codex")!.status();
+    assert.equal(codex.health, "ready");
+    assert.equal(codex.readOnly, true);
+    assert.equal(codex.channelStatus, "dry-run-unauthorized");
+    assert.ok(codex.detail.includes("ChatGPT.exe"));
+
+    const agy = registry.get("antigravity")!.status();
+    assert.equal(agy.health, "ready");
+    assert.equal(agy.readOnly, true);
+    assert.equal(agy.channelStatus, "dry-run-unauthorized");
+    assert.ok(agy.detail.includes("Antigravity.exe"));
+    assert.ok(agy.detail.includes("ANTIGRAVITY_AGENT"));
+
+    const dsh = registry.get("dsh")!.status();
+    assert.equal(dsh.health, "ready");
+    assert.equal(dsh.readOnly, true);
+    assert.equal(dsh.channelStatus, "dry-run-unauthorized");
+    assert.ok(dsh.detail.includes("dsh.exe"));
+
+    // Throwing process probe must degrade gracefully to standby without throwing
+    const fallbackRegistry = new AdapterRegistry(
+      createDefaultAdapters(
+        { PATH: "" },
+        {
+          processProbeFn: () => {
+            throw new Error("tasklist_unavailable");
+          },
+        },
+      ),
+    );
+    const fallbackProbes = await fallbackRegistry.probeAll();
+    for (const p of fallbackProbes) {
+      assert.equal(p.health, "standby");
+      assert.equal(p.readOnly, true);
+      assert.equal(p.mode, "probe-only");
     }
   });
 });
