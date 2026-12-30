@@ -1,0 +1,142 @@
+/* Non-intrusive bridge styles: ONLY #approval-modal, sculpture 4-theme grid, and settings action buttons. */
+.lx-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 9999;
+  display: grid;
+  place-items: center;
+  background: rgba(2, 6, 16, 0.72);
+  backdrop-filter: blur(10px);
+}
+
+.lx-modal-backdrop.hidden {
+  display: none !important;
+}
+
+.lx-modal-card {
+  width: min(440px, calc(100vw - 28px));
+  border-radius: 18px;
+  border: 1px solid rgba(255, 160, 96, 0.45);
+  background: linear-gradient(150deg, rgba(14, 24, 42, 0.96), rgba(6, 11, 22, 0.97));
+  padding: 20px 22px;
+  color: #edf5ff;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65);
+  font-family: "Segoe UI Variable Text", "Microsoft YaHei UI", sans-serif;
+}
+
+.lx-modal-card h3 {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 600;
+  color: #ffd0aa;
+}
+
+.lx-modal-grid {
+  display: grid;
+  gap: 8px;
+}
+
+.lx-modal-row {
+  padding: 8px 11px;
+  border-radius: 10px;
+  border: 1px solid rgba(220, 236, 255, 0.14);
+  background: rgba(4, 9, 18, 0.56);
+}
+
+.lx-modal-row span {
+  display: block;
+  font-size: 11px;
+  color: rgba(220, 236, 255, 0.62);
+}
+
+.lx-modal-row b {
+  display: block;
+  margin-top: 2px;
+  font-size: 13px;
+  font-weight: 500;
+  word-break: break-all;
+}
+
+.lx-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 16px;
+}
+
+.lx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  color: #e6f2ff;
+  border: 1px solid rgba(186, 224, 255, 0.28);
+  background: rgba(186, 224, 255, 0.08);
+  cursor: pointer;
+}
+
+.lx-btn:hover {
+  border-color: rgba(186, 224, 255, 0.58);
+  background: rgba(186, 224, 255, 0.16);
+}
+
+.lx-btn-danger {
+  border-color: rgba(255, 108, 60, 0.6);
+  background: rgba(255, 96, 43, 0.2);
+  color: #ffdcd0;
+}
+
+.lx-action-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+
+/* 4-theme gallery inside 声音雕塑 换肤 subpage */
+.lx-theme-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin: 4px 0 14px;
+}
+
+.sub .scroll button.lx-theme-card {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 5px;
+  padding: 0;
+  border-radius: 12px;
+  border: 1px solid rgba(196, 216, 255, 0.22);
+  background: rgba(10, 16, 36, 0.65);
+  overflow: hidden;
+  text-align: left;
+  width: 100%;
+}
+
+.sub .scroll button.lx-theme-card:hover {
+  border-color: rgba(172, 240, 255, 0.65);
+}
+
+.sub .scroll button.lx-theme-card.active {
+  border-color: #acf0ff;
+  box-shadow: 0 0 0 1px #acf0ff;
+}
+
+.lx-theme-card img {
+  width: 100%;
+  height: 58px;
+  object-fit: cover;
+  display: block;
+}
+
+.lx-theme-card span {
+  display: block;
+  padding: 2px 9px 7px;
+  font-size: 12px;
+  color: #e6eaf7;
+}

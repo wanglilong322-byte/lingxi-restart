@@ -1,0 +1,107 @@
+/* A lens lives in the open water. Its information floats beside the animal. */
+:root[data-skin="1"] #deck .marker :is(.starCopy,.starCopy:after,.starPin,.dwell){
+ pointer-events:none!important
+}
+:root[data-skin="1"] #deck .marker :is(.dwell,.starCopy:after){display:none}
+:root[data-skin="1"] #deck .marker .starCopy b{color:transparent!important;-webkit-text-fill-color:transparent!important}
+:root[data-skin="1"] #deck .marker:active{transform:none}
+:root[data-skin="1"] #deck .marker:focus-visible{outline:none}
+:root[data-skin="1"] #deck .marker.locked{z-index:7}
+:root[data-skin="1"] .sight{
+ position:absolute;left:50%;top:50%;display:block;width:0;height:0;opacity:0;visibility:hidden;overflow:visible;
+ pointer-events:none;color:#e6fdff;
+ --edge-ink:rgba(169,228,243,.46);--ray:rgba(212,251,255,.9);
+ --teal:#9edeea; --spirit:color-mix(in srgb,var(--drop) 68%,#ebeaff);
+}
+:root[data-skin="1"] .sightLine{display:block;position:absolute;inset:0;overflow:visible;color:#d3f7ff}
+:root[data-skin="1"] .sightLine .optical{color:var(--ray)}
+:root[data-skin="1"] .sightLine .limb{stroke-width:1.7;opacity:.98}
+:root[data-skin="1"] .sightLine .ticks{stroke-width:1.2;opacity:.79}
+:root[data-skin="1"] .sightLine .optical{color:#dcffff;filter:drop-shadow(0 1px 2px #082d5299) drop-shadow(0 0 5px #8fefff87)}
+:root[data-skin="1"] .sightLine .rim{stroke-width:1.13;color:var(--teal);opacity:.75}
+:root[data-skin="1"] .sightLine .reach{stroke:var(--ray);stroke-width:1.16;stroke-dasharray:1;stroke-dashoffset:1}
+:root[data-skin="1"] .sightLine .spot{stroke-width:1.03;stroke:#d5f9ff;fill:rgba(226,254,255,.25)}
+:root[data-skin="1"] .sightLine .contact,:root[data-skin="1"] .sightLine .blip{color:#f0ffff;filter:drop-shadow(0 0 3px #9be4ff)}
+:root[data-skin="1"] .sightLine .passage{pointer-events:none}
+:root[data-skin="1"] #deck .marker.locked .sightLine .passage{pointer-events:fill}
+:root[data-skin="1"] .locatorInfo{
+ position:absolute;left:0;top:0;opacity:0;width:max-content;min-width:clamp(180px,12vw,217px);max-width:clamp(206px,17.6vw,340px);
+ box-sizing:border-box;display:grid;place-items:center;grid-template-columns:auto 1px minmax(0,1fr) auto;
+ column-gap:clamp(9px,.66vw,14px);padding:clamp(11px,.77vw,16px) clamp(12px,.85vw,19px);
+ background:linear-gradient(102deg,rgba(12,64,90,.56),rgba(6,33,58,.47) 41%,rgba(8,38,60,.4));
+ backdrop-filter:blur(7px) saturate(112%);border:1px solid var(--edge-ink);border-radius:clamp(8px,.61vw,13px);
+ box-shadow:inset 0 .5px 0 rgba(234,255,255,.17),0 7px 22px #02131e24;
+ text-align:left;white-space:nowrap;pointer-events:none;line-height:1.32;color:#e0faff;
+ font-family:"Microsoft YaHei UI","Microsoft YaHei",sans-serif;transition:border-color .19s,box-shadow .19s;
+}
+:root[data-skin="1"] #deck .marker.locked .locatorInfo{pointer-events:auto}
+:root[data-skin="1"] .locatorInfo .species{color:var(--spirit);width:clamp(27px,1.85vw,39px);height:auto;filter:drop-shadow(0 0 5px #9ffaff36)}
+:root[data-skin="1"] .locatorInfo .waterRule{width:1.5px;height:86%;min-height:26px;background:linear-gradient(#fbe5aeab,#f7db97,#f0cc8db3);box-shadow:0 0 8px #ffc67c63;border-radius:2px}
+:root[data-skin="1"] .locatorInfo .findings{display:flex;flex-direction:column;gap:clamp(4px,.315vw,7px);width:100%;min-width:0;align-items:flex-start}
+:root[data-skin="1"] .locatorInfo .specimen{
+ display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:100%;
+ font-weight:500;font-size:clamp(15px,.965vw,21px);color:#effdff;letter-spacing:.047em;text-shadow:0 1px 5px #0b293dbd;
+}
+:root[data-skin="1"] .locatorInfo .waterMeta{font-size:clamp(12px,.697vw,15px);color:#b0ddea;letter-spacing:.065em;font-weight:400}
+:root[data-skin="1"] .locatorInfo .diveArrow{color:#bce6f1;opacity:.83;transition:translate .28s}
+:root[data-skin="1"] .locatorInfo:hover,:root[data-skin="1"] .marker:focus-visible .locatorInfo{
+ border-color:rgba(207,246,255,.81);box-shadow:inset 0 0 17px #68efff18,0 0 22px #51dfff1a
+}
+:root[data-skin="1"] .locatorInfo:hover .diveArrow{translate:2px 0;color:white}
+:root[data-skin="1"] .locatorInfo:is(:hover,:active) .species{color:#efffff}
+:root[data-skin="1"] .skyExit .sight{pointer-events:none!important}
+@media(max-width:1100px),(max-height:640px){
+ :root[data-skin="1"] .locatorInfo{padding:9px 10px;column-gap:8px;min-width:163px;max-width:202px;border-radius:7px}
+ :root[data-skin="1"] .locatorInfo .specimen{font-size:14px;letter-spacing:.025em}
+ :root[data-skin="1"] .locatorInfo .species{width:24px}
+ :root[data-skin="1"] .locatorInfo .waterMeta{font-size:11.5px;letter-spacing:.03em}
+ :root[data-skin="1"] .sightLine .limb{stroke-width:1}
+}
+@media(max-width:740px),(max-aspect-ratio:1/1){
+ :root[data-skin="1"] .locatorInfo{padding:8px 10px;column-gap:7px;min-width:130px;max-width:min(48vw,193px)}
+ :root[data-skin="1"] .locatorInfo .waterMeta{font-size:11px;letter-spacing:0}
+ :root[data-skin="1"] .locatorInfo .species{width:22px}
+ :root[data-skin="1"] .locatorInfo{grid-template-columns:auto 1px minmax(0,1fr)}
+ :root[data-skin="1"] .locatorInfo .diveArrow{display:none}
+}
+@media(forced-colors:active){
+ :root[data-skin="1"] .locatorInfo{background:Canvas;color:CanvasText;border:1px solid CanvasText}
+}
+
+/* The button is the pulsing core. The entire projected body remains free water. */
+:root[data-skin="1"] #deck button.marker{
+ width:var(--probe,54px);height:var(--probe,54px);border-radius:50%;cursor:pointer
+}
+:root[data-skin="1"] #deck .marker .coreSpark{
+ display:block;position:absolute;pointer-events:none;top:50%;left:50%;translate:-50% -50%;width:100%;height:100%;
+ --spark:0;opacity:calc(.49 + var(--spark)*.51);
+ scale:calc(.69 + var(--spark)*.52);mix-blend-mode:screen;
+ background:radial-gradient(circle,#faffff 0 3%,var(--drop) 5%,color-mix(in srgb,var(--drop) 58%,transparent) 10%,color-mix(in srgb,var(--drop) 20%,transparent) 25%,transparent 59%);
+}
+:root[data-skin="1"] #deck .marker .coreSpark:before{
+ content:"";display:block;position:absolute;left:50%;top:50%;width:8%;aspect-ratio:1;translate:-50% -50%;
+ background:white;border-radius:50%;box-shadow:0 0 5px #fff,0 0 16px var(--drop),0 0 24px var(--drop);
+}
+:root[data-skin="1"] #deck .marker .sightLine .passage{cursor:default}
+:root[data-skin="1"] #deck .marker .locatorInfo{cursor:pointer}
+:root[data-skin="1"] #deck .sightLine .reach{stroke-width:1.08;filter:drop-shadow(0 0 2px #134767)}
+:root[data-skin="1"] #deck .marker .starCopy{--rise:calc(0px - var(--jelly)*.399 - 18px);pointer-events:none}
+:root[data-skin="1"] #deck .marker.a .starCopy{left:calc(50% + var(--jelly)*.145)}
+:root[data-skin="1"] #deck .marker.z .starCopy{left:calc(50% - var(--jelly)*.09)}
+:root[data-skin="1"] #deck .marker .locatorInfo{min-width:clamp(160px,10vw,193px);max-width:clamp(197px,16vw,279px);column-gap:clamp(8px,.57vw,12px);padding:clamp(9px,.64vw,14px) clamp(11px,.76vw,16px)}
+@media(max-width:744px),(max-aspect-ratio:1/1){
+ :root[data-skin="1"] #deck .marker .locatorInfo{min-width:130px;max-width:min(46vw,189px);padding:8px 9px;column-gap:6px}
+}
+
+:root[data-skin="1"] #deck .trackingExit{
+ --exit:0;position:absolute;opacity:calc(1 - var(--exit))!important;visibility:visible;
+ scale:calc(1 + var(--exit)*.29);pointer-events:none!important;z-index:5
+}
+:root[data-skin="1"] #deck .trackingExit :is(.reach,.blip,.locatorInfo){
+ opacity:clamp(0,calc(1 - var(--exit)*3.8),1)!important;pointer-events:none!important
+}
+:root[data-skin="1"] #deck .trackingExit .reach{stroke-dashoffset:min(1,calc(var(--exit)*4))!important}
+:root[data-skin="1"] #deck button.marker .coreSpark{
+ opacity:calc(.54 + var(--spark)*.40);scale:calc(.64 + var(--spark)*.37)
+}
+:root[data-skin="1"] #deck button.marker .coreSpark:before{width:6%}

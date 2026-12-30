@@ -1,0 +1,320 @@
+/* 03 / City, Shanghai. HUD for places and observations. */
+:root[data-skin="2"]{
+ --fg:221,232,245; --p-glass:rgba(9,17,30,.83); --copper:#ffb477;
+ --ice:#e2ebf3;--mute:#a5b4c8;--lens:#f69454;--tcol:247,174,109;
+ --soft-edge:rgba(206,219,233,.27);--cityline:rgba(203,220,239,.2);
+ --hudmono:"Cascadia Mono","Consolas",monospace;
+}
+:root[data-skin="2"][data-place=work] #bar .stationTitle span{background:linear-gradient(140deg,#f4e4cf,#f5bc93 64%,#f7b085);background-clip:text;color:transparent;font-weight:460}
+:root[data-skin="2"][data-place=work] #bar .word,:root[data-skin="2"][data-place=island] #bar .word{background-image:linear-gradient(149deg,#a5b7cc 12%,#e0e6ed 45%,#8da2bf 76%,#dddfdf);color:transparent;background-clip:text;-webkit-text-stroke:.3px #dce3e961}
+:root[data-skin="2"][data-place=work] #bar #emblem{margin-right:2px}
+:root[data-skin="2"] #mark{filter:drop-shadow(0 1px 6px #08223c73) drop-shadow(0 0 9px #9bdcff22)}
+:root[data-skin="2"] #bar .letters{color:#b4c3d8}
+:root[data-skin="2"] #gl:after{content:"";position:absolute;inset:0;pointer-events:none;background:linear-gradient(#03060c4a,transparent 17%,transparent 71%,#02071097 100%)}
+:root[data-skin="2"].clean #gl:after{display:none}
+:root[data-skin="2"][data-place=work] #centreControls{inset-inline:var(--edge);bottom:clamp(22px,4.15vh,64px);display:flex;justify-content:center;pointer-events:none}
+:root[data-skin="2"].cruising #bar{opacity:.2;transition:opacity .4s}
+:root[data-skin="2"].cruising #bar:is(:focus-within,:hover){opacity:1}
+:root[data-skin="2"][data-place=work] :is(.uxPlain,.uxLocation,.uxTicket,.uxView,.uxJourney,.uxPages){display:flex;align-items:center;gap:9px}
+:root[data-skin="2"] .uxPlain{pointer-events:auto;cursor:pointer;justify-content:center;min-height:39px;min-width:38px;border:0;background:transparent;color:var(--ice);font:450 14px/1 "Segoe UI","Microsoft YaHei UI",sans-serif;padding:0 14px;white-space:nowrap;letter-spacing:.05em;border-radius:40px;transition:color .24s,background .27s}
+:root[data-skin="2"] .uxPlain[hidden]{display:none!important}
+:root[data-skin="2"] .uxPlain svg{color:var(--copper)}
+:root[data-skin="2"] .uxPlain:hover{background:#92a8bf22;color:white}
+:root[data-skin="2"] :is(.uxTicket,.uxJourney,.uxView,.uxPages){pointer-events:auto;gap:0!important;border:1px solid var(--soft-edge);padding:4px 6px;border-radius:100px;background:linear-gradient(123deg,#2334476b,#03080dd4 68%,#0e192a94);box-shadow:0 12px 42px #0206105c,inset 0 1px 1px #fff1;backdrop-filter:blur(22px) saturate(.86)}
+:root[data-skin="2"] :is(.uxTicket,.uxJourney)>i{display:block;width:1px;height:16px;background:var(--soft-edge);margin:0 3px}
+:root[data-skin="2"] .uxPages{position:absolute;left:min(22vw,262px);font:13px var(--hudmono)}
+:root[data-skin="2"] .uxView{position:absolute;right:0}
+:root[data-skin="2"] #centreControls .uxLocation{position:absolute;left:0;flex-direction:column;align-items:flex-start;gap:6px;font-size:15px;color:#e5ebf0;letter-spacing:.14em;text-shadow:0 1px 9px #000,0 1px 7px #020812}
+:root[data-skin="2"] .uxLocation>div{display:flex;align-items:center;gap:11px}
+:root[data-skin="2"] .uxLocation>div span{font-weight:500;display:flex;align-items:center;gap:12px}
+:root[data-skin="2"] .uxLocation>div span:after{content:"";height:12px;width:1px;background:#9caecf78}
+:root[data-skin="2"] :is(.uxLocation,.uxCloseID,.cityInfo,.cityCoord) i{display:inline-block;height:5px;width:5px;border-radius:50%;background:#ffe1bc;box-shadow:0 0 5px 1.5px #ff8647,0 0 19px 4px #ff761459}
+:root[data-skin="2"] .uxLocation small{font-size:12px;letter-spacing:.11em;color:#c6d2df}
+:root[data-skin="2"] .uxJourney{font:13px var(--hudmono);color:#c6d3e3;max-width:95vw;padding:4px 6px}
+:root[data-skin="2"] #uxSeek{appearance:none;height:22px;pointer-events:auto;--advance:0%;margin:0 15px;padding:0;width:clamp(65px,28vw,410px);background:linear-gradient(90deg,#edaa72 var(--advance),#dce4f355 var(--advance)) center/100% 2px no-repeat;cursor:pointer}
+#uxSeek::-webkit-slider-thumb{appearance:none;width:10px;height:10px;border-radius:100%;background:#ffe0bc;box-shadow:0 0 12px #ff7b3f}
+:root[data-skin="2"] .uxJourney>i{margin:0 2px 0 17px}
+.headingMark{position:absolute;left:50%;top:6.2vh;translate:-50%;display:flex;align-items:center;gap:17px;color:var(--ice);text-shadow:0 2px 9px #000;font:460 13px "Microsoft YaHei UI";letter-spacing:.17em}
+.headingMark i{width:36px;height:1px;background:#ffb07d99}
+.headingMark span:first-child{color:var(--copper)}
+.cityCredit{position:absolute;bottom:7px;right:17px;font:11px/1.4 "Segoe UI",sans-serif;color:#cedaeadb;text-shadow:0 1px 5px #010512;letter-spacing:.01em;z-index:3;pointer-events:none}
+.cityLens{position:absolute;inset:0;touch-action:none;pointer-events:auto;cursor:grab}
+.cityLens:active{cursor:grabbing}
+:root[data-skin="2"] #deck .cityHot{--s:60px;--w:159px;pointer-events:none;display:block;position:absolute;width:var(--s);height:var(--s);translate:-50% -50%;padding:0;border:none;background:none;opacity:0;transition:opacity .27s;text-align:left;color:var(--ice);font-size:14px;cursor:pointer;overflow:visible}
+:root[data-skin="2"] #deck .cityHot.online{pointer-events:auto;opacity:1}
+:root[data-skin="2"] #deck .cityHot:is(:hover,:focus-visible,.scan,.indexHover){z-index:8}
+:root[data-skin="2"] #deck .cityHot.beyond{opacity:0;pointer-events:none}
+:is(.cityHot,.cityHeart) .litCore{
+ --halo:34px;--spark:11px;position:absolute;inset:0;display:grid;place-items:center;
+ pointer-events:none;filter:drop-shadow(0 1px 4px #381e0fcc);transition:scale .17s ease-out;
+}
+:is(.cityHot,.cityHeart) .litCore:before,:is(.cityHot,.cityHeart) .litCore:after{
+ content:"";position:absolute;width:var(--halo);height:var(--halo);border:1.5px solid #ffb269;
+ border-radius:50%;background:radial-gradient(#ff762c87 16%,#c74c1059 33%,#61250069 54%,#2f11059c 76%);
+ box-shadow:0 0 0 1.5px #542107a3,0 0 15px 2px #ff651c85,inset 0 0 6px #ff9a47a6;
+ transition:scale .21s cubic-bezier(.2,.85,.3,1),opacity .23s;
+}
+:is(.cityHot,.cityHeart) .litCore:after{animation:cityPing 3.15s ease-out infinite;box-shadow:none;background:none;border:1px solid #ffad63}
+:is(.cityHot,.cityHeart) .litCore i{width:var(--spark);height:var(--spark);background:radial-gradient(closest-side,#fff8dc 30%,#ffde9e 74%,#ff9e44);box-shadow:0 0 0 2px #ff761b,0 0 6px 3px #ff600f,0 0 18px 7px #ff833494;border-radius:50%;position:absolute}
+:is(.cityHot,.cityHeart) .litCore svg{position:absolute;width:72px;opacity:0;transform:scale(1.22) rotate(-14deg);transition:opacity .15s, transform .31s cubic-bezier(.2,.86,.22,1.04);color:#ffebc9;filter:drop-shadow(0 0 3px #5a2b08)}
+:is(.cityHot,.cityHeart):is(:enabled:hover,:focus-visible,.scan,.indexHover,.tracking) .litCore:before{scale:1.04}
+:is(.cityHot,.cityHeart):is(:enabled:hover,:focus-visible,.scan,.indexHover,.tracking) .litCore svg{opacity:1;transform:none}
+:is(.cityHot,.cityHeart):is(:enabled:hover,:focus-visible,.scan,.indexHover,.tracking) .litCore:after{animation:none;opacity:0}
+:is(.cityHot,.cityHeart):enabled:active .litCore{scale:.88;transition-duration:.07s}
+@keyframes cityPing{0%{opacity:.75;scale:.94}67%,100%{scale:1.87;opacity:0}}
+.cityHot .cityInfo{position:absolute;width:max-content;min-width:165px;max-width:226px;bottom:55px;left:78px;display:grid;gap:7px;padding:14px 17px 13px;background:linear-gradient(110deg,#131e2ce8,#070f1ce6);backdrop-filter:blur(13px);border-radius:4px 13px 6px 6px;box-shadow:inset 0 1px 0 #e1f1fe46,0 6px 36px #0309148a;border:1px solid #97a9c04d;border-left:2px solid var(--copper);transition:opacity .17s, transform .19s;transform:translateY(5px);opacity:0;pointer-events:none}
+.cityInfo small{font:500 13px/1.3 "Microsoft YaHei UI";color:var(--copper);letter-spacing:.08em;display:flex;align-items:center;gap:11px}
+.cityInfo time{font:13px var(--hudmono);margin-left:auto;color:#b8c5d9}
+.cityInfo b{font-size:17px;font-weight:520;line-height:1.5;overflow-wrap:anywhere}
+.cityInfo span{font:13px/1.46 "Microsoft YaHei UI";display:flex;align-items:center;justify-content:space-between;gap:9px;color:#d7e1eb}
+.cityHot .uxLeader{width:58px;height:1px;background:linear-gradient(90deg,#ff9350,#ffddb3);position:absolute;top:18px;left:49px;opacity:0;transform-origin:left center;transform:rotate(-31deg) scaleX(.3);transition:opacity .17s,transform .2s}
+.cityHot .uxLeader:before{content:"";position:absolute;inset:-15px -15px}
+.cityHot.goLeft .cityInfo{right:78px;left:auto;border-left:1px solid #97a9c04d;border-right:2px solid var(--copper)}
+.cityHot.goLeft .uxLeader{scale:-1 1;left:11px}
+.cityHot.downTag .cityInfo{top:56px;bottom:auto}
+.cityHot.downTag .uxLeader{top:42px;rotate:62deg}
+.cityHot:is(:hover,:focus-visible,.scan,.indexHover) .uxLeader{opacity:1;pointer-events:auto;transform:rotate(-31deg)}
+.cityHot:is(:hover,:focus-visible,.scan,.indexHover) .cityInfo{opacity:1;pointer-events:auto;transform:none;transition-delay:.075s}
+
+.cityField{--come:0;--pass:0;--appear:var(--come);--extend:var(--pass)}
+.cityField .uxCloseID{position:absolute;left:var(--edge);top:22.9%;max-width:min(34vw,430px);opacity:var(--come);transform:translateY(calc(13px * (1 - var(--come))));isolation:isolate;color:var(--ice);text-shadow:0 1px 4px #000,0 1px 17px #000e}
+.cityField .uxCloseID:before{content:"";position:absolute;inset:-55px -57px -90px -70px;background:radial-gradient(ellipse closest-side at 35% 42%,#040816da,transparent);z-index:-1}
+.cityField .uxCloseID span{color:var(--copper);font:500 13px "Microsoft YaHei UI";letter-spacing:.13em;display:flex;align-items:center;gap:12px}
+.cityField .uxCloseID h1{font:480 clamp(20px,1.8vw,34px)/1.55 "Microsoft YaHei UI";letter-spacing:.1em;margin:9px 0 0;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.cityField .uxMapPins{opacity:calc(1 - var(--pass));position:absolute;inset:0;pointer-events:none}
+.cityField .uxMapPins .uxNode{pointer-events:auto;opacity:var(--fan);cursor:pointer;position:absolute;translate:-50% -50%;display:grid;place-items:center;background:none;width:54px;height:54px;padding:0!important;scale:1;border:none;text-align:center;overflow:visible;z-index:2}
+.cityField .uxNode .tinyCore{display:grid;place-items:center;border:1px solid #ffe0bdab;background:#201605d6;box-shadow:inset 0 0 4px #ffa55789,0 0 0 3px #15090065,0 0 0 4px #f7cca552,0 0 17px 4px #ff7c1f4d;width:15px;height:15px;border-radius:100%;transition:scale .24s}
+.cityField .uxNode .tinyCore i{height:5px;width:5px;border-radius:50%;background:#fff3d5;box-shadow:0 0 4px 1px #ffba71,0 0 9px 3px #ff8b305e}
+.cityField .uxNode:is(:hover,:focus-visible,.scan) .tinyCore i{box-shadow:0 0 3px 1px #ff761b,0 0 11px 4px #ff681cdb}
+.cityField .uxNode .uxNote{position:absolute;top:50%;left:92%;translate:0 -50%;opacity:0;transform:translateX(-9px);min-width:max-content;color:#ffe2c0;background:linear-gradient(115deg,#1d2939d9,#0a101bc2);padding:8px 15px;border-radius:4px 12px 4px 12px;font:500 14px/1.6 "Microsoft YaHei UI";letter-spacing:.08em;box-shadow:0 3px 18px #0006,inset 0 0 0 1px #c3d9f253;backdrop-filter:blur(16px);transition:opacity .2s,transform .28s;pointer-events:none}
+.cityField .uxNode:is(.u2,.u3) .uxNote{left:auto;right:92%;transform:translateX(9px)}
+.cityField .uxNode:is(:hover,:focus-visible,.scan) .tinyCore{scale:1.36}
+.cityField .uxNode:is(:hover,:focus-visible,.scan) .uxNote{opacity:1;transform:none;pointer-events:auto}
+.cityField .uxNode:is(:hover,:focus-visible,.scan){z-index:5}
+.cityField .uxStamp{position:absolute;translate:-50% -50%;font:14px/1 var(--hudmono);letter-spacing:.06em;isolation:isolate;display:flex;align-items:center;color:#fff1df;gap:9px;padding:0 12px;min-height:33px;background:linear-gradient(114deg,#374559db,#0a101be8 52%);box-shadow:0 4px 18px #010710a3,inset 0 0 0 1px #cdb28d92;border:0;border-radius:5px;opacity:var(--come);transition:color .2s;cursor:pointer}
+.cityField .uxStamp[hidden]{display:none}
+.cityField .uxStamp small{position:absolute;bottom:calc(100% + 7px);left:50%;translate:-50%;padding:7px 9px;background:#0a1423dc;color:#ffe6ce;opacity:0;white-space:nowrap;pointer-events:none;transition:opacity .24s;font:12px "Microsoft YaHei UI";border-radius:5px}
+.cityField .uxStamp:hover small,.cityField .uxStamp:focus-visible small{opacity:1}
+.cityField .uxStamp i{width:4px;height:4px;border-radius:50%;background:#ffc080;box-shadow:0 0 8px #ff8c3b}
+.cityField .uxStamp:before{content:"";width:var(--len);height:1px;position:absolute;background:linear-gradient(90deg,transparent 24px,#ffae5991,#ffab67);transform-origin:left center;rotate:var(--dir);left:50%;top:50%;pointer-events:none;z-index:-1}
+.cityField .uxStamp:hover{color:var(--copper);box-shadow:0 4px 25px #fb923759,inset 0 0 0 1px #ffc588}
+.cityField:not(.inspecting).active .focusOps{pointer-events:auto;opacity:var(--come);transform:none;visibility:visible}
+.cityField .focusOps{bottom:14.3%;background:linear-gradient(106deg,#111e32bd,#09101de0);border:1px solid #bedaff50;padding:2px 6px;border-radius:30px;backdrop-filter:blur(22px);gap:0}
+.cityField .focusOps button.aux{color:var(--ice);display:flex;align-items:center;gap:8px;border-radius:33px;cursor:pointer}
+.cityField .focusOps button.aux svg{color:var(--copper)}
+.cityField .focusOps button.aux:hover{color:#fff3e6;background:#ffd5a51f}
+:root[data-skin="2"] .cityField .cityPanel{
+ --shift:var(--pass);position:absolute;top:52%;bottom:auto;left:auto;right:0;translate:0 -50%;width:clamp(316px,26.5vw,499px);height:min(71vh,862px);max-height:none;margin:0;
+ background:linear-gradient(127deg,#19283cce,#070e19ed 58%,#101c2bdd);box-shadow:-25px 10px 140px #0009,inset 0 0 55px #8abcf014;
+ border:1px solid #aecce861;border-radius:22px 0 0 22px;border-right:none;backdrop-filter:blur(18px) saturate(.9);
+ padding:clamp(19px,2vw,35px) clamp(21px,2vw,36px);display:flex;flex-direction:column;justify-content:flex-start;
+ transform:translateX(calc(100% * (1 - var(--shift))));opacity:var(--shift);text-align:left;color:var(--ice);isolation:isolate;
+ text-shadow:none;pointer-events:auto;overflow:hidden
+}
+:root[data-skin="2"] .cityField .cityPanel:before{content:"";position:absolute;top:8%;bottom:60%;left:0;right:auto;width:2px;background:linear-gradient(transparent,#ffac64 18%,#ffd0a6 86%,transparent);box-shadow:0 0 19px #ff853acd}
+.cityPanel:after{content:"";height:8px;width:118px;position:absolute;right:29px;bottom:19px;opacity:.49;background:repeating-linear-gradient(90deg,#ccdae9a1 0 1px,transparent 1px 6px);mask-image:linear-gradient(90deg,transparent,black)}
+.cityField .cityPanel .cityCoord{display:flex;align-items:center;gap:10px;letter-spacing:.13em;font:12px var(--hudmono);color:var(--copper);height:34px;padding-bottom:19px;border-bottom:1px solid #adc8e635;margin-bottom:20px}
+.cityCoord span{margin-left:auto;color:#bccde1;font:12px var(--hudmono)}
+.cityPanel .cityCoord b{color:#b2c1d075}
+.cityField .cityPanel .backpath{color:#d7e4f0;line-height:1.42;display:flex;flex-shrink:0;align-self:flex-start;gap:8px;align-items:center;padding:7px 0;font-size:14px;cursor:pointer}
+.cityField .cityPanel .backpath:is(:hover,:focus-visible){color:var(--copper)}
+.cityField .cityPanel .citySubject{font-size:13px;color:#c0cddf;letter-spacing:.03em;margin:23px 0 2px;line-height:1.59;overflow-wrap:anywhere}
+.cityField .cityPanel h2{margin:9px 0 17px;color:#f2ede6;font-size:clamp(21px,1.61vw,32px);font-weight:480;letter-spacing:.09em}
+.cityField .cityPanel .momentDetail{display:flex;flex-direction:column;overflow:hidden;flex:1;min-height:0}
+.cityField .cityPanel .traceMeta{display:flex;overflow-wrap:anywhere;flex-wrap:wrap;line-height:1.7;color:#c8d5e3;margin-top:22px;letter-spacing:.08em}
+.cityField .cityPanel .nodeText{pointer-events:auto;max-height:none;min-height:0;overflow:auto;padding:0 6px 6px 0;mask-image:none;color:#d5dfeb;flex:1;cursor:default;scrollbar-width:thin;scrollbar-color:#947a62 transparent}
+.cityField .cityPanel .nodeText p,.cityField .cityPanel .nodeText .description{color:var(--ice);font-size:15px;line-height:1.92;overflow-wrap:anywhere;white-space:pre-wrap}
+.cityField .cityPanel .nodeText h4{color:var(--copper);font:450 14px/1.74 "Microsoft YaHei";letter-spacing:.08em;margin:18px 0 6px}
+.cityField .cityPanel .trace{padding:14px 6px}
+.cityField .cityPanel button{opacity:1;pointer-events:auto}
+.cityField .cityPanel .momentTime,.cityField .cityPanel .trace time{color:var(--copper);font:14px var(--hudmono)}
+.cityField .cityPanel .nowPhase{display:flex;flex-wrap:wrap;gap:8px;letter-spacing:.02em;color:#acc1da}
+.cityField .cityPanel .nowPhase strong{font-weight:510;color:#ffbc7d}
+.cityField .cityPanel .nowPhase span{font-size:13px;color:#cbd7e5}
+@media (max-height:700px){
+ :root[data-skin="2"] .cityField .cityPanel{height:74vh;top:51%;padding-top:15px}
+ .cityField .cityPanel .cityCoord{margin-bottom:7px;padding-bottom:6px}
+ .cityField .cityPanel .citySubject,.cityField .cityPanel .traceMeta{margin-top:8px}
+ .cityField .uxCloseID{top:20%}
+ .cityField .focusOps{bottom:15.4%}
+}
+@media (max-width:850px){
+ :root[data-skin="2"] .uxLocation small,.uxLocation>div span,.uxHide{display:none!important}
+ :root[data-skin="2"] .uxPlain{font-size:13px;padding-inline:9px;gap:6px}
+ .cityField .uxCloseID{top:16%;max-width:48vw}
+ .cityField .uxCloseID h1{font-size:18px}
+ .cityField .uxNode .uxNote{left:50%;right:auto;top:-20px;translate:-50% -50%}
+ .cityField .uxNode:is(.u2,.u3) .uxNote{left:50%;right:auto}
+}
+@media (max-width:635px){
+ :root[data-skin="2"][data-place=work] #centreControls{inset-inline:10px;bottom:26px}
+ :root[data-skin="2"][data-place=work] #centreControls .uxLocation{display:none}
+ :root[data-skin="2"] .uxView{right:50%;translate:50% 0;top:-52px}
+ :root[data-skin="2"] .uxPages{bottom:103px;left:50%;translate:-50% 0}
+ :root[data-skin="2"] #uxSeek{width:22vw;margin:0 7px}
+ .cityField .focusOps button.aux{font-size:12px;padding-inline:9px}
+ .cityField .uxCloseID{max-width:81vw}
+ .cityField .uxCloseID h1{-webkit-line-clamp:2;font-size:16px}
+ :root[data-skin="2"] .cityField .cityPanel{width:min(86vw,398px);max-width:calc(100vw - 52px)}
+ .cityHot .cityInfo,.cityHot.goLeft .cityInfo{bottom:62px;width:175px;left:50%;right:auto!important;translate:-50% 0;border-right:1px solid #97a9c04d}
+ .cityHot.downTag .cityInfo{bottom:auto;top:60px}
+ .cityHot .uxLeader{display:none}
+ .headingMark{top:14%;min-width:max-content}
+}
+@media(prefers-reduced-motion:reduce){:is(.cityHot,.cityHeart) .litCore:after{display:none}}
+:root.noMotion :is(.cityHot,.cityHeart) .litCore:after{display:none}
+
+/* Wet silver and ember on the screen edge and on the shorter native drawer. */
+:root[data-skin="2"] .strip:before{width:95%;height:2px;background:linear-gradient(90deg,transparent,#bfd5f288 13%,#fee1bc 45%,#ff9963 65%,#b8ceea85 88%,transparent)}
+:root[data-skin="2"] .strip:after{opacity:.55;background:radial-gradient(ellipse 48% 57% at 50% 0,#ffc097,transparent)}
+:root[data-skin="2"] .strip i{height:4px;width:28%;background:linear-gradient(90deg,transparent,#ff763ebb 25%,#fff7e4 75%,#ffffff 80%,transparent 91%);filter:drop-shadow(0 0 5px #ff814c)}
+:root[data-skin="2"][data-place=island] #interface{background:linear-gradient(178deg,#182334ed,#020a15f3 40%,#07111ff7 80%,#142033f5);border-color:#ffe1c033}
+:root[data-skin="2"][data-place=island] #tide{opacity:.9;mix-blend-mode:screen;mask-image:linear-gradient(to right,#000 16%,#0006 37%,#0005 62%,#000 87%)}
+:root[data-skin="2"][data-place=island] #interface:has(.recent) #tide{opacity:.27}
+:root[data-skin="2"][data-place=island] .islandIntro p{color:#e7eaf0;letter-spacing:.09em;font-weight:400}
+:root[data-skin="2"][data-place=island] #interface:before{box-shadow:0 0 9px #ff995560}
+:root[data-skin="2"][data-place=island] .assist{color:#cbc4b9}
+:root[data-skin="2"][data-place=island] #bar .iconbtn{color:#f2e5db}
+:root[data-skin="2"][data-place=island] #bar .iconbtn:is(:hover,:focus-visible){color:#ffbb89}
+:root .chooseSea{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+:root .chooseSea .themeLine{font-size:13px;letter-spacing:.03em;padding:7px 10px}
+:root .chooseSea .skinLens{height:clamp(68px,19vh,92px)}
+:root .chooseSea .skinLens img{object-position:50% 46%}
+:root .chooseSea .seaChoice{border-radius:14px;min-height:98px}
+@media(max-width:380px){:root .chooseSea{gap:6px}:root .chooseSea .themeLine{padding:11px 4px;font-size:12px;letter-spacing:0}:root .chooseSea .themeLine svg{width:12px}}
+
+.cityField .uxCloseID{transition:opacity .48s}
+.cityField.inspecting .uxCloseID{opacity:0}
+.cityField .cityPanel.leaving{pointer-events:none}
+:root[data-skin="2"] #deck .cityHot:is(:hover,:focus-visible,.scan) .cityInfo:after{content:"";position:absolute;inset:-16px -13px -16px;z-index:-1}
+@media(max-width:850px){.cityField .uxNode .uxNote,.cityField .uxNode:is(.u2,.u3) .uxNote{left:calc(50% + var(--note-x,0px))}}
+@media(max-width:635px){.cityHot .cityInfo,.cityHot.goLeft .cityInfo{left:calc(50% + var(--note-x,0px))}.cityHot .cityInfo b{font-size:14px}}
+
+/* A small, camera-projected time tag for a real change in the current item. */
+:root[data-skin="2"] #deck .streetTime{position:absolute;translate:-50% -50%;display:flex;align-items:center;justify-content:center;gap:6px;isolation:isolate;cursor:pointer;pointer-events:auto;height:27px;min-width:84px;padding:0 8px;color:#ffdfbd;font:12px/1 var(--hudmono);border:1px solid #d2946d7d;border-radius:4px;background:#130e0ae6;box-shadow:0 3px 15px #01040a6b;transition:color .2s,opacity .2s}
+:root[data-skin="2"] #deck .streetTime[hidden]{display:none}
+:root[data-skin="2"] #deck .streetTime:is(:focus-visible,:hover){background:#4b2415ed;color:#fff;z-index:5}
+.streetTime:before{content:"";position:absolute;pointer-events:none;left:50%;top:50%;height:1px;width:var(--len);rotate:var(--dir);transform-origin:left center;background:linear-gradient(90deg,transparent,transparent 30%,#dfa880aa 61%,#ffa45c);z-index:-2}
+.streetTime i{position:absolute;pointer-events:none;top:calc(50% + var(--end-y));left:calc(50% + var(--end-x));width:4px;height:4px;translate:-50% -50%;border-radius:50%;background:#fff2b6;box-shadow:0 0 0 2px #fb6319bd,0 0 14px 3px #ff6513c3}
+.streetTime span{position:absolute;pointer-events:none;bottom:calc(100% + 6px);white-space:nowrap;opacity:0;font:12px "Microsoft YaHei UI";letter-spacing:.09em;padding:3px 7px;background:#140d0de0;border-radius:4px;transition:opacity .15s}
+.streetTime:is(:hover,:focus-visible) span{opacity:1}
+:root[data-skin="2"] #deck:has(.cityHot:is(:hover,:focus-visible,.scan,.indexHover)) .streetTime{opacity:.21;pointer-events:none}
+@media(max-width:620px){.cityField .uxStamp{font-size:12px;letter-spacing:.03em;padding-inline:9px}}
+
+.cityField .uxNode .uxRay{pointer-events:none;position:absolute;left:50%;top:50%;z-index:-1;transform-origin:0 50%;opacity:0;transform:scaleX(.3);height:1px;background:linear-gradient(90deg,transparent 16px,#ffe7caac 19px,#f9a35fbc 42%,#e6b7949c 88%,#ffce93d1);transition:opacity .17s,transform .41s cubic-bezier(.14,.76,.18,1)}
+.cityField .uxNode .uxRay::after{content:"";position:absolute;right:-2px;top:-2px;width:5px;height:5px;border-radius:50%;background:#fff4c9;box-shadow:0 0 2px 1px #ff9848,0 0 13px 3px #ffa554bb}
+.cityField:not(.inspecting) .uxNode:is(:hover,:focus-visible,.scan) .uxRay{opacity:.92;transform:scaleX(1)}
+:root[data-skin="2"] .strip{background:transparent}
+:root[data-skin="2"] .strip b{position:absolute;top:1px;left:calc(50% - 27px);height:11px;width:54px;background:linear-gradient(171deg,#fceeec66,#ff974748 50%,#ffd294);clip-path:path('M0 0 Q18 3 23 9 Q26 12 28 9 Q30 3 54 0 L42 0 Q31 3 27 7 Q25 8 23 6 Q19 3 14 0 Z');filter:drop-shadow(0 0 3px #fdc590)}
+:root:not([data-skin="2"]) .strip b{display:none}
+:root[data-skin="2"] .streetTime,.cityField .uxStamp{font-variant-numeric:tabular-nums}
+:root[data-skin="2"] .cityField .uxStamp:disabled{pointer-events:none}
+
+.cityField .cityHeart{position:absolute;translate:-50% -50%;opacity:0;width:60px;height:60px;z-index:3;pointer-events:auto;cursor:pointer;overflow:visible;background:none;border:none;padding:0;border-radius:50%}
+.cityField .cityHeart .heartHint{position:absolute;top:50%;left:calc(100% + 2px);translate:0 -50%;transform:translateX(-5px);color:#ffe2bf;pointer-events:none;white-space:nowrap;padding:8px 13px;font:500 14px/1.6 "Microsoft YaHei UI";letter-spacing:.08em;border-radius:5px 12px;background:linear-gradient(125deg,#192538ec,#131c29ce);backdrop-filter:blur(14px);box-shadow:inset 0 0 0 1px #d5b18563,0 4px 13px #0005;opacity:0;transition:opacity .16s,transform .19s}
+.cityField .cityHeart:is(:enabled:hover,:focus-visible,.scan) .heartHint{transform:none;opacity:1;pointer-events:auto;transition-delay:.06s}
+.cityField .cityHeart .heartHint:before{content:"";position:absolute;inset:0 auto 0 -9px;width:10px}
+@media(max-width:730px),(max-height:555px){
+ :is(.cityHot,.cityHeart) .litCore{--halo:28px;--spark:10px}
+ :is(.cityHot,.cityHeart) .litCore svg{width:62px}
+ .cityField .cityHeart .heartHint{left:50%;top:auto;bottom:100%;translate:-50% 0;transform:translateY(4px)}
+}
+:root[data-skin="2"] .cityField.approaching .uxCloseID{transition:none}
+
+/* Keep the exploration visible, the reading surface undisturbed, and one unmistakable way out. */
+:root[data-skin="2"] .cityField .cityPanel{container-type:inline-size;overscroll-behavior:contain}
+:root[data-skin="2"] .cityField .cityPanel .cityCoord{flex:0 0 auto;display:flex;align-items:center;gap:9px;min-height:47px;height:auto;padding:0 0 14px;letter-spacing:.09em;margin:-9px -8px 14px 0}
+.cityPanel .cityCoord strong{flex:none;font:500 13px/1.5 "Microsoft YaHei UI",sans-serif;letter-spacing:.07em}
+.cityPanel .cityCoord b{font:500 11px/1.5 var(--hudmono);color:#acbfd9;letter-spacing:.12em}
+.cityField .sheetNav{display:flex;align-items:center;max-width:100%;margin-left:auto;gap:0}
+.cityPanel .sheetNav span{font:500 12px var(--hudmono);color:#dbe6f2;letter-spacing:.02em;text-align:center;white-space:nowrap}
+.cityPanel .sheetNav em{font-style:normal;color:#899cb1}
+.cityPanel .sheetKey{position:relative;display:inline-grid;place-items:center;width:42px;height:44px;min-height:0;min-width:0;background:transparent;border:0;cursor:pointer;padding:0;border-radius:14px;color:#d6e7f9;touch-action:manipulation}
+.cityPanel .sheetKey svg{width:16px;height:16px;transition:transform .16s}
+.cityPanel .sheetKey.foldSheet{margin-left:7px}
+.cityPanel .foldSheet:after{content:"";position:absolute;width:1px;height:14px;left:-4px;top:50%;translate:0 -50%;background:#a6c1d63d}
+.cityPanel .sheetKey:is(:hover,:focus-visible){color:#ffcea1;background:#baccff12}
+.cityPanel .sheetKey:active svg{transform:scale(.79)}
+.cityPanel .nodeText{overscroll-behavior:contain;scrollbar-gutter:stable}
+.cityPanel :is(h2,.citySubject,.description,.nodeText,.traceMeta){user-select:text}
+.cityPanel.changedSheet :is(.nodeText,h2,.citySubject){animation:readIn .16s ease-out both}
+@keyframes readIn{0%{opacity:.4;transform:translateY(3px)}100%{opacity:1;transform:none}}
+.cityField .sheetKey:focus-visible,.cityField .backpath:focus-visible{outline-offset:1px;outline:2px solid #ffc288}
+:root[data-skin="2"] .cityField .cityPanel.leaving,.cityField .cityPanel.leaving *{pointer-events:none!important}
+:root[data-skin="2"] .cityField :is(.uxNode,.cityHeart):disabled{pointer-events:none!important}
+:root[data-skin="2"] .cityField.inspecting :is(.uxMapPins,.focusOps,.uxStamp),:root[data-skin="2"] .cityField.inspecting .focusOps button{pointer-events:none!important}
+:root[data-skin="2"] .cityField.inspecting .focusOps{visibility:hidden}
+:root[data-skin="2"] .cityField :is(.uxNode,.uxStamp,.cityHeart),:root[data-skin="2"] .cityHot{touch-action:manipulation}
+:root[data-skin="2"] .cityField .uxCloseID{transition:opacity .22s ease}
+@container(max-width:353px){.cityPanel .cityCoord b{display:none}}
+@container(max-width:260px){.cityPanel .sheetKey{width:33px}.cityPanel .cityCoord span{font-size:11px}}
+@container(max-width:225px){.cityPanel .cityCoord span,.cityPanel .cityCoord i{display:none}}
+@media(max-height:580px){
+ :root[data-skin="2"] .cityField .cityPanel{height:72vh;padding-block:13px}
+ :root[data-skin="2"] .cityField .cityPanel .cityCoord{padding-bottom:4px;margin-bottom:3px;min-height:44px}
+ .cityField .cityPanel h2{margin:4px 0;font-size:17px}
+ .cityField .cityPanel .citySubject{margin-top:4px}
+}
+:root.noMotion .cityPanel *{animation:none!important;transition:none!important}
+
+
+/* Shared command rail. Both actions use an identical icon grid, type size, bevel and hover state. */
+:root[data-skin="2"][data-place=work] #bar .commandKeys{
+ --shape:polygon(11px 0,100% 0,100% calc(100% - 11px),calc(100% - 11px) 100%,0 100%,0 11px);
+ display:inline-flex;align-items:center;justify-content:center;isolation:isolate;position:relative;
+ height:clamp(46px,3.12vw,54px);padding:1px;gap:0;flex:none;
+ clip-path:var(--shape);background:linear-gradient(123deg,#ffd3a1 0%,#ffb8799e 7%,#bb946e70 32%,#ffb96c85 67%,#ffd3a1 100%);
+}
+:root[data-skin="2"] #bar .commandKeys:before{
+ content:"";position:absolute;z-index:-1;inset:1px;clip-path:var(--shape);
+ background:linear-gradient(112deg,#342c28 0%,#1b2029 26%,#111a28 57%,#1d2028 80%,#362b25 100%);
+}
+:root[data-skin="2"] #bar .commandKeys>i{
+ flex:0 0 1px;height:58%;display:block;rotate:14deg;background:linear-gradient(#deac770a,#f6b97bbd,#faaf6914);
+}
+:root[data-skin="2"] #bar .commandKeys button{
+ height:100%;position:relative;display:inline-flex;align-items:center;justify-content:center;gap:10px;
+ padding:0 clamp(16px,1.15vw,23px);margin:0;width:auto;flex:none;border:0;border-radius:0;
+ background:none;cursor:pointer;color:#f2dec9;font:500 clamp(14px,.94vw,18px)/1.25 "Microsoft YaHei UI",sans-serif;
+ letter-spacing:.10em;text-shadow:0 1px 3px #0c1421;transition:color .16s,background-color .18s;touch-action:manipulation;
+}
+:root[data-skin="2"] #bar .commandKeys button:after{display:none}
+:root[data-skin="2"] #bar .commandKeys button svg{height:24px;width:24px;flex:none;color:#ffb26a;filter:drop-shadow(0 0 5px #ff98353b);transition:transform .21s,filter .21s}
+:root[data-skin="2"] #bar .commandKeys button em{color:#fcc491;font-size:.84em;padding-left:1px;letter-spacing:.04em}
+:root[data-skin="2"] #bar .commandKeys button:before{
+ content:"";position:absolute;bottom:0;height:2px;width:68%;left:16%;opacity:0;
+ background:linear-gradient(90deg,transparent,#ffbb70,transparent);transform:scaleX(.33);transition:transform .22s,opacity .19s;
+}
+:root[data-skin="2"] #bar .commandKeys button:is(:hover,:focus-visible){color:#fff1dc;background-color:#ff9c4821}
+:root[data-skin="2"] #bar .commandKeys button:is(:hover,:focus-visible):before{transform:none;opacity:1}
+:root[data-skin="2"] #bar .commandKeys button:focus-visible{outline:2px solid #ffd79f;outline-offset:-4px}
+:root[data-skin="2"] #bar .commandKeys button:active{background-color:#ffa35036}
+:root[data-skin="2"] #bar .commandKeys button:is(:hover,:focus-visible) svg{filter:drop-shadow(0 0 5px #ffad506e)}
+:root[data-skin="2"] #bar .commandKeys .signalAccess:is(:hover,:focus-visible) svg{transform:translate(1px,-1px)}
+:root[data-skin="2"] #bar .commandKeys .boardReturn:is(:hover,:focus-visible) svg{transform:translateX(-2px)}
+:root[data-skin="2"].cruising #bar{opacity:1}
+:root[data-skin="2"].cruising #bar :is(#emblem,.identity,.stationTitle){opacity:.45;transition:opacity .25s}
+:root[data-skin="2"].cruising #bar:is(:hover,:focus-within) :is(#emblem,.identity,.stationTitle){opacity:1}
+:root[data-skin="2"].entering #bar .commandKeys{visibility:visible;pointer-events:auto}
+:root[data-skin="2"]:is(.quiet,.entering) #bar .commandKeys :is(.signalAccess,i){display:none}
+@media(max-width:1080px){:root[data-skin="2"] #bar .commandKeys button em{display:none}}
+@media(max-width:810px){
+ :root[data-skin="2"] #bar .commandKeys button{padding:0 13px;font-size:13px;gap:8px}
+ :root[data-skin="2"] #bar .commandKeys button svg{width:21px;height:21px}
+}
+@media(max-width:660px){
+ :root[data-skin="2"] #bar .commandKeys button{padding:0 10px;gap:6px;font-size:12.5px;letter-spacing:.03em}
+ :root[data-skin="2"] #bar .commandKeys button svg{width:19px;height:19px}
+}
+@media(max-width:417px){:root[data-skin="2"] #bar .commandKeys .signalAccess span{display:none}:root[data-skin="2"] #bar .commandKeys .signalAccess{min-width:45px}}
+:root[data-skin="2"] .boardReturn[aria-disabled=true]{opacity:.46;cursor:default}
+:root[data-skin="2"] #deck .cityHot.homing{opacity:1;transition:none;pointer-events:none}
+:root[data-skin="2"] #deck .cityHot.homing .litCore:after{animation:none;opacity:0}
+:root[data-skin="2"] #deck .cityHot.homing .litCore svg{opacity:1;transform:none}
+:root[data-skin="2"][data-place=work] #gl{animation:none}
+:root[data-skin="2"].climbing #centreControls{pointer-events:none;opacity:0}
+:root[data-skin="2"].climbing #centreControls *{pointer-events:none!important}
+:root[data-skin="2"].toDrawer #gl{clip-path:inset(0 calc(max(0px,50% - 235px)*var(--gate,0)) calc(max(0px,100% - 362px)*var(--gate,0)) round 0 0 calc(26px*var(--gate,0)) calc(26px*var(--gate,0)))}
+:root[data-skin="2"].toDrawer #interface{opacity:calc(1 - min(1,3*var(--gate,0)));transition:none}
+:root[data-skin="2"].toDrawer #interface *{pointer-events:none!important}
+:root[data-skin="2"].toDrawer.native,:root[data-skin="2"].toDrawer.native body{background:transparent}

@@ -1,0 +1,132 @@
+/* Floating Garden. Pearly typography, soft edges and space around each bell. */
+:root[data-skin="1"]{
+ --station:#ffceb6;--silver:#c5e4e5;--silverBack:#83bed8;--nameHi:#f0f8fc;
+ --waterBorder:rgba(191,248,245,.23);
+ --waterSurface:linear-gradient(112deg,rgba(66,142,156,.18),rgba(4,30,51,.36) 38%,rgba(52,113,147,.23));
+ --waterShine:inset 0 1px 1px rgba(203,248,255,.14),inset 0 -1px 1px rgba(145,202,242,.1),0 6px 37px rgba(1,22,34,.27);
+}
+:root[data-skin="1"] #bar .word{
+ background-image:linear-gradient(143deg,#effcff 9%,#b2dfe9 28%,#f7f2ff 46%,#98c4de 78%,#c9e9f0);
+ -webkit-background-clip:text;background-clip:text;color:transparent;
+ -webkit-text-stroke:.32px rgba(213,244,255,.56);
+ filter:drop-shadow(0 2px 6px #05223c99);
+}
+:root[data-skin="1"] #emblem small{color:#add6e2;letter-spacing:.11em;font-weight:400}
+:root[data-skin="1"] #bar .stationTitle span{
+ color:#ffdbc0;background-image:linear-gradient(152deg,#fff5d8,#f4d4c7 46%,#ffd3b4);
+ -webkit-background-clip:text;background-clip:text;-webkit-text-fill-color:transparent;filter:drop-shadow(0 2px 6px #021122);
+}
+:root[data-skin="1"] #bar .letters{color:#C5dfe6;opacity:.84}
+:root[data-skin="1"] .strip:before{
+ height:4px;opacity:.98;
+ background:linear-gradient(90deg,transparent 0%,#9b9bde8c 11%,#bab1f3 23%,#b0f6f6 46%,#b2fff6 65%,#f8a8c6bf 87%,transparent 100%);
+ border-radius:60% 55% 110% 85%;
+}
+:root[data-skin="1"] .strip:after{background:radial-gradient(ellipse 50% 70% at 50% -20%,rgba(148,255,242,.67),transparent)}
+:root[data-skin="1"] .strip i{height:4px;width:31%;background:linear-gradient(90deg,transparent,rgba(217,255,250,.25),#fff8dc,#c6ffff75,transparent);filter:drop-shadow(0 1px 4px #75eafb)}
+:root[data-skin="1"][data-place="island"] #interface{
+ border-bottom-left-radius:31px;border-bottom-right-radius:31px;
+ border:1px solid var(--waterBorder);border-top:none;
+ box-shadow:inset 0 -2px 2px rgba(165,243,229,.15),inset 0 1px 1px rgba(185,229,252,.19),inset 0 15px 36px #77ece30d,0 15px 48px #020b2066;
+}
+:root[data-skin="1"][data-place="island"] #interface:before{
+ background:linear-gradient(90deg,transparent,#9b9bde77,#cdfbffac,#eeadc888,transparent);height:2px
+}
+:root[data-skin="1"] #bar nav>button.iconbtn:not(.quit,[data-a=edge]){
+ background:linear-gradient(157deg,#d6f4ff2e,#14567d18 43%,#46889c28),radial-gradient(ellipse 75% 36% at 49% 120%,#85eded52,transparent);
+ border-color:#c5fbff44;box-shadow:inset 0 1px 0 #ddffff38,inset 0 -1px 2px #7eefe825,0 7px 21px #00193026;
+ color:#d3f8fa;
+}
+:root[data-skin="1"] #bar nav>button.iconbtn:not(.quit,[data-a=edge]):is(:hover,:focus-visible){
+ background-color:#64c9d838;box-shadow:0 0 18px #93ede133,inset 0 1px 0 #ddffff70;border-color:#cafeffc4
+}
+:root[data-skin="1"] .stateNote{letter-spacing:.1em;color:#c6ebeb}
+:root[data-skin="1"] .islandIntro{color:#e3f7ff;text-shadow:0 1px 4px #010e21,0 2px 16px #03112a}
+:root[data-skin="1"] .islandIntro strong{font-size:16px;letter-spacing:.11em;font-weight:450}
+:root[data-skin="1"] .recent{background:linear-gradient(90deg,#03142d29,#03142d70,#03142d00);border-radius:8px}
+:root[data-skin="1"] .recent .excerpt{color:#e5fcff;text-shadow:0 1px 4px #021524,0 0 10px #030f25}
+:root[data-skin="1"] .entry,:root[data-skin="1"] .assign,:root[data-skin="1"] .route{
+ background:var(--waterSurface),#00101b57;backdrop-filter:blur(19px) saturate(145%);box-shadow:var(--waterShine);border:1px solid var(--waterBorder)
+}
+:root[data-skin="1"] .submit{
+ background:radial-gradient(ellipse at 36% 10%,#d5faff4f,transparent 46%),linear-gradient(150deg,#78f7ff16,#63a8c53b 62%,#bce7f823);
+ border:1px solid #c9ffff80;color:#cbfff3;
+}
+:root[data-skin="1"] .enterWork{color:#adedea}
+:root[data-skin="1"] .discover,:root[data-skin="1"] .scenic{color:#c8e3e7d9;text-shadow:0 1px 3px #001124,0 0 16px #002a44}
+:root[data-skin="1"] .marker{
+ --drop:#bbfafe;width:var(--jelly);height:calc(var(--jelly)*.83);border-radius:48% 48% 47% 49%;overflow:visible;
+}
+:root[data-skin="1"] .marker.a{--drop:#e5c9ff}
+:root[data-skin="1"] .marker.z{--drop:#ffccdb}
+:root[data-skin="1"] .marker .starPin{width:70px;height:70px;top:40%;color:var(--drop)}
+:root[data-skin="1"] .marker .dwell{stroke-width:2.5}
+:root[data-skin="1"] .marker .starPin :is(.node,.cir,.cross){display:none}
+:root[data-skin="1"] .marker .starHint{top:calc(50% + var(--jelly)*.23 + 12px);color:var(--drop);padding:6px 12px;border-radius:30px;background:rgba(2,18,33,.25);backdrop-filter:blur(8px);border:1px solid #ceffff21}
+:root[data-skin="1"] .marker .leader{
+ left:50%;top:calc(50% + var(--jelly)*.185);height:clamp(22px,3.3vh,41px);width:1px;rotate:0deg;translate:0 0;transform:none;
+ border:0;background:linear-gradient(transparent,var(--drop));opacity:.9;
+}
+:root[data-skin="1"] .marker .leader:after{position:absolute;left:-2px;bottom:-1px;content:"";width:5px;height:5px;background:var(--drop);border-radius:50%;box-shadow:0 0 11px var(--drop)}
+:root[data-skin="1"] .marker .starCopy{
+ top:calc(50% + var(--jelly)*.185 + clamp(22px,3.3vh,41px) + 9px);
+ left:50%;translate:-50% 0;align-items:center;text-align:center;max-width:27vw;gap:5px;color:#ecfaff;
+ will-change:opacity;
+}
+:root[data-skin="1"] .marker .starCopy b{
+ letter-spacing:.057em;max-width:26vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:clamp(16px,1.15vw,22px);
+ text-shadow:0 0 9px #020e26,0 1px 4px #02122c;
+}
+:root[data-skin="1"] .marker .starCopy:before{inset:-20px -39px;background:radial-gradient(ellipse,#031127be,transparent 73%)}
+:root[data-skin="1"] .marker .starCopy small{color:var(--drop);font-size:12px;font-weight:400;letter-spacing:.09em}
+:root[data-skin="1"] .marker:hover .starCopy b{color:var(--drop)}
+:root[data-skin="1"] .marker:focus-visible{outline:1px solid #deffffa3;outline-offset:1px}
+:root[data-skin="1"] .focusCap{translate:-50% calc(-100% - min(30vh,25vw));max-width:min(61vw,760px)}
+:root[data-skin="1"] .focusCap:before{inset:-26px -55px}
+:root[data-skin="1"] .focusCap h1{font-weight:550;letter-spacing:.06em}
+:root[data-skin="1"] .routeNode{--at:#b6f4f9}
+:root[data-skin="1"] .route1,:root[data-skin="1"] .route3{--at:#ffddca}
+:root[data-skin="1"] .routeNode .nodeStar{
+ inset:17px;border:1px solid color-mix(in srgb,var(--at) 65%,transparent);box-shadow:0 0 22px rgba(var(--beam-rgb),.32),inset 1px 1px 2px #e5faff24;
+ background:radial-gradient(ellipse at 40% 33%,#bbfffeb5,transparent 38%),linear-gradient(140deg,#82e9ec85,#15365530 58%,#c9faff7a);
+}
+:root[data-skin="1"] .nodeStar i{width:5px;height:5px;opacity:.97}
+:root[data-skin="1"] .routeNode .nodeLabel{color:var(--at);text-shadow:0 1px 4px #000a21,0 0 13px #001127}
+:root[data-skin="1"] .routeNode .nodeLabel:before{inset:-39px -54px;background:radial-gradient(ellipse at center,#001329cc,transparent 72%)}
+:root[data-skin="1"] .nodeCaption{color:#e2f1f5}
+:root[data-skin="1"][data-place="work"] .emptyField:not(.inspecting) .routeNode .nodeLabel{
+ opacity:.92;pointer-events:auto
+}
+:root[data-skin="1"][data-place="work"] .emptyField .nodeStar{opacity:.88}
+:root[data-skin="1"] .routeNode:not(:disabled):hover .nodeStar{box-shadow:0 0 21px #dafaff8c,inset 2px 2px 5px #e5faff70}
+:root[data-skin="1"] .branchPanel:before{
+ background:radial-gradient(ellipse at 49% 50%,#011128f7 4%,#00112bc7 41%,transparent 69%);inset:-92px -137px;
+}
+.chooseSea{display:grid;gap:13px;grid-template-columns:repeat(2,minmax(0,1fr));padding:4px 3px 6px}
+.chooseSea .seaChoice{min-height:128px;padding:0;border-radius:17px;text-align:left;border:1px solid var(--cut);background:var(--glass);display:flex;flex-direction:column;align-items:stretch;overflow:hidden;cursor:pointer}
+.chooseSea .seaChoice:is(:hover,:focus-visible){border-color:var(--accent)}
+.chooseSea .skinLens{height:clamp(78px,20vh,132px);width:100%;overflow:hidden;background:var(--fog);position:relative}
+.chooseSea img{display:block;object-fit:cover;width:100%;height:100%;transition:scale .7s var(--curve)}
+.chooseSea .themeLine{padding:10px 13px;display:flex;justify-content:space-between;align-items:center;font-size:14px;letter-spacing:.065em}
+.chooseSea b{font-weight:500}
+.chooseSea button:hover img{scale:1.07}
+.chooseSea .activeSkin{color:var(--accent);border-color:var(--accent);box-shadow:0 0 0 1px var(--accent),0 0 26px rgba(var(--beam-rgb),.087)}
+@media(max-width:810px),(max-aspect-ratio:1/1){
+ :root[data-skin="1"] .marker .starCopy{gap:2px;top:calc(50% + var(--jelly)*.201 + 15px);max-width:37vw}
+ :root[data-skin="1"] .marker .starCopy b{max-width:36vw;font-size:14px;letter-spacing:.025em}
+ :root[data-skin="1"] .marker .starCopy small{font-size:11.5px;letter-spacing:0}
+ :root[data-skin="1"] .marker .leader{height:11px}
+ :root[data-skin="1"] .focusCap{translate:-50% calc(-100% - min(23vh,28vw));max-width:62vw}
+}
+
+:root[data-skin="1"] .marker[data-reef="0"]{--drop:#c3f9ff}
+:root[data-skin="1"] .marker[data-reef="1"]{--drop:#e6d5ff}
+:root[data-skin="1"] .marker[data-reef="2"]{--drop:#ffccdf}
+:root[data-skin="1"] .marker .starPin .dwell{pointer-events:none;color:var(--drop);filter:drop-shadow(0 1px 6px #113653);}
+
+.chooseSea .skinLens{height:clamp(95px,35vh,158px)}
+.chooseSea .seaChoice{min-height:134px}
+.seaNext{display:flex;justify-content:space-between;align-items:center;gap:7px;padding:12px 3px 0;margin-top:3px;color:var(--sub);font-size:13px}
+.openSea{color:var(--accent);display:flex;align-items:center;letter-spacing:.05em;gap:6px;min-height:40px}
+.openSea:hover{color:var(--txt)}
+@media(max-height:389px){.chooseSea .skinLens{height:29vh}.seaNext{padding-top:2px}}

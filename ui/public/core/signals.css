@@ -1,0 +1,334 @@
+/* Living type belongs to the water. No text plate or black fill. */
+:root[data-skin="1"] #deck .marker .starCopy,
+:root[data-skin="1"] #deck .focusCap{
+ opacity:1;max-width:none;display:flex;align-items:center;justify-content:center;justify-items:center;
+ text-align:center;text-shadow:none;background:none;border:none;box-shadow:none;gap:0;overflow:visible;
+}
+:root[data-skin="1"] #deck .marker .starCopy{
+ --rise:calc(0px - var(--jelly)*.51 - 16px);
+ position:absolute;left:50%;top:50%;translate:-50% calc(-50% + var(--rise));margin:0;
+ width:max-content;padding:2px 0;font-weight:500;
+}
+:root[data-skin="1"] #deck .marker.a .starCopy{left:68%;--rise:calc(0px - var(--jelly)*.50 - 25px)}
+:root[data-skin="1"] #deck .marker.z .starCopy{left:39%;--rise:calc(0px - var(--jelly)*.52 - 21px)}
+:root[data-skin="1"] #deck .marker.b .starCopy{left:45%;--rise:calc(0px - var(--jelly)*.475 - 8px)}
+:root[data-skin="1"] #deck .marker .starCopy:before,
+:root[data-skin="1"] #deck :is(.focusCap,.nodeLabel,.waterSheet):before,
+:root[data-skin="1"] #deck .marker .leader,
+:root[data-skin="1"] #deck .marker .starCopy small,
+:root[data-skin="1"] #deck .focusCap span{display:none}
+:root[data-skin="1"] #deck .marker .starCopy:after{
+ content:"";position:absolute;left:-15px;top:0;height:calc(100% + 52px);width:calc(100% + 30px);pointer-events:auto;
+}
+:root[data-skin="1"] #deck .marker .starCopy b,
+:root[data-skin="1"] #deck .focusCap h1{
+ position:relative;display:block;white-space:nowrap;text-shadow:none;color:var(--drop,#b1f3f6);
+ font-family:"Microsoft YaHei UI","Microsoft YaHei","DengXian",sans-serif;font-weight:500;letter-spacing:.086em;
+ line-height:1.57;padding:0 1px;overflow:visible;font-size:clamp(18px,1.33vw,27px);
+ max-width:25vw;
+}
+:root[data-skin="1"] #deck .marker.one b{max-width:50vw}
+:root[data-skin="1"] #deck .marker .starCopy b.inkLive,
+:root[data-skin="1"] #deck .focusCap h1.inkLive{
+ color:transparent;text-shadow:none;-webkit-text-fill-color:transparent;overflow:visible;
+}
+:root[data-skin="1"] .aureliaInk{display:block;filter:drop-shadow(0 0 6px rgba(72,224,244,.29))}
+:root[data-skin="1"] [data-reef="1"] .aureliaInk{filter:drop-shadow(0 0 5px rgba(186,151,252,.35))}
+:root[data-skin="1"] [data-reef="2"] .aureliaInk{filter:drop-shadow(0 0 5px rgba(255,148,180,.26))}
+:root[data-skin="1"] #deck .marker .starHint{
+ color:var(--drop);font-size:14px;top:calc(50% - var(--jelly)*.5 - 30px);background:none;
+ backdrop-filter:none;border:0;text-shadow:none;letter-spacing:.15em;
+}
+:root[data-skin="1"] #deck .fieldRead .focusCap{
+ translate:-50% calc(-50% - 40.05vh - var(--sink,0px));opacity:calc(var(--track)*(1 - var(--extend)));
+ width:max-content;pointer-events:auto;
+}
+:root[data-skin="1"] #deck .fieldRead .focusCap h1{font-size:clamp(22px,1.66vw,34px);max-width:min(45vw,780px);letter-spacing:.097em}
+:root[data-skin="1"] #deck .fieldRead .focusCap.unassigned{display:none}
+:root[data-skin="1"] #deck .fieldRead.inspecting .focusCap{pointer-events:none}
+:root[data-skin="1"] #deck .fieldRead .focusCap:focus-visible{outline:1px dotted var(--accent);outline-offset:6px;border-radius:15px}
+:root[data-skin="1"].reading #deck .marker .starCopy{opacity:0}
+:root[data-skin="1"] #deck .marker.indexHover .starCopy{opacity:1}
+:root[data-skin="1"] #deck .fieldRead .optic{
+ --pearl:#9deef6;--spark:#ecffff;--beamColor:92,209,255;
+ transform:none;display:grid;place-items:center;isolation:isolate;text-align:center;
+ width:68px;height:68px;outline-offset:2px;
+}
+:root[data-skin="1"] #deck .fieldRead :is(.route1,.route3).optic{--pearl:#ffbdad;--spark:#fff5d5;--beamColor:255,158,124}
+:root[data-skin="1"] #deck .fieldRead .optic .pearl{
+ position:absolute;inset:24px;opacity:.96;border-radius:56% 48% 52% 51%;
+ background:radial-gradient(ellipse at 43% 37%,#feffffeb,transparent 22%),
+ radial-gradient(ellipse at 50% 65%,rgba(var(--beamColor),.47),rgba(var(--beamColor),.11) 63%,var(--pearl));
+ border:.75px solid color-mix(in srgb,var(--pearl) 73%,transparent);
+ box-shadow:0 0 2px var(--spark),0 0 13px rgba(var(--beamColor),.4),inset 0 0 5px #dafbff75;
+ scale:calc(.43 + var(--fly,1)*.57);transition:filter .33s,box-shadow .38s;
+}
+:root[data-skin="1"] .pearl i,:root[data-skin="1"] .pearl:after,:root[data-skin="1"] .pearl:before{
+ content:"";position:absolute;border-radius:50%;pointer-events:none;
+}
+:root[data-skin="1"] .pearl i{
+ inset:6px;background:var(--spark);box-shadow:0 0 4px var(--pearl),0 0 9px var(--pearl),0 0 19px 4px rgba(var(--beamColor),.55);
+ animation:photoReceptor 3.6s calc(-1.31s * var(--order,1)) ease-in-out infinite;
+}
+:root[data-skin="1"] .pearl:before{
+ inset:-9px;width:auto;opacity:.49;border:.9px solid var(--pearl);border-inline-color:transparent;
+ mask-image:linear-gradient(55deg,transparent,#000 55%,transparent);
+ animation:ionWheel 11s linear infinite;
+}
+:root[data-skin="1"] .pearl:after{
+ inset:-15px;background:radial-gradient(circle,rgba(var(--beamColor),.11),transparent 70%);box-shadow:0 0 16px 3px rgba(var(--beamColor),.16);
+ opacity:0;transition:opacity .4s,scale .4s;scale:.62;
+}
+:root[data-skin="1"] .route1{--order:2}
+:root[data-skin="1"] .route2{--order:3}
+:root[data-skin="1"] .route3{--order:4}
+@keyframes photoReceptor{from,to{opacity:.73;scale:.68}50%{opacity:1;scale:1.04}}
+@keyframes ionWheel{from{rotate:27deg}to{rotate:387deg}}
+:root[data-skin="1"] #deck .fieldRead .optic:is(:hover,:focus-visible,.tease,.chosen) .pearl{
+ filter:brightness(1.45);box-shadow:0 0 4px var(--spark),0 0 18px 5px rgba(var(--beamColor),.71),inset 0 0 8px var(--spark)
+}
+:root[data-skin="1"] #deck .fieldRead .optic:is(:hover,:focus-visible,.tease,.chosen) .pearl:after{opacity:1;scale:1.05}
+:root[data-skin="1"] #deck .fieldRead .optic .nodeLabel{
+ color:var(--spark);font-size:clamp(14px,1.01vw,18px);line-height:1.55;letter-spacing:.16em;font-weight:500;pointer-events:none;
+ text-shadow:0 0 11px rgba(var(--beamColor),.68);backdrop-filter:none;border:0;
+ white-space:nowrap;position:absolute;display:block;top:50%;bottom:auto;left:50%;right:auto;
+ max-width:none;width:max-content;translate:-50% calc(19px - 30%);padding:0;opacity:0;
+ transition:opacity .25s ease-out,translate .37s cubic-bezier(.17,.88,.27,1.1),filter .36s;filter:blur(4px);
+}
+:root[data-skin="1"] #deck .fieldRead:not(.inspecting) .optic:is(:hover,:focus-visible,.tease) .nodeLabel{
+ opacity:1;filter:blur(0);translate:-50% 28px
+}
+:root[data-skin="1"] #deck .fieldRead.inspecting .optic{pointer-events:none!important}
+:root[data-skin="1"] #deck .fieldRead.inspecting .optic.chosen{opacity:calc(1 - var(--extend)*.38)}
+
+/* A tall edge of laminated glass. The water and the projected image move underneath. */
+:root[data-skin="1"] .fieldRead .waterSheet{
+ --open:var(--sheet,0);--aquifer:#82edf1;--pollen:#9bfaf9;--silk:#a4cce3;
+ --rim:clamp(24px,2.04vw,40px); --safe:clamp(16px,2.5vh,32px);
+ position:absolute;z-index:7;inset:auto 0 auto auto;top:50%;right:0;left:auto;
+ width:clamp(293px,min(25.7vw,44.5vh),457px);height:clamp(370px,77.6vh,1050px);
+ max-width:min(62vw,92vh);max-height:calc(100vh - 116px);
+ padding:var(--safe) var(--rim) max(12px,1.68vh) calc(var(--rim) + 4px);margin:0;
+ display:flex;align-items:stretch;justify-content:flex-start;flex-direction:column;
+ text-align:left;text-shadow:none;
+ border:0;transform:none;
+ translate:calc((1 - var(--open))*104%) -50%;opacity:clamp(0,calc(3.6 * var(--open) - .15),1);
+ will-change:translate,opacity;transition:none;
+}
+:root[data-skin="1"] .waterSheet[data-reef="1"]{--silk:#c2aff9}
+:root[data-skin="1"] .waterSheet[data-reef="2"]{--silk:#f7afcf}
+:root[data-skin="1"] .waterSheet:is([data-wave="1"],[data-wave="3"]){--pollen:#ffc599}
+:root[data-skin="1"] .waterSheet.leaving{pointer-events:none}
+:root[data-skin="1"] .waterSheet .plane{
+ pointer-events:none;position:absolute;inset:0;isolation:isolate;z-index:-1;
+ --fold:clamp(16px,1.6vw,28px);
+ --v:clamp(10px,.89vw,15px);
+ clip-path:polygon(0 var(--fold),var(--fold) 0,24% 0,calc(24% + var(--v)) 6px,64% 6px,calc(64% + var(--v)) 0,100% 0,100% 100%,calc(45% + 12px) 100%,45% calc(100% - 6px),12% calc(100% - 6px),9% 100%,var(--fold) 100%,0 calc(100% - var(--fold)),0 82%,6px calc(82% - 8px),6px calc(64% + 8px),0 64%,0 26%,6px calc(26% - 9px),6px calc(17% + 9px),0 17%);
+ backdrop-filter:blur(11px) saturate(135%);
+ background:linear-gradient(157deg,#a5ffff96,#52abcf12 27%,#b9ffff0c 52%,#9beee963 82%,#49a4c934);
+}
+:root[data-skin="1"] .waterSheet .plane:before{
+ content:"";position:absolute;inset:1px 0 1px 1px;clip-path:inherit;
+ background:
+ radial-gradient(65% 40% at 70% 0%,#13638033,transparent),
+ radial-gradient(64% 20% at 40% 24%,color-mix(in srgb,var(--silk) 8%,transparent),transparent 93%),
+ linear-gradient(130deg,rgba(2,41,64,.906),rgba(1,21,41,.81) 38%,rgba(3,18,38,.863) 71%,rgba(2,45,61,.90));
+}
+:root[data-skin="1"] .waterSheet .plane:after{
+ content:"";position:absolute;inset:2px 0 2px 2px;clip-path:inherit;
+ background:linear-gradient(124deg,#81eaff13,#51d9fc07 27%,transparent 36%,transparent 82%,#4fd4ef09),
+ repeating-linear-gradient(0deg,#7dceff05 0 1px,transparent 1px 4px);
+ mask-image:linear-gradient(transparent,#fff 16%,#ffffffc9 39%,#ffffff35 64%,#fff 100%);
+}
+:root[data-skin="1"] .waterSheet .plane i,:root[data-skin="1"] .waterSheet .plane i:before,
+:root[data-skin="1"] .waterSheet .plane i:after{content:"";position:absolute}
+:root[data-skin="1"] .waterSheet .plane i:first-child{
+ width:9%;left:8%;height:2px;top:0;background:var(--aquifer);box-shadow:0 0 14px 1px #73fdff8a
+}
+:root[data-skin="1"] .waterSheet .plane i:nth-child(2){
+ left:31%;right:44%;top:10px;height:2px;transform:skewX(-43deg);
+ background:repeating-linear-gradient(90deg,#80e5ff65 0 4px,transparent 4px 7px);
+}
+:root[data-skin="1"] .waterSheet .plane i:nth-child(3){
+ left:0;top:26%;height:38%;width:1px;background:linear-gradient(transparent,var(--aquifer),transparent);box-shadow:0 0 11px #6afbfccb
+}
+:root[data-skin="1"] .waterSheet .plane i:nth-child(3):after{
+ left:0;top:25%;width:2px;height:12%;background:#dcfffd;box-shadow:0 0 15px 2px var(--aquifer);
+ animation:glimmer 8.6s ease-in-out infinite
+}
+@keyframes glimmer{0%,100%{top:4%;opacity:.36}48%{top:78%;opacity:.89}}
+:root[data-skin="1"] .waterSheet .plane i:nth-child(4){
+ right:5%;width:31%;height:1px;bottom:0;background:var(--silk);box-shadow:0 0 14px 1px var(--silk)
+}
+:root[data-skin="1"] .waterSheet .plane i:nth-child(4):after{
+ bottom:6px;left:51%;height:4px;width:42%;transform:skewX(-38deg);
+ background:repeating-linear-gradient(90deg,var(--silk) 0 5px,transparent 5px 8px);opacity:.43
+}
+:root[data-skin="1"] .fineScale,:root[data-skin="1"] .tideNotch{
+ position:absolute;display:block;pointer-events:none;left:11px;top:28%;width:5px;height:34%;
+ background:repeating-linear-gradient(0deg,#86e9ff96 0 1px,transparent 1px 34px);
+ mask-image:linear-gradient(transparent,black 18%,black 84%,transparent)
+}
+:root[data-skin="1"] .fineScale:before{
+ position:absolute;content:"";inset:0 3px 0 0;
+ background:repeating-linear-gradient(0deg,#9aebff82 0 1px,transparent 1px 6.8px);
+}
+:root[data-skin="1"] .tideNotch{
+ left:1px;top:65%;height:16%;width:2px;background:linear-gradient(var(--silk),var(--aquifer));opacity:.62;
+}
+:root[data-skin="1"] .waterSheet .shelfTop{
+ display:flex;align-items:center;justify-content:space-between;flex:none;min-height:36px;
+ color:#acd5dd;font-size:13px;letter-spacing:.074em;
+}
+:root[data-skin="1"] .waterSheet :is(.backpath,.sheetClose){min-height:36px;padding:0;display:flex;align-items:center;color:inherit;font:inherit;letter-spacing:inherit}
+:root[data-skin="1"] .waterSheet .backpath{max-width:calc(100% - 39px);margin:0}
+:root[data-skin="1"] .waterSheet .sheetClose{justify-content:center;width:36px;border-radius:50%;margin-right:-8px}
+:root[data-skin="1"] .waterSheet .sheetClose:is(:hover,:focus-visible){background:#c1f5ff17;color:#fff}
+:root[data-skin="1"] .waterSheet .backpath:hover{color:#f0ffff}
+:root[data-skin="1"] .waterSheet .tideScope{
+ position:relative;display:block;pointer-events:none;
+ margin:0 calc(0px - var(--rim) * .51) min(1.44vh,19px);flex:none;
+ width:calc(100% + 1.02 * var(--rim));height:min(20.8vh,225px);
+ max-height:28.5%;
+ opacity:clamp(0,calc((var(--open) - .4)*1.74),1);
+ transform:scale(calc(.83 + var(--open)*.17));
+}
+:root[data-skin="1"] .waterSheet .traceMeta{
+ margin:0;flex:none;display:flex;gap:10px;align-items:center;white-space:nowrap;
+ color:#9fc8dc;line-height:1.72;font-size:clamp(12px,.86vw,15px);letter-spacing:.077em;max-width:100%;overflow:hidden;
+}
+:root[data-skin="1"] .waterSheet .traceMeta>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+:root[data-skin="1"] .waterSheet h2{
+ font-size:clamp(22px,1.56vw,30px);font-weight:400;line-height:1.43;letter-spacing:.137em;margin:.61vh 0 1.98vh;
+ color:#daffff;background:linear-gradient(135deg,#e3fffb 12%,var(--silk) 83%);background-clip:text;-webkit-background-clip:text;-webkit-text-fill-color:transparent
+}
+:root[data-skin="1"] .waterSheet :is(.readBody,.momentDetail){
+ display:flex;flex:1;flex-direction:column;min-height:0;max-height:none;overflow:hidden;
+ opacity:clamp(0,calc(var(--open)*2.36 - 1.32),1);
+ translate:0 calc(15px - var(--open) * 15px);
+}
+:root[data-skin="1"] .waterSheet .nodeText{
+ display:block;position:relative;min-width:0;min-height:0;max-height:none;overflow-y:auto;color:#d9eaf1;
+ font-size:15px;line-height:1.92;margin:0;padding:0 6px 0 0;flex:0 1 auto;
+}
+:root[data-skin="1"] .waterSheet .nodeText:focus-visible{outline:1px dotted #b3feff52;outline-offset:-2px}
+:root[data-skin="1"] .waterSheet .nodeText p{white-space:pre-wrap;overflow-wrap:anywhere;color:#d5e9ef;font-size:clamp(14px,1vw,17px);letter-spacing:.045em;line-height:1.92;margin:0 0 1.38vh}
+:root[data-skin="1"] .waterSheet .nodeText h4{font-size:14px;font-weight:400;letter-spacing:.113em;color:var(--accent);margin:0 0 5px}
+:root[data-skin="1"] .waterSheet .datum+.datum h4{color:var(--pollen)}
+:root[data-skin="1"] .waterSheet .datum p{margin:4px 0 1.24vh}
+:root[data-skin="1"] .waterSheet .nodeText .nowPhase{display:flex;gap:3px 13px;align-items:baseline;flex-wrap:wrap;margin:0 0 1.3vh}
+:root[data-skin="1"] .waterSheet .nowPhase strong{font-size:16px;letter-spacing:.058em;color:var(--pollen)}
+:root[data-skin="1"] .waterSheet .nowPhase span{font-size:12px;color:#9fbecb}
+:root[data-skin="1"] .waterSheet .trace{padding:9px 1px 12px;gap:9px}
+:root[data-skin="1"] .waterSheet .momentTime{font-size:12.5px;letter-spacing:.053em}
+:root[data-skin="1"] .waterSheet .trace .description{font-size:clamp(14px,.97vw,17px);color:#d6eef8;text-align:left}
+:root[data-skin="1"] .waterSheet .trace>svg{align-self:center}
+:root[data-skin="1"] .waterSheet .trace:hover .description{color:var(--pollen)}
+:root[data-skin="1"] .waterSheet .shelfKeys{
+ margin:1.2vh 0 0;flex:none;display:flex;gap:5px;align-items:center;justify-content:space-between;
+ flex-direction:row;height:clamp(39px,5.6vh,62px);position:relative;
+}
+:root[data-skin="1"] .waterSheet .shelfKey{
+ position:relative;display:block;height:100%;width:25%;color:#93cadb;
+}
+:root[data-skin="1"] .shelfKey span{font-size:12px;letter-spacing:.077em;position:absolute;top:0;left:50%;translate:-50% 2px;white-space:nowrap;opacity:0;transition:opacity .28s,translate .23s;pointer-events:none}
+:root[data-skin="1"] .shelfKey:is(:focus-visible,:hover) span{opacity:1;translate:-50% -2px}
+:root[data-skin="1"] .shelfKeys:has(.shelfKey:is(:focus-visible,:hover)) .shelfKey:not(:hover,:focus-visible) span{opacity:0}
+:root[data-skin="1"] .shelfKey i{position:absolute;left:0;right:0;bottom:28%;height:1px;background:#6dc4d843;transition:background .36s}
+:root[data-skin="1"] .shelfKey i:after{content:"";position:absolute;left:50%;top:50%;translate:-50% -50%;width:4px;height:4px;border-radius:100%;background:#7cb5c7;transition:scale .33s}
+:root[data-skin="1"] .shelfKey:is([aria-pressed=true],:hover,:focus-visible) i:after{background:#fcffff;box-shadow:0 0 3px var(--aquifer),0 0 10px 3px var(--aquifer);scale:1.38}
+:root[data-skin="1"] .shelfKey[aria-pressed=true] i{background:linear-gradient(90deg,#76d0dd4a,var(--aquifer),#76d0dd4a)}
+:root[data-skin="1"] .shelfKey[aria-pressed=true]{color:var(--aquifer)}
+@media(max-height:690px){
+ :root[data-skin="1"] .fieldRead .waterSheet{max-height:calc(100vh - 80px);height:80vh;--safe:11px}
+ :root[data-skin="1"] .waterSheet .tideScope{max-height:22%;margin-bottom:.35vh}
+ :root[data-skin="1"] .waterSheet h2{font-size:21px;margin-bottom:1.09vh}
+ :root[data-skin="1"] .waterSheet .trace{padding:6px 0}
+ :root[data-skin="1"] .waterSheet .shelfKeys{height:31px;margin-top:7px}
+ :root[data-skin="1"] .waterSheet .shelfKey i{bottom:17%}
+}
+@media(max-width:744px),(max-aspect-ratio:1/1){
+ :root[data-skin="1"] .fieldRead .waterSheet{width:min(71vw,39vh);min-width:min(270px,79vw);max-width:79vw;height:min(72vh,725px);max-height:calc(100vh - 122px);--rim:22px;--safe:15px}
+ :root[data-skin="1"] .fieldRead .waterSheet .tideScope{height:min(16.6vh,161px)}
+ :root[data-skin="1"] .waterSheet .trace .description{font-size:14px}
+ :root[data-skin="1"] .waterSheet .shelfKey span{letter-spacing:0;font-size:11.5px}
+}
+@media(max-height:485px){
+ :root[data-skin="1"] .fieldRead .waterSheet{height:calc(100vh - 57px);max-height:none;--safe:9px;--rim:19px;min-width:245px}
+ :root[data-skin="1"] .waterSheet .tideScope{display:none}
+ :root[data-skin="1"] .waterSheet h2{font-size:19px}
+}
+@media(max-width:1080px){
+ :root[data-skin="1"] #deck .marker .starCopy b{max-width:26vw;font-size:17px}
+ :root[data-skin="1"] #deck .fieldRead .focusCap h1{max-width:36vw;font-size:21px}
+}
+@media(max-width:744px),(max-aspect-ratio:1/1){
+ :root[data-skin="1"] #deck .marker .starCopy b{max-width:37vw;font-size:16px}
+ :root[data-skin="1"] #deck .marker .starCopy{--rise:calc(0px - var(--jelly)*.53 - 7px)}
+ :root[data-skin="1"] #deck .fieldRead .focusCap{translate:-50% calc(-50% - 31vh - var(--sink,0px))}
+ :root[data-skin="1"] #deck .fieldRead .focusCap h1{max-width:72vw;font-size:19px}
+ :root[data-skin="1"] #deck .fieldRead .optic{width:58px;height:58px}
+ :root[data-skin="1"] #deck .fieldRead .optic .pearl{inset:20px}
+ :root[data-skin="1"] .waterSheet :is(.nodeText p,.nodeText){font-size:14px}
+ :root[data-skin="1"] .waterSheet h2{margin:5px 0 12px}
+}
+@media (forced-colors:active){
+ :root[data-skin="1"] #deck :is(.starCopy b,.focusCap h1).inkLive{color:CanvasText!important;-webkit-text-fill-color:CanvasText!important}
+ .aureliaInk{display:none}
+}
+
+/* Nothing reveals a label until the user approaches it, even on the very first paint. */
+:root[data-skin="1"] #deck .marker .starCopy b,
+:root[data-skin="1"] #deck .fieldRead .focusCap h1,
+:root[data-skin="1"] #deck .fieldRead .optic .nodeLabel{
+ color:transparent; -webkit-text-fill-color:transparent; text-shadow:none;
+ font-family:"Microsoft YaHei UI","Microsoft YaHei","DengXian","PingFang SC",sans-serif;
+ font-weight:300;letter-spacing:.164em; 
+}
+:root[data-skin="1"] #deck .marker .starCopy b{font-size:clamp(18px,1.39vw,29px);padding:0 3px}
+:root[data-skin="1"] #deck .fieldRead .optic .nodeLabel{
+ font-weight:400;opacity:1;filter:none;transition:none;translate:-50% 23px;
+ font-size:clamp(15px,1.135vw,21px);letter-spacing:.162em;line-height:1.6;overflow:visible;
+}
+:root[data-skin="1"] #deck .fieldRead:not(.inspecting) .optic:is(:hover,:focus-visible,.tease) .nodeLabel{
+ opacity:1;translate:-50% 23px
+}
+:root[data-skin="1"] #deck .fieldRead .optic .nodeLabel:before{display:none}
+:root[data-skin="1"] #deck .fieldRead .optic .nodeLabel:not(.inkLive),
+:root[data-skin="1"] #deck .fieldRead .optic .nodeLabel[data-gather="0.000"],
+:root[data-skin="1"] #deck .fieldRead.inspecting .optic .nodeLabel{opacity:0}
+:root[data-skin="1"] #deck .fieldRead .bellHover{
+ position:absolute;width:min(67vw,87vh);height:61vh;translate:-50% -72%;border-radius:50%;pointer-events:none
+}
+:root[data-skin="1"] #deck .fieldRead.active:not(.inspecting) .bellHover{pointer-events:auto}
+:root[data-skin="1"] #deck .marker .starCopy:after{top:-12px;left:-15px;height:calc(100% + 69px);width:calc(100% + 30px)}
+:root[data-skin="1"] #deck .marker .starPin .dwell{opacity:.6;stroke-width:1.55}
+:root[data-skin="1"] #deck .fieldRead .focusCap{z-index:1}
+:root[data-skin="1"] #deck .marker .starCopy b.inkLive .aureliaInk,
+:root[data-skin="1"] #deck .fieldRead .aureliaInk{filter:none}
+@media(max-width:1080px){
+ :root[data-skin="1"] #deck .marker .starCopy b{font-size:17px;letter-spacing:.115em}
+}
+@media(max-width:744px),(max-aspect-ratio:1/1){
+ :root[data-skin="1"] #deck .marker .starCopy b{font-size:16px;letter-spacing:.11em}
+ :root[data-skin="1"] #deck .fieldRead .focusCap{translate:-50% -50%;top:max(93px,13.8vh)!important;left:50%!important}
+ :root[data-skin="1"] #deck .fieldRead .focusCap h1{font-size:19px;max-width:72vw}
+ :root[data-skin="1"] #deck .fieldRead .optic .nodeLabel{font-size:14px;letter-spacing:.09em}
+ :root[data-skin="1"] #deck .fieldRead .bellHover{width:90vw;height:52vh}
+ :root[data-skin="1"] #deck .fieldRead .route0.optic .nodeLabel{margin-left:26px}
+ :root[data-skin="1"] #deck .fieldRead .route2.optic .nodeLabel{margin-left:-26px}
+}
+@media(forced-colors:active){
+ :root[data-skin="1"] #deck .marker .starCopy b,
+ :root[data-skin="1"] #deck .fieldRead .focusCap h1,
+ :root[data-skin="1"] #deck .fieldRead .optic .nodeLabel{color:CanvasText!important;-webkit-text-fill-color:CanvasText!important}
+ :root[data-skin="1"] #deck :is(.starCopy b,.focusCap h1,.optic .nodeLabel):not([data-condensed="1"]){visibility:hidden}
+}
+
+:root[data-skin="1"] .waterSheet .shelfKey span{font-weight:400;letter-spacing:.09em}
+:root[data-skin="1"] .waterSheet.viewMoment > .traceMeta{display:none}
+:root[data-skin="1"] .fieldRead .waterSheet .nodeText .trace button{min-width:0}
+:root[data-skin="1"] .waterSheet .nodeText .datum+.datum{padding-top:1.52vh}
+:root[data-skin="1"] .waterSheet .shelfKey:last-child span{left:auto;right:0;translate:0 1px}
+:root[data-skin="1"] .waterSheet .shelfKey:first-child span{left:0;translate:0 1px}
+:root[data-skin="1"] .waterSheet .shelfKey:is(:last-child,:first-child):is(:hover,:focus-visible) span{translate:0 -2px}

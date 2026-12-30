@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="color-scheme" content="dark" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data: blob:; font-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <title>灵犀 · 声音雕塑</title>
+    <link rel="stylesheet" href="/sculpture/style.css" />
+    <link rel="stylesheet" href="/bridge.css" />
+  </head>
+  <body>
+    <div id="world">
+      <canvas id="scene" aria-label="声音雕塑。点击光核推进，拖动旋转，滚轮缩放，按住空格模拟声波。"></canvas>
+    </div>
+    <div id="shell"></div>
+    <div id="float"></div>
+    <div id="toast" role="status" aria-live="polite"></div>
+    <script type="module" src="/sculpture/main.js"></script>
+  </body>
+</html>

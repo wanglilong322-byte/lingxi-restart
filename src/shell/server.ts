@@ -63,20 +63,29 @@ export interface ShellServerHandle {
   close(): Promise<void>;
 }
 
-const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
-  "/": { file: "index.html", contentType: "text/html; charset=utf-8" },
-  "/index.html": { file: "index.html", contentType: "text/html; charset=utf-8" },
-  "/style.css": { file: "style.css", contentType: "text/css; charset=utf-8" },
-  "/mark.svg": { file: "mark.svg", contentType: "image/svg+xml" },
-  "/dolphin.js": { file: "dolphin.js", contentType: "text/javascript; charset=utf-8" },
-  "/orbit.js": { file: "orbit.js", contentType: "text/javascript; charset=utf-8" },
-  "/themes.js": { file: "themes.js", contentType: "text/javascript; charset=utf-8" },
-  "/app.js": { file: "app.js", contentType: "text/javascript; charset=utf-8" },
-  "/logos/deep-echo.png": { file: "logos/deep-echo.png", contentType: "image/png" },
-  "/logos/floating-garden.png": { file: "logos/floating-garden.png", contentType: "image/png" },
-  "/logos/city-pulse.png": { file: "logos/city-pulse.png", contentType: "image/png" },
-  "/logos/sound-sculpture.png": { file: "logos/sound-sculpture.png", contentType: "image/png" },
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".mjs": "text/javascript; charset=utf-8",
+  ".json": "application/json; charset=utf-8",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".svg": "image/svg+xml",
+  ".ico": "image/x-icon",
+  ".txt": "text/plain; charset=utf-8",
 };
+
+function safeResolveUnder(baseDir: string, relativePath: string): string | null {
+  const normalized = path.normalize(relativePath).replace(/^(\.\.[/\\])+/, "");
+  const resolved = path.resolve(baseDir, normalized);
+  const rel = path.relative(baseDir, resolved);
+  if (rel.startsWith("..") || path.isAbsolute(rel)) {
+    return null;
+  }
+  return resolved;
+}
 
 function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
   res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
@@ -155,6 +164,8 @@ export async function createShellServer(
   const approvalTimeoutMs = options.approvalTimeoutMs ?? 30_000;
 
   let activeTheme: ThemeId = loadSavedTheme(themePrefsPath);
+  let cachedPujiangModule: string | null = null;
+  const vendorLibDir = path.join(publicDir, "vendor", "lib");
 
   const primaryRunner = options.runner ?? new AgentDesktopClient();
   const handRouter = new DesktopHandRouter({
@@ -274,13 +285,64 @@ export async function createShellServer(
       const reqUrl = new URL(req.url ?? "/", `http://${host}`);
       const pathname = reqUrl.pathname;
 
-      if (req.method === "GET" && pathname in STATIC_FILES) {
-        const asset = STATIC_FILES[pathname];
-        const filePath = path.join(publicDir, asset.file);
-        const content = fs.readFileSync(filePath);
-        res.writeHead(200, { "Content-Type": asset.contentType });
+      if (req.method === "GET" && (pathname === "/" || pathname === "/index.html")) {
+        const qTheme = reqUrl.searchParams.get("theme");
+        const effectiveTheme: ThemeId = isThemeId(qTheme) ? qTheme : activeTheme;
+        const entryFile = effectiveTheme === "sound-sculpture" ? "sculpture.html" : "core.html";
+        const content = fs.readFileSync(path.join(publicDir, entryFile));
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
         res.end(content);
         return;
+      }
+
+      if (req.method === "GET" && pathname === "/core/pujiang-data.js") {
+        if (cachedPujiangModule === null) {
+          const rawJson = fs.readFileSync(path.join(publicDir, "core", "pujiang.json"), "utf8");
+          cachedPujiangModule = `export default ${rawJson};`;
+        }
+        res.writeHead(200, {
+          "Content-Type": "text/javascript; charset=utf-8",
+          "Cache-Control": "public, max-age=3600",
+        });
+        res.end(cachedPujiangModule);
+        return;
+      }
+
+      if (req.method === "GET" && pathname.startsWith("/sculpture/") && pathname.endsWith(".glsl")) {
+        const rel = pathname.slice("/sculpture/".length);
+        const filePath = safeResolveUnder(path.join(publicDir, "sculpture"), rel);
+        if (filePath && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+          const glsl = fs.readFileSync(filePath, "utf8");
+          res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
+          res.end(`export default ${JSON.stringify(glsl)};`);
+          return;
+        }
+      }
+
+      if (req.method === "GET" && (pathname.startsWith("/core/lib/") || pathname.startsWith("/sculpture/lib/"))) {
+        const prefix = pathname.startsWith("/core/lib/") ? "/core/lib/" : "/sculpture/lib/";
+        const rel = pathname.slice(prefix.length);
+        const filePath = safeResolveUnder(vendorLibDir, rel);
+        if (filePath && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+          const ext = path.extname(filePath).toLowerCase();
+          res.writeHead(200, { "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream" });
+          res.end(fs.readFileSync(filePath));
+          return;
+        }
+      }
+
+      if (req.method === "GET" && !pathname.startsWith("/api/")) {
+        const decoded = decodeURIComponent(pathname).replace(/^\/+/, "");
+        const filePath = safeResolveUnder(publicDir, decoded);
+        if (filePath && fs.existsSync(filePath) && fs.statSync(filePath).isFile()) {
+          const ext = path.extname(filePath).toLowerCase();
+          const contentType = MIME_TYPES[ext];
+          if (contentType) {
+            res.writeHead(200, { "Content-Type": contentType });
+            res.end(fs.readFileSync(filePath));
+            return;
+          }
+        }
       }
 
       if (req.method === "GET" && pathname === "/api/status") {

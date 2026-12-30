@@ -175,33 +175,38 @@ async function main(): Promise<void> {
   })();
 
   try {
-    // 1. Digital Life 4-Theme UI Assets & Status
+    // 1. 1:1 Original WebGL Digital Life Assets & Entry Routing
     for (const asset of [
       "/",
-      "/style.css",
-      "/orbit.js",
-      "/themes.js",
-      "/app.js",
-      "/logos/deep-echo.png",
-      "/logos/floating-garden.png",
-      "/logos/city-pulse.png",
-      "/logos/sound-sculpture.png",
+      "/core.html",
+      "/sculpture.html",
+      "/bridge.js",
+      "/bridge.css",
+      "/favicon.png",
+      "/core/app.js",
+      "/core/surface.css",
+      "/core/city.css",
+      "/core/pujiang-data.js",
+      "/core/lib/three.module.js",
+      "/sculpture/main.js",
+      "/sculpture/style.css",
+      "/sculpture/corolla.vert.glsl",
+      "/sculpture/thumb.jpg",
     ]) {
       const r = await fetch(`${shell.url}${asset}`);
       assert.equal(r.status, 200, `Expected 200 for ${asset}`);
-      if (asset === "/") {
-        const html = await r.text();
-        assert.ok(html.includes("ambient-canvas"));
-        assert.ok(html.includes("edge-strip"));
-        assert.ok(html.includes("island-drawer"));
-        assert.ok(html.includes("brand-logo"));
-        assert.ok(html.includes("theme-picker"));
-        assert.ok(html.includes("orbit-canvas"));
-        assert.ok(html.includes("approval-modal"));
-        assert.equal(html.includes("skins.js"), false);
-        assert.equal(html.includes("skin-picker"), false);
+      if (asset === "/core/pujiang-data.js" || asset === "/sculpture/corolla.vert.glsl") {
+        assert.ok(String(r.headers.get("content-type") || "").startsWith("text/javascript"));
+        const body = await r.text();
+        assert.ok(body.startsWith("export default "), `Expected ESM export default for ${asset}`);
       }
     }
+    const sculptHtml = await (await fetch(`${shell.url}/?theme=sound-sculpture`)).text();
+    assert.ok(sculptHtml.includes("声音雕塑"));
+    assert.ok(sculptHtml.includes("/sculpture/main.js"));
+    const cityHtml = await (await fetch(`${shell.url}/?theme=city-pulse`)).text();
+    assert.ok(cityHtml.includes("/core/city.css"));
+    assert.ok(cityHtml.includes("/core/app.js"));
     assert.equal((await fetch(`${shell.url}/skins.js`)).status, 404);
     assert.equal((await fetch(`${shell.url}/api/ui/skin`)).status, 404);
 

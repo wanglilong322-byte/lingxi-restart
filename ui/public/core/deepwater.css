@@ -1,0 +1,157 @@
+
+/* The drawer carries preferences. The observatory carries only the work and a way back. */
+:root[data-place=work]{
+ --station:#ffd59a;--silver:#b4c8e3;--silverBack:#80a6cd;
+ --nameHi:color-mix(in srgb,var(--txt) 60%,var(--accent));
+}
+:root[data-place=work][data-theme=day]{--station:#784324;--silver:#294b67;--silverBack:#386180;--nameHi:color-mix(in srgb,var(--txt),var(--accent))}
+:root[data-place=work][data-skin="2"],:root[data-place=work][data-skin="5"]{--station:#bbf6f0;--silver:#e0cdc5;--silverBack:#e7a98c}
+:root[data-place=work][data-skin="7"]{--station:#145650;--silver:#61505c;--silverBack:#805965}
+:root[data-place=work] #bar .word{
+ background-image:linear-gradient(159deg,var(--nameHi) 11%,color-mix(in srgb,var(--silver) 68%,var(--accent)) 34%,var(--nameHi) 48%,var(--silverBack) 74%,var(--silver) 92%);
+ -webkit-text-stroke:.27px color-mix(in srgb,var(--silver) 77%,transparent);
+ filter:drop-shadow(0 1px 2px rgba(var(--bg-rgb),.89)) drop-shadow(0 0 12px rgba(var(--accent-rgb),.13));
+}
+:root[data-place=work] #bar .letters{color:color-mix(in srgb,var(--silver) 68%,var(--sub));letter-spacing:.16em}
+:root[data-place=work] #bar .stationTitle{
+ color:var(--station);font-family:"Microsoft YaHei UI",var(--font);
+ font-size:clamp(19px,1.49vw,29px);font-weight:500;letter-spacing:.18em;
+ text-shadow:none;filter:drop-shadow(0 2px 3px var(--bg)) drop-shadow(0 0 11px color-mix(in srgb,var(--station) 17%,transparent));
+}
+:root[data-place=work] #bar .stationTitle:before{height:35px;margin:0 24px 0 9px}
+:root[data-place=work] #bar .stationTitle span{
+ background-image:linear-gradient(145deg,color-mix(in srgb,var(--station) 70%,var(--txt)),var(--station) 62%,color-mix(in srgb,var(--station) 77%,var(--txt)));
+ -webkit-background-clip:text;background-clip:text;color:transparent
+}
+:root[data-place=work] #bar:before{position:absolute;content:"";z-index:-1;pointer-events:none;inset:-67px -97px;background:radial-gradient(ellipse clamp(372px,32vw,790px) 56% at 9% 38%,rgba(var(--bg-rgb),.82),rgba(var(--bg-rgb),.42) 47%,transparent),radial-gradient(ellipse clamp(230px,25vw,563px) 55% at 92% 40%,rgba(var(--bg-rgb),.71),transparent)}
+.workNav{gap:clamp(10px,1.05vw,19px);font-size:clamp(13px,.92vw,17px);letter-spacing:.09em;align-items:center}
+.workNav button{position:relative;color:var(--sub);letter-spacing:inherit;height:44px;text-shadow:0 1px 5px var(--bg),0 0 13px var(--bg)}
+.workNav button:hover{color:var(--txt)}
+.workNav .signalAccess:after{display:none}
+.workNav>i{height:21px;width:1px;background:linear-gradient(transparent,var(--cut) 30%,var(--cut) 70%,transparent)}
+.signalAccess{gap:12px}
+.signalAccess .thread{color:var(--accent);filter:drop-shadow(0 0 6px rgba(var(--beam-rgb),.57));width:clamp(34px,2.45vw,52px)}
+.signalAccess .thread circle{animation:sendLight 3.6s ease-in-out infinite alternate}
+@keyframes sendLight{0%,12%{opacity:.54}43%{opacity:1;filter:drop-shadow(0 0 2px currentColor)}75%,100%{opacity:.74}}
+.signalAccess .thread circle:nth-child(2){animation-delay:-1.3s}
+.signalAccess .thread circle:nth-child(3){animation-delay:-2.6s}
+.signalAccess em{color:var(--station);font-size:.91em;letter-spacing:.03em;font-variant-numeric:tabular-nums}
+.riseBack{width:42px;margin-right:-9px;color:var(--sub);border-radius:50%}
+.riseBack:hover{background:rgba(var(--fg),.063)}
+.riseBack svg{stroke-width:1.52}
+.quiet .signalAccess,.quiet .workNav>i,.entering .workNav{visibility:hidden;pointer-events:none}
+:root[data-place=work].reading #deck .starCopy,:root[data-place=work].reading #deck .leader{opacity:0}
+:root[data-place=work].reading #deck .marker{transition:filter .3s}
+:root[data-place=work].reading #deck .marker.indexHover{filter:brightness(1.52) drop-shadow(0 0 12px var(--accent))}
+:root[data-place=work].reading #deck .marker.indexHover .starPin{transform:scale(1.45)}
+:root[data-place=work].reading .fieldRead{opacity:.15}
+:root[data-place=work].reading .fieldRead,:root[data-place=work] .starCopy,:root[data-place=work] .leader{transition:opacity .34s var(--curve)}
+:root[data-place=work].reading .workNav{opacity:0}
+:root[data-place=work].reading #centreControls{opacity:.18}
+#centreControls,.workNav{transition:opacity .32s}
+#overlays .tideShade{
+ background:linear-gradient(90deg,rgba(var(--bg-rgb),.03),rgba(var(--bg-rgb),.08) 34%,rgba(var(--bg-rgb),.18) 52%,rgba(var(--bg-rgb),.62) 74%,rgba(var(--bg-rgb),.91));
+}
+.flightLog{position:absolute;top:clamp(32px,10vh,135px);bottom:10vh;right:clamp(38px,6vw,148px);width:clamp(322px,27vw,524px);display:flex;flex-direction:column;gap:2vh;isolation:isolate;pointer-events:auto;text-shadow:0 1px 8px var(--bg);animation:openLog .48s var(--curve) both}
+@keyframes openLog{from{opacity:0;translate:29px 0;filter:blur(6px)}to{opacity:1;translate:0;filter:none}}
+.flightLog:before{content:"";position:absolute;inset:-32% -57% -27% -55%;background:radial-gradient(ellipse,rgba(var(--bg-rgb),.94) 6%,rgba(var(--bg-rgb),.55) 39%,transparent 72%);pointer-events:none;z-index:-1}
+.flightLog header{display:flex;align-items:center;justify-content:space-between;margin-bottom:8px}
+.flightLog h1{font-size:clamp(24px,1.87vw,38px);font-weight:490;letter-spacing:.104em;line-height:1.45;color:var(--txt)}
+.flightLog .back{margin-right:-8px}
+.indexNotes.paneScroll{padding:4px 12px 2px 0;flex:0 1 auto;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:0;max-height:60vh;scrollbar-width:thin;scrollbar-color:var(--cut) transparent}
+.indexItem{display:flex;flex:none;gap:18px;text-align:left;align-items:center;justify-content:flex-start;position:relative;padding:clamp(13px,2.12vh,27px) 8px clamp(13px,2.12vh,27px) 0;width:100%;--tone:var(--accent)}
+.indexItem[data-phase=run]{--tone:var(--station)}.indexItem:is([data-phase=pause],[data-phase=hold]){--tone:var(--silver)}
+.indexItem .signalStar{flex:none;align-self:stretch;position:relative;width:22px;display:block}
+.indexItem .signalStar:before{content:"";position:absolute;left:50%;top:49%;translate:-50% -50%;border-radius:50%;width:6px;height:6px;background:var(--tone);box-shadow:0 0 8px var(--tone),0 0 23px 3px var(--tone);transition:scale .34s}
+.indexItem:is([aria-current=true],:hover) .signalStar:before{scale:1.35}
+.indexItem:not(:last-child) .signalStar:after{content:"";position:absolute;width:1px;top:calc(49% + 13px);left:50%;height:calc(100% + clamp(26px,4.24vh,54px) - 26px);background:linear-gradient(transparent,var(--cut),transparent)}
+.lineCopy{display:grid;gap:6px;min-width:0;flex:1}
+.indexPhase{display:flex;align-items:baseline;gap:11px;font-size:13px;color:var(--hint);letter-spacing:.056em}
+.indexPhase strong{font-weight:480;color:var(--tone)}
+.indexPhase time{margin-left:auto;font:400 13px 'Segoe UI';font-variant-numeric:tabular-nums;color:var(--sub)}
+.lineCopy>b{color:var(--txt);font-size:clamp(16px,1.12vw,21px);font-weight:480;line-height:1.65;letter-spacing:.025em;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}
+.indexItem>svg{color:var(--sub);opacity:.74;transition:translate .23s}
+.indexItem:hover>svg{translate:4px 0;opacity:1}
+.indexItem:hover .lineCopy>b{color:var(--accent)}
+.sampleCap{font-size:13px;color:var(--hint);padding-left:40px;line-height:1.7;letter-spacing:.028em}
+.emptyLog{margin-block:auto;display:flex;align-items:flex-start;flex-direction:column;gap:13px;max-width:19em}
+.emptyLog p{font-size:clamp(19px,1.48vw,29px);letter-spacing:.07em}
+.emptyLog>span{font-size:15px;line-height:1.92;color:var(--sub)}
+.seedButton{color:var(--accent);padding:8px 0;font-size:15px;min-height:44px;letter-spacing:.07em}
+
+/* Within a star, the branch and the selected record occupy the same illuminated area. */
+.fieldRead.inspecting .focusOps{opacity:0;pointer-events:none;visibility:hidden}
+.branchPanel{max-height:65vh;padding-bottom:4px}
+.branchPanel .traceMeta{display:flex;align-items:center;gap:10px;color:var(--sub);font-size:13px;line-height:1.55;letter-spacing:.037em;margin:20px 0 6px}
+.traceMeta i{background:currentColor;width:2px;height:2px;border-radius:50%;opacity:.76;flex:none}
+.traceMeta span{white-space:nowrap}
+.traceMeta span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis}
+.branchPanel h2{margin:3px 0 clamp(8px,2.16vh,26px);color:var(--txt);font-weight:480;line-height:1.3}
+.nodeText .nowPhase{display:flex;align-items:baseline;gap:12px;flex-wrap:wrap;line-height:1.65;margin:0 0 12px}
+.nodeText .nowPhase strong{font-size:17px;font-weight:500;color:var(--station)}
+.nodeText .nowPhase span{font-size:13.5px;color:var(--sub)}
+.nodeText{max-height:39vh;overscroll-behavior:contain;white-space:normal}
+.trace{display:flex;position:relative;text-align:left;width:100%;padding:12px 0;gap:14px;flex:none;overflow:hidden;color:var(--sub);line-height:1.66}
+.trace>i{width:16px;position:relative;align-self:stretch;flex:none}
+.trace i:before{content:"";position:absolute;left:50%;translate:-50% -50%;top:12px;width:5px;height:5px;border-radius:50%;background:var(--accent);box-shadow:0 0 6px var(--accent),0 0 15px var(--beam)}
+.trace:not(:last-child) i:after{content:"";position:absolute;left:50%;width:1px;top:22px;bottom:-17px;background:linear-gradient(var(--cut),rgba(var(--accent-rgb),.089))}
+.momentRow{display:flex;min-width:0;flex:1;flex-direction:column;align-items:flex-start;gap:4px}
+.momentTime{display:inline-flex;gap:14px;font-size:13px;color:var(--sub);font-variant-numeric:tabular-nums}
+.momentTime b{color:var(--accent);font-weight:480;letter-spacing:.042em}
+.trace .description{font-size:clamp(14.5px,1.05vw,18px);line-height:1.68;letter-spacing:.037em;min-width:0;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere;color:var(--txt)}
+.trace:hover .description{color:var(--station)}
+.trace svg{opacity:.61}
+.trace:hover svg{opacity:1}
+.momentDetail{min-height:0;flex:0 1 auto;display:flex;flex-direction:column;animation:openLog .37s var(--curve)}
+.momentDetail p{white-space:pre-wrap;line-height:1.74}
+.momentDetail .datum{padding-bottom:1px}
+.momentDetail .datum+.datum h4{color:var(--station)}
+.momentDetail .datum+.datum{border-top:1px solid var(--rule);padding-top:18px}
+[data-place=work] .trace:focus-visible,[data-place=work] .indexItem:focus-visible{outline-offset:-1px}
+@media (max-width:1050px){
+ :root[data-place=work] #bar .stationTitle{font-size:18px;letter-spacing:.13em}
+ :root[data-place=work] #bar .stationTitle:before{margin-inline:3px 17px}
+ .branchPanel .traceMeta{margin:9px 0 4px}
+ .workNav{gap:9px}
+}
+@media (max-width:744px){
+ .flightLog{inset:10vh 8vw;width:auto}
+ .flightLog:before{inset:-55vh -61vw;background:radial-gradient(ellipse,rgba(var(--bg-rgb),.974) 15%,rgba(var(--bg-rgb),.83) 35%,transparent 68%)}
+ .flightLog .back{margin-right:0}
+ .nodeText .nowPhase strong{font-size:15px}
+ .nodeText .nowPhase span{font-size:12px}
+ .nodeText .nowPhase{gap:9px}
+ .branchPanel .traceMeta{font-size:12px}
+ .signalAccess{gap:7px}
+ .signalAccess em{display:none}
+ .signalAccess .thread{width:30px}
+}
+@media(max-width:610px){
+ :root[data-place=work] #bar .stationTitle{font-size:12.5px;top:28px;letter-spacing:.105em}
+ :root[data-place=work] #bar .stationTitle:before{display:none}
+ .workNav{gap:8px;font-size:12.5px;letter-spacing:.03em}
+ .workNav .riseBack{margin:0;width:34px}
+ .trace{gap:7px}
+}
+@media(max-width:383px){.signalAccess .thread{display:none}.workNav{gap:6px}}
+@media(max-height:590px){
+ .branchPanel .traceMeta{display:none}
+ .nodeText{max-height:31vh}
+ .branchPanel h2{margin:2px 0 7px}
+ .branchPanel .nowPhase,.trace{margin:0}
+ .momentDetail{max-height:43vh}
+ .flightLog{top:6vh;bottom:6vh}
+}
+
+.fieldRead.approaching .routeNode{pointer-events:none!important}
+
+.featuredSky{margin:0;position:relative;isolation:isolate;display:flex;min-height:145px;height:min(55vh,213px);overflow:hidden;border-radius:18px;border:1px solid rgba(var(--accent-rgb),.22);background:var(--bg)}
+.featuredSky img,.featuredSky:after{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.featuredSky:after{content:"";background:linear-gradient(10deg,rgba(2,9,26,.94),rgba(2,9,26,.46) 24%,transparent 54%);z-index:1}
+.featuredSky figcaption{position:relative;z-index:2;align-self:flex-end;display:flex;flex-direction:column;gap:5px;padding:0 19px 17px}
+.featuredSky figcaption span{font-size:12px;color:var(--accent);letter-spacing:.13em}
+.featuredSky strong{font-size:21px;font-weight:500;letter-spacing:.135em;color:var(--txt);text-shadow:0 2px 5px var(--bg)}
+.pendingSkins{display:flex;align-items:center;gap:9px;color:var(--sub);font-size:13px;letter-spacing:.06em;min-height:42px;padding-top:8px}
+.pendingSkins i{width:4px;height:4px;margin:0 3px;border-radius:50%;background:var(--accent);box-shadow:0 0 7px var(--beam)}
+:root.dayContrast{--sub:rgba(237,248,255,.93);--hint:rgba(223,241,255,.83);--rule:rgba(204,235,255,.24);--cut:rgba(195,237,255,.44)}
+.dayContrast .workNav,.dayContrast .backline,.dayContrast .iconbtn{filter:drop-shadow(0 1px 4px #001226);color:var(--txt)}
