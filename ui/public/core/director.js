@@ -6,17 +6,18 @@ const V=T.Vector3,clamp=(a,l=0,h=1)=>Math.min(h,Math.max(l,a)),ease=t=>(t=clamp(
 // Poses are in metres: eye xyz, aim xyz, vertical fov and optical bank (degrees).
 // 0.6.0 low-angle oblique Huangpu River panorama. The same pose opens the workspace and ends every return.
 export const HOME=[-2280,1190,-1390,-261,104,-154,40,0];
+const TOUR_PEARL=[-980,255,-743,-308,231,-543,44,0];
 export const LANDS=[
- [-980,255,-743,-308,231,-543,44,0],
- [-466,503,-713,248,314,132,41,0],
+ [-735,235,-150,-308,255,-543,48,0],
+ [-75,295,765,264,335,160,49,0],
  [-1060,79,-253,-1243,51,-179,37,0]
 ];
 export const DIVE_TIME=1.82,REJOIN_TIME=1.49,TOUR_IN=.74,TOUR_LAND=TOUR_IN+DIVE_TIME;
 export const TOUR=[
  [0,...HOME],
  [TOUR_IN,...HOME],
- [TOUR_LAND,...LANDS[0]],
- [TOUR_LAND+.064,...LANDS[0]],
+ [TOUR_LAND,...TOUR_PEARL],
+ [TOUR_LAND+.064,...TOUR_PEARL],
  [4.75,-1046,221,-496,-290,210,-520,43,-.7],
  [6.25,-1074,212,-292,-210,184,-415,48,-1.3],
  [7.51,-1084,301,-343,-152,203,-379,50,2.44],
@@ -66,8 +67,7 @@ function polar(a,b,k){
 // longer angular flare in the last quarter. Velocity and acceleration finish at zero.
 const fall=t=>t**5*(56+t*(-140+t*(120-35*t)));
 export function speedPulse(t){return ease(gate(.33,.674,t))*(1-ease(gate(.674,.91,t)))}
-export function divePose(t,id,a=HOME){
- const b=LANDS[id];
+export function divePose(t,id,a=HOME,b=LANDS[id]){
  if(t<=0)return a.slice();if(t>=1)return b.slice();
  const h=fall(t),align=soft(t/.625),brake=soft(gate(.59,.985,t));
  const drift=turn(bearing(a),bearing(b)),swivel=soft(gate(.008,.82,t));
@@ -85,7 +85,7 @@ export function divePose(t,id,a=HOME){
  return [X+Math.cos(theta)*r,y,Z+Math.sin(theta)*r,X,Y,Z,fov,roll]
 }
 export function tourPose(t){
- if(t<=TOUR_LAND)return divePose((t-TOUR_IN)/DIVE_TIME,0);
+ if(t<=TOUR_LAND)return divePose((t-TOUR_IN)/DIVE_TIME,0,HOME,TOUR_PEARL);
  return shot(TOUR,t)
 }
 export function linkPose(a,b,t){
@@ -110,14 +110,18 @@ export function cameraRig(w){
  let portal=0,passage=0;
  const neutral=()=>{reset=true};
  const preventContext=(e)=>e.preventDefault();
- ctrl.mouseButtons.left=CameraControls.ACTION.ROTATE;ctrl.mouseButtons.right=CameraControls.ACTION.TRUCK;
- ctrl.mouseButtons.middle=CameraControls.ACTION.TRUCK;
+ let allowManual=false;
+ const onLensPointerDown=(e)=>{allowManual=e.button===0};
+ const onLensWheel=()=>{allowManual=true};
+ ctrl.mouseButtons.left=CameraControls.ACTION.ROTATE;
+ ctrl.mouseButtons.right=CameraControls.ACTION.NONE;
+ ctrl.mouseButtons.middle=CameraControls.ACTION.NONE;
  ctrl.mouseButtons.wheel=CameraControls.ACTION.DOLLY;
- ctrl.azimuthRotateSpeed=.42;ctrl.polarRotateSpeed=.36;ctrl.dollySpeed=.41;ctrl.truckSpeed=1.8;
+ ctrl.azimuthRotateSpeed=.42;ctrl.polarRotateSpeed=.36;ctrl.dollySpeed=.41;
  ctrl.smoothTime=.275;ctrl.draggingSmoothTime=.111;
- ctrl.addEventListener('controlstart',()=>{driving=true;manualOrbit=true});
- ctrl.addEventListener('controlend',()=>{driving=false});
- ctrl.addEventListener('control',()=>{manualOrbit=true});
+ ctrl.addEventListener('controlstart',()=>{driving=true;if(allowManual)manualOrbit=true});
+ ctrl.addEventListener('controlend',()=>{driving=false;allowManual=false});
+ ctrl.addEventListener('control',()=>{if(allowManual)manualOrbit=true});
  const state=()=>({time:clock,halt,manualOrbit,touring});
  function move(cmd,arg){
   if(cmd==='arrive'){
@@ -137,8 +141,8 @@ export function cameraRig(w){
   const fast=isPreview||still;
   const lens=document.querySelector('.cityLens');
   if(lens!==bound){
-   if(bound){bound.removeEventListener('contextmenu',preventContext);ctrl.disconnect()}bound=lens;
-   if(bound){bound.addEventListener('contextmenu',preventContext);ctrl.connect(bound)}
+   if(bound){bound.removeEventListener('contextmenu',preventContext);bound.removeEventListener('pointerdown',onLensPointerDown,true);bound.removeEventListener('wheel',onLensWheel,true);ctrl.disconnect()}bound=lens;
+   if(bound){bound.addEventListener('contextmenu',preventContext);bound.addEventListener('pointerdown',onLensPointerDown,true);bound.addEventListener('wheel',onLensWheel,true);ctrl.connect(bound)}
   }
   const coast=reel!==touring;
   if((coast&&reel)||requestStart){
@@ -240,5 +244,5 @@ export function cameraRig(w){
   const returnSite=id<0&&old>=0&&f<1&&!reel?old:-1;
   return {lock,rush,mode,returnSite,portal,gateMix,docked,progress:pct,flight:f,slide,point:id,touring:reel,clock,halt,manualOrbit,ended:finished,camera:cam.position.toArray(),target:ctrl.getTarget(new V()).toArray(),fov:cam.fov,angle:form[7]}
  }
- return {tick,move,state,dispose(){if(bound){bound.removeEventListener('contextmenu',preventContext);bound=null}ctrl.dispose()}}
+ return {tick,move,state,dispose(){if(bound){bound.removeEventListener('contextmenu',preventContext);bound.removeEventListener('pointerdown',onLensPointerDown,true);bound.removeEventListener('wheel',onLensWheel,true);bound=null}ctrl.dispose()}}
 }

@@ -513,9 +513,15 @@ function nudge(e){
   if(!lastHit)lastHit={x,y}
  }else{desired.gesture=null;lastHit=null}
 }
+let rightBack=null,suppressRightUntil=0;
+function isBlankRightTarget(target){
+ if(!target?.closest)return false;
+ if(target.closest('button,a,input,textarea,select,[contenteditable],#sheet,.top,.low,.end,.pages,.sub,.lx-modal-card,#toast'))return false;
+ return s.mode==='work'||!!s.page;
+}
 function track(e){
  if(s.panel||s.mode!=='work'||e.target!==scene)return;
- if(e.button!==0&&e.button!==2)return;
+ if(e.button!==0)return;
  drag={id:e.pointerId,x:e.clientX,y:e.clientY,moved:false,sx:s.active?userTurn:desired.offsetX,sy:s.active?userLift:desired.offsetY,active:s.active,button:e.button};
  scene.setPointerCapture(e.pointerId);nudge(e)
 }
@@ -536,6 +542,14 @@ function travel(e){
  nudge(e)
 }
 function release(e){
+ if(e.button===2){
+  const start=rightBack;rightBack=null;
+  if(start&&Math.hypot(e.clientX-start.x,e.clientY-start.y)<6&&isBlankRightTarget(e.target)){
+   suppressRightUntil=performance.now()+450;
+   back();
+  }
+  return;
+ }
  if(pressedTry){pressedTry=false;bodyClick=performance.now()}
  if(!drag||e.pointerId!==drag.id)return;
  const m=drag;drag=null;
@@ -548,6 +562,13 @@ function release(e){
  impulse(p.x,p.z,.69)
 }
 function handover(e){
+ if(e.button===2){
+  if(isBlankRightTarget(e.target)){
+   rightBack={x:e.clientX,y:e.clientY};
+   suppressRightUntil=performance.now()+450;
+  }
+  return;
+ }
  const target=e.target.closest?.('[data-do]');
  if(target?.classList.contains('point')&&e.button===0)target.setPointerCapture(e.pointerId);
  if(target?.dataset.do==='try'&&e.button===0){
@@ -585,7 +606,8 @@ document.addEventListener('pointerout',e=>{if(e.target.closest?.('.launch')&&!e.
 document.addEventListener('focusin',e=>{wake();if(e.target?.matches(':focus-visible'))aim(e)});
 document.addEventListener('focusout',()=>{hover=-1});
 document.addEventListener('pointerup',release);
-document.addEventListener('pointercancel',release);
+document.addEventListener('pointercancel',e=>{rightBack=null;release(e)});
+document.addEventListener('contextmenu',e=>{if(performance.now()<suppressRightUntil||isBlankRightTarget(e.target))e.preventDefault()});
 scene.addEventListener('contextmenu',e=>e.preventDefault());
 scene.addEventListener('wheel',e=>{
  if(s.mode!=='work'||s.panel||!e.deltaY)return;
@@ -635,7 +657,7 @@ root.addEventListener('input',e=>{if(e.target.matches('#line')||e.target.matches
 root.addEventListener('pointerenter',glide);
 root.addEventListener('pointerleave',leave);
 window.addEventListener('resize',()=>{profile=null;sceneSize()});
-window.addEventListener('blur',()=>{clearHand();P.lock=null});
+window.addEventListener('blur',()=>{clearHand();rightBack=null;P.lock=null});
 window.addEventListener('keydown',e=>{
  if(e.isComposing)return;
  wake();

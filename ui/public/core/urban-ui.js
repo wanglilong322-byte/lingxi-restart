@@ -23,7 +23,7 @@ export function cityControls(q,catalogue,{s,btn,ico,I},dim){
  }
  const pages=Math.ceil(catalogue.length/3);
  const paging=pages<=1?'':'<div class="uxPages">'+I('pageGroup','chevron-left','上一组地标','uxPlain','-1')+(s.group+1)+' / '+pages+I('pageGroup','chevron-right','下一组地标','uxPlain','1')+'</div>';
- return '<div class="uxLocation"><div><i></i><span>上海</span>黄浦江</div><small>左键旋转 · 右键平移 · 点击地标俯冲</small></div>'+paging+add+
+ return '<div class="uxLocation"><div><i></i><span>上海</span>黄浦江</div><small>左键拖动旋转 · 滚轮缩放 · 右键空白返回</small></div>'+paging+add+
   '<div class="uxView">'+btn('resetCity',ico('focus',16)+'恢复视角','恢复视角','uxPlain restoreCity')+btn('scope',ico('scan-line',16)+'沉浸观赏','沉浸观赏','uxPlain uxHide')+
   btn('startTour',turnIcon+'浦江巡航','浦江巡航 · 32 秒','uxPlain tourStart')+'</div>'
 }
