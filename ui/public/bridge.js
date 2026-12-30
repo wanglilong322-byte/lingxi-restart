@@ -13,6 +13,105 @@ export const THEME_INDEX_BY_ID = {
   "sound-sculpture": 3,
 };
 
+export const SHARED_PROJECTS_KEY = "lingxi.shared.projects.v1";
+export const SHARED_LOGS_KEY = "lingxi.shared.logs.v1";
+
+function toCorePhase(phase) {
+  if (phase === "noted" || phase === "run" || phase === "pause" || phase === "hold" || phase === "done") return phase;
+  if (phase === 2) return "done";
+  if (phase === 1) return "pause";
+  return "noted";
+}
+
+function normalizeProject(raw, idx) {
+  if (!raw || typeof raw !== "object") return null;
+  const name = String(raw.name || raw.brief || raw.original || "").trim();
+  if (!name) return null;
+  const original = String(raw.original || raw.brief || name);
+  const brief = String(raw.brief || raw.original || name);
+  const belongs = raw.belongs === "任务" || raw.kind === "任务" ? "任务" : "项目";
+  const events = Array.isArray(raw.events)
+    ? raw.events
+        .filter((e) => e && typeof e === "object" && typeof e.msg === "string")
+        .map((e) => ({
+          when: String(e.when || ""),
+          title: String(e.title || e.role || "记录"),
+          msg: String(e.msg || ""),
+        }))
+    : [];
+  const id = Number.isInteger(raw.id) && raw.id > 0 ? raw.id : idx + 1;
+  return {
+    id,
+    name,
+    original,
+    brief,
+    belongs,
+    phase: toCorePhase(raw.phase),
+    result: String(raw.result || ""),
+    when: String(raw.when || events[0]?.when || ""),
+    reef: Number.isInteger(raw.reef) ? raw.reef : idx % 3,
+    events,
+  };
+}
+
+export function loadSharedProjects() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SHARED_PROJECTS_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed.map((p, i) => normalizeProject(p, i)).filter(Boolean);
+  } catch {
+    return [];
+  }
+}
+
+export function saveSharedProjects(list) {
+  try {
+    const clean = Array.isArray(list)
+      ? list.map((p, i) => normalizeProject(p, i)).filter(Boolean)
+      : [];
+    localStorage.setItem(SHARED_PROJECTS_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+export function loadSharedLogs() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(SHARED_LOGS_KEY) || "[]");
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((r) => r && typeof r === "object" && typeof r.msg === "string")
+      .slice(0, 250)
+      .map((r) => ({
+        msg: String(r.msg || ""),
+        role: String(r.role || "user"),
+        id: Number.isInteger(r.id) ? r.id : 0,
+        when: String(r.when || ""),
+      }));
+  } catch {
+    return [];
+  }
+}
+
+export function saveSharedLogs(list) {
+  try {
+    const clean = Array.isArray(list)
+      ? list
+          .filter((r) => r && typeof r === "object" && typeof r.msg === "string")
+          .slice(0, 250)
+          .map((r) => ({
+            msg: String(r.msg || ""),
+            role: String(r.role || "user"),
+            id: Number.isInteger(r.id) ? r.id : 0,
+            when: String(r.when || ""),
+          }))
+      : [];
+    localStorage.setItem(SHARED_LOGS_KEY, JSON.stringify(clean));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 function ensureApprovalModal(onResolve) {
   let modal = document.getElementById("approval-modal");
   if (modal) return modal;
@@ -287,5 +386,9 @@ export function createLingxiBridge(hooks = {}) {
     proposeHabit,
     confirmHabit,
     deleteHabit,
+    loadSharedProjects,
+    saveSharedProjects,
+    loadSharedLogs,
+    saveSharedLogs,
   };
 }

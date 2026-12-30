@@ -10,8 +10,8 @@ const brackets=[0,90,180,270].map(angle=>'<path class="limb" transform="rotate('
 const echo='<path class="ticks" vector-effect="non-scaling-stroke" d="M0 -102v10 M0 102v-10 M-102 0h10 M102 0h-10"/>';
 const jewel='<svg class="species" viewBox="0 0 36 36" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round" stroke-width="1.1"><path d="M5.4 18.4C5 11.7 10.7 6.2 18 6.2S31 11.7 30.6 18.4Q28 21.3 25 19Q22 22 18 19Q14.3 22 11 19Q8 21.3 5.4 18.4Z"/><path d="M9 14c.9-2.3 2.8-4 5-4.5M15 11.4 18 14l3-2.6M18 14v2.4" opacity=".72"/><path d="M11 20c-1.8 3.2 1.4 4.4-.3 6.7M15 20.5c-1.9 3.1 2.4 5.5-.1 9.5M19.6 20.4c1.7 3.3-2.3 4.8.2 8.6M24 20c1.6 2.6-.9 4 1 6.2" opacity=".91"/></svg>';
 export function tagFor(q,i,date,esc){
- const name=q.idle?'核心 '+String(i+1).padStart(2,'0'):q.name;
- const state=q.idle?'空闲 · 可新建任务':q.belongs+' · '+date;
+ const name=q.idle?'项目 '+String(i+1).padStart(2,'0'):q.name;
+ const state=q.idle?'空闲 · 可新建项目':q.belongs+' · '+date;
  return '<span class="coreSpark" aria-hidden="true"></span><span class="sight" aria-hidden="true">'+
   '<svg class="sightLine" width="1" height="1" fill="none" stroke="currentColor" stroke-linejoin="round" stroke-linecap="round">'+
    '<g class="optical">'+brackets+echo+'</g>'+

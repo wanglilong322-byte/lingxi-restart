@@ -2,10 +2,10 @@
 // Its phase follows the underwater scene; rings mark the selected one of the four orbs.
 const {PI,cos,sin,abs,min}=Math,tau=PI*2;
 const memory=new WeakMap();
-const order=[0,3,1,2];
+const order=[4,0,1,2,3];
 export function glass(k,q,content,detail,titles,ctx){
  const {esc,ico,btn}=ctx;
- const where=q.idle?'水母':q.belongs;
+ const where=q.idle?'项目':q.belongs;
  const back=detail?'返回'+titles[k]:'回到'+where;
  const end=btn('returnNode',ico('x',18),'收回详情','sheetClose');
  const ret=btn(detail?'returnTrail':'returnNode',ico('arrow-left',15)+esc(back),back,'backpath');
@@ -121,7 +121,8 @@ function build(canvas){
    g.restore();
    const rr0=8+tone*7;
    glow(0,-6+cs,rr0+16,ink,.23);glow(0,-6+cs,rr0,accent,.49);spot(0,-6+cs,1.74,white);
-   const beacon=order.indexOf(k)/3*1.86-.93;
+   const idx=Math.max(0,order.indexOf(k));
+   const beacon=idx/(order.length-1)*1.86-.93;
    const tx=sin(beacon)*116,ty=-cos(beacon)*51;
    glow(tx,ty,14,accent,.59);spot(tx,ty,2.12,white);
    line(a=>[tx+(5+tone)*cos(a),ty+(5+tone)*sin(a)],accent,.78-.42*tone,24,.8);

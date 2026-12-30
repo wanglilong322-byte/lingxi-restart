@@ -44,6 +44,28 @@ export function tideStage(canvas,small=false){
  const cam=w.cam;
  let time=0,zoom=0,last=-1,selected=-1,transition=1,start=[],weights=[0,0,0],key='',count=3,layout='',marks=-1;
  let offset=0,body=0,tilt=0,aurora=0,targetSet=[],portrait=false;let width=1,height=1;
+ const view={yaw:0,pitch:0,panX:0,panY:0,zoom:1};
+ const goalView={yaw:0,pitch:0,panX:0,panY:0,zoom:1};
+ let dragging=false;
+ function resetView(){
+  goalView.yaw=0;goalView.pitch=0;goalView.panX=0;goalView.panY=0;goalView.zoom=1;
+ }
+ function hasCustomView(){
+  return Math.abs(goalView.yaw)>.02||Math.abs(goalView.pitch)>.02||Math.abs(goalView.panX)>.05||Math.abs(goalView.panY)>.05||Math.abs(goalView.zoom-1)>.03;
+ }
+ function orbit(dx,dy){
+  goalView.yaw=max(-.88,min(.88,goalView.yaw-dx*.0052));
+  goalView.pitch=max(-.52,min(.62,goalView.pitch+dy*.0044));
+ }
+ function pan(dx,dy){
+  const sc=11*goalView.zoom*.0014;
+  goalView.panX=max(-4.2,min(4.2,goalView.panX-dx*cos(goalView.yaw)*sc));
+  goalView.panY=max(-2.6,min(2.6,goalView.panY+dy*cos(goalView.pitch)*sc));
+ }
+ function zoomBy(deltaY){
+  goalView.zoom=max(.62,min(1.48,goalView.zoom*Math.exp(max(-120,min(120,deltaY))*.0014)));
+ }
+ function setDragging(val){dragging=!!val}
  function configure(list,index,cut=false){
   let el=w.r.domElement;
   width=el.clientWidth||innerWidth;height=el.clientHeight||innerHeight;
@@ -65,6 +87,7 @@ export function tideStage(canvas,small=false){
   start=weights.slice();last=selected;selected=index;
   transition=reshape||cut?1:0;
   targetSet=fields.map((f,i)=>+(i===index));
+  if(index>=0)resetView();
   if(transition===1)weights=targetSet.slice();
   return true
  }
@@ -76,7 +99,16 @@ export function tideStage(canvas,small=false){
   weights=targetSet.map((v,i)=>mix(start[i]||0,v,s));
   zoom=weights.reduce((a,b)=>a+b,0);
   let track=0,yaw=0,pitch=0,roll=0;
-  const eye=v(0,0,11*(1-zoom)),aim=v();
+  const vk=(manual||dt>.25)?1:1-Math.exp(-dt*(dragging?18:7.5));
+  view.yaw=mix(view.yaw,goalView.yaw,vk);
+  view.pitch=mix(view.pitch,goalView.pitch,vk);
+  view.panX=mix(view.panX,goalView.panX,vk);
+  view.panY=mix(view.panY,goalView.panY,vk);
+  view.zoom=mix(view.zoom,goalView.zoom,vk);
+  const vr=11*view.zoom;
+  const ovAim=v(view.panX,view.panY,0);
+  const ovEye=v(ovAim.x+vr*cos(view.pitch)*sin(view.yaw),ovAim.y+vr*sin(view.pitch),ovAim.z+vr*cos(view.pitch)*cos(view.yaw));
+  const eye=ovEye.multiplyScalar(1-zoom),aim=ovAim.clone().multiplyScalar(1-zoom);
   const swing=Math.sin(transition*PI);
   const fall=U.pointer.value;
   for(let i=0;i<fields.length;i++){
@@ -120,7 +152,7 @@ export function tideStage(canvas,small=false){
    roll-=glance*.315;eye.y+=glance*.96;
   }
   cam.position.copy(eye);cam.up.set(0,1,0);cam.lookAt(aim);cam.rotateZ(roll);cam.updateMatrixWorld();
-  U.bank.value=yaw+glance*.93;U.dive.value=zoom;U.displace.value=eye.x*.054;
+  U.bank.value=yaw+glance*.93-view.yaw*.62*(1-zoom);U.dive.value=zoom;U.displace.value=eye.x*.054+view.panX*.06*(1-zoom);
   for(let i=0;i<fields.length;i++){
    const f=fields[i],q=weights[i];
    if(!f.visible)continue;
@@ -142,7 +174,7 @@ export function tideStage(canvas,small=false){
     const f=selected<0?1.-sstep(.08,.98,transition):sstep(0,.94,transition);
     guide={k:travelSign,x:mix(a[0],.50,f)-glance,y:mix(a[1],.503,f)-.044*swing*swing+.101*glance};
   }
-  return {progress:transition,camera:eye.toArray(),focus:selected,aperture:zoom,guide,weights,track,glance}
+  return {progress:transition,camera:eye.toArray(),focus:selected,aperture:zoom,guide,weights,track,glance,manualView:hasCustomView()}
  }
  function project(i,k){
    const f=fields[i];if(!f||!f.visible)return v(4,4,-1);
@@ -223,7 +255,7 @@ export function tideStage(canvas,small=false){
     cam.updateMatrixWorld();
     U.displace.value-=u*.69;U.bank.value+=u*.31;
  }
- const map={configure,draw,project,core,explore,fields,sidestep,signal,selectLink(n){marks=n},hover(i,n){if(fields[i])fields[i].signal=n},diameter(i){return (fields[i]?.r||0)*height/((11-(fields[i]?.p?.z||0))*tan(cam.fov*PI/360))}};
+ const map={configure,draw,project,core,explore,orbit,pan,zoomBy,resetView,setDragging,hasCustomView,fields,sidestep,signal,selectLink(n){marks=n},hover(i,n){if(fields[i])fields[i].signal=n},diameter(i){const f=fields[i];if(!f)return 0;const depth=max(1.5,-f.p.clone().applyMatrix4(cam.matrixWorldInverse).z);return (f.r||0)*height/(depth*tan(cam.fov*PI/360))}};
  function resize(k=1){
    w.size(canvas.clientWidth||innerWidth,canvas.clientHeight||innerHeight,k);
    if(small){cam.position.set(0,0,11);cam.lookAt(0,0,0);cam.updateMatrixWorld()}

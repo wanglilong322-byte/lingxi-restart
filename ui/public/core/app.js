@@ -62,8 +62,8 @@ const bridge=createLingxiBridge({
  }
 });
 const ctx={s,skins,thumbs,ico,esc,getTime,native:isNative,detached,bridge};
-const instructions={auto:'交代一件事，或说说你的想法',brief:'输入一句日常指令',make:'输入任务目标',new:'给新项目起个名字',change:'改成什么？'};
-const kinds={auto:'自动识别',make:'新建任务',new:'新建项目',brief:'日常指令',change:'更改要求'};
+const instructions={auto:'交代一件事，或说说你的想法',brief:'输入一句日常指令',make:'输入任务目标',new:'给新项目起个名字',change:'改成什么？',finish:'写下成果说明，完成后自动标记完成'};
+const kinds={auto:'自动识别',make:'新建任务',new:'新建项目',brief:'日常指令',change:'更改要求',finish:'记录成果'};
 const stages={noted:'已记录',run:'进行中',pause:'已暂停',hold:'我在接手',done:'已归档'};
 // No invented briefs. Empty stars are navigable without creating tasks, logs or results.
 const slots=Array.from({length:3},(_,i)=>({name:'',original:'',id:-i-1,idle:true,belongs:'',phase:'noted',events:[]}));
@@ -121,7 +121,8 @@ let dwell=null,hoverSuppress=0;
 let bx=0,by=0,push=0,slideTimeline=0;
 let driftX=0,driftY=0,aimX=0,aimY=0;
 let typePreview={hover:-2,gain:0,signal:-1};
-const branches=['任务要求','当前进展','交付与依据','修改记录'];
+const branches=['当前进展','任务要求','修改记录','成果'];
+const branchTitles=[...branches,'项目总览'];
 let lensX=0,lensY=0,releaseX=0,releaseY=0;
 function orbitFrame(time,dt,manual=false,ratio=-1,previewTurn=undefined){
  if(!map||!inWork())return;
@@ -151,10 +152,10 @@ function orbitFrame(time,dt,manual=false,ratio=-1,previewTurn=undefined){
  const dx=k===0||k===3?-1:1;
  const distance=enter?1:0;
  const factor=(a,b)=>dim()||dt>1||Math.abs(b-a)<.0003?b:a+(b-a)*(1-Math.exp(-dt*5.67));
- const zoomTarget=s.skin?0:portrait?.28:.49;
- const arm=enter?map.fields[index].screenArm(k):[0,0];
- const destX=!s.skin&&enter?arm[0]*(1+zoomTarget)*.5-(portrait?0:dx*.073):0;
- const destY=!s.skin&&enter?-arm[1]*(1+zoomTarget)*.5+(portrait?.278:0):0;
+ const zoomTarget=s.skin?0:enter&&k===4?(portrait?.16:.24):(portrait?.28:.49);
+ const arm=enter&&k<4?map.fields[index].screenArm(k):[0,0];
+ const destX=!s.skin&&enter?(k===4?(portrait?0:-.14):arm[0]*(1+zoomTarget)*.5-(portrait?0:dx*.073)):0;
+ const destY=!s.skin&&enter?(k===4?(portrait?.14:0):-arm[1]*(1+zoomTarget)*.5+(portrait?.278:0)):0;
  push=factor(push,distance);bx=factor(bx,destX);by=factor(by,destY);
  if(previewTurn!==undefined&&enter){push=previewTurn;bx=destX*previewTurn;by=destY*previewTurn}
  if(s.skin){
@@ -180,11 +181,6 @@ function orbitFrame(time,dt,manual=false,ratio=-1,previewTurn=undefined){
  if(s.skin){
    if(stats.track)cam.setViewOffset(W,H,W*(bx+lensX+camera),H*(by+lensY-stats.track),W,H);
    map.sidestep(push,index);
-   if(!s.motion||dim()||s.life||!s.scope)aimX=aimY=0;
-   const grab=1.-Math.exp(-dt*(drag?19:10));
-   driftX=inspect||dim()?0:driftX+(aimX-driftX)*grab;
-   driftY=inspect||dim()?0:driftY+(aimY-driftY)*grab;
-   map.explore(driftX,driftY);
    stats.camera=cam.position.toArray();stats.truck=push;
  }
  const dock=$('.fieldRead');
@@ -211,12 +207,18 @@ function orbitFrame(time,dt,manual=false,ratio=-1,previewTurn=undefined){
    dock.classList.toggle('approaching',push>.018&&k<0);
    dock.classList.toggle('arrived',f>=1);
    if(f>=1&&openAfterArrival&&openAfterArrival===s.selected&&!s.page&&!s.menu&&!s.composing){
-    openAfterArrival=0;setBranch(1);return
+    openAfterArrival=0;setBranch(0);return
    }
    const title=$('.focusCap',dock);
    title.style.left=((p.x+1)*50).toFixed(3)+'%';title.style.top=((1-p.y)*50).toFixed(3)+'%';
    if(s.skin)title.style.setProperty('--sink',((stats.track||0)*H).toFixed(3)+'px');
    carryTitle(title,p,f,W,H);
+   const coreHub=$('.coreHub',dock);
+   if(coreHub){
+    coreHub.style.left=((p.x+1)*50).toFixed(3)+'%';
+    coreHub.style.top=((1-p.y)*50).toFixed(3)+'%';
+    coreHub.style.setProperty('--seed',String(Math.max(0,Math.min(1,(f-.55)/.35))));
+   }
    if(s.skin){
     title.dataset.reef=String(list[index]?.reef??[1,0,2][index]);
     const surface=$('.bellHover',dock);
@@ -244,16 +246,14 @@ function orbitFrame(time,dt,manual=false,ratio=-1,previewTurn=undefined){
    }
  }
  const tracked=[];
- if(!s.skin){
-  const restoreEl=$('.restoreSpace');
-  if(restoreEl)restoreEl.hidden=!stats.manualView;
- }
+ const restoreEl=$('.restoreSpace');
+ if(restoreEl)restoreEl.hidden=!stats.manualView;
  for(const pin of $$('button.marker')){
   const i=+pin.dataset.num;if(i>=list.length)continue;
   let p=map.project(i);
+  const behind=!Number.isFinite(p.x)||!Number.isFinite(p.y)||p.z<-1||p.z>1;
+  if(behind){pin.style.visibility='hidden';pin.style.opacity='0';continue}
   if(!s.skin){
-   const behind=!Number.isFinite(p.x)||!Number.isFinite(p.y)||p.z<-1||p.z>1;
-   if(behind){pin.style.visibility='hidden';pin.style.opacity='0';continue}
    pin.classList.toggle('onCore',!!map.fields[i]?.isCore);
    pin.classList.toggle('flipLeft',(p.x+1)*50>70);
    pin.classList.toggle('flipDown',(1-p.y)*50<24);
@@ -293,13 +293,13 @@ function seekProgress(id,which=-1){
    s.scope=true;s.life=false;s.group=n;s.selected=0;s.branch=-1;
    map?.configure(currentList(),-1,true)
  }
- if(id===s.selected){closePages();setBranch(1);return}
+ if(id===s.selected){closePages();setBranch(0);return}
  centerOn(id);openAfterArrival=id;requestedMoment=which;
- if(!stage){openAfterArrival=0;setBranch(1)}
+ if(!stage){openAfterArrival=0;setBranch(0)}
 }
 function moment(i=-1){
  const q=selected(),host=$('.branchPanel');
- if(!host||!q||![1,3].includes(s.branch)||i>=q.events.length)return;
+ if(!host||!q||![0,2].includes(s.branch)||i>=q.events.length)return;
  const old=s.moment;
  if(i>=0)trailTop=$('.nodeText',host)?.scrollTop||0;
  s.moment=i;
@@ -337,14 +337,15 @@ function cityReturn(){
 cityInput(s,()=>setBranch(-1));
 function rotateSheet(step){
  if(s.skin!==2||s.branch<0||!s.selected||s.page||s.menu||s.composing)return;
- const next=(s.branch+step+branches.length)%branches.length;
+ const ring=[4,0,1,2,3],pos=Math.max(0,ring.indexOf(s.branch));
+ const next=ring[(pos+ring.length+step)%ring.length];
  const sameKey=document.activeElement?.closest('[data-a="sheetStep"]')?.dataset.v;
  setBranch(next);
  const sheet=$('.cityPanel');
  if(sameKey)sheet?.querySelector('[data-a="sheetStep"][data-v="'+sameKey+'"]')?.focus({preventScroll:true});
 }
 function setBranch(k=-1,from=null){
- if(!s.selected||k< -1||k>3)return; 
+ if(!s.selected||k< -1||k>4)return; 
  const city=s.skin===2, prior=s.branch;
  if(city&&k>=0&&prior<0)cityOrigin=from||$('.uxNode.u'+k);
  stopDwell();s.moment=-1;openAfterArrival=0;s.branch=Number(k);map?.selectLink(s.branch);
@@ -360,6 +361,12 @@ function setBranch(k=-1,from=null){
     el.disabled=entering;if(s.skin)el.setAttribute('aria-expanded',String(entering&&s.branch===Number(el.dataset.v)));
     if(entering)el.tabIndex=-1;else el.removeAttribute('tabindex')
   }
+  const hub=$('.coreHub',host);
+  if(hub){
+   hub.classList.toggle('chosen',s.branch===4);
+   hub.disabled=entering;hub.setAttribute('aria-expanded',String(entering&&s.branch===4));
+   if(entering)hub.tabIndex=-1;else hub.removeAttribute('tabindex')
+  }
   const heart=$('.cityHeart',host);
   if(city&&heart){heart.disabled=entering;heart.setAttribute('aria-expanded',String(entering&&cityOrigin===heart))}
   const oldSheet=$('.branchPanel',host);
@@ -368,10 +375,10 @@ function setBranch(k=-1,from=null){
   }else oldSheet?.remove();
   if(entering){
     host.insertAdjacentHTML('beforeend',expanded(q,s.branch));
-    const e=$('.branchPanel',host),nr=$('.routeNode.chosen',host);
+    const e=$('.branchPanel',host),nr=s.branch===4?$('.coreHub',host):$('.routeNode.chosen',host);
     if(city&&prior>=0&&prior!==k)e.classList.add('changedSheet');
-    e.style.setProperty('--ax',nr.style.left||'50%');
-    e.style.setProperty('--ay',nr.style.top||'50%')
+    e.style.setProperty('--ax',nr?.style.left||'50%');
+    e.style.setProperty('--ay',nr?.style.top||'50%')
   }
  }else if(q)$('#deck').innerHTML=readFocus(q);
  controlBar();
@@ -497,7 +504,7 @@ function refreshPositions(){if(s.skin===2)return;
    const next=markerType(i,list.length);
    for(const key of ['narrow','one','a','b','z'])el.classList.toggle(key,key===next);
    const label=$('.starCopy b',el);if(label){
-    const str=row.idle?(s.skin?'进入近景':idleProjectName(i)):short(row.name,innerWidth<650?10:16);
+    const str=row.idle?idleProjectName(i):short(row.name,innerWidth<650?10:16);
     if(label.textContent!==str)label.textContent=str;
    }
  }
@@ -506,50 +513,60 @@ function starLink(q,i,n){
  const layout=markerType(i,n);
  const label=esc(short(q.name,innerWidth<650?10:16));
  const date=esc(stages[q.phase]+(q.phase==='run'?' · 预览':''));
- const emptyCopy=!s.skin?'<span class="leader"></span><span class="starCopy"><b>'+idleProjectName(i)+'</b><small>空闲 · 可新建项目</small></span>':(s.skin?'<span class="starCopy"><b>进入近景</b></span>':'<span class="starHint">进入近景</span>');
+ const emptyCopy=!s.skin?'<span class="leader"></span><span class="starCopy"><b>'+idleProjectName(i)+'</b><small>空闲 · 可新建项目</small></span>':'<span class="starCopy"><b>'+idleProjectName(i)+'</b></span>';
  return btn('open',
   '<span class="starPin"><i class="cross"></i><i class="cir"></i><i class="node"></i><svg class="dwell" width="80" height="80" viewBox="0 0 80 80" aria-hidden="true"><circle r="32" pathLength="100" cx="40" cy="40"/></svg></span>'+
   (q.idle?emptyCopy:'<span class="leader"></span><span class="starCopy"><b>'+label+'</b><small>'+esc(q.belongs)+'　·　'+date+'</small></span>')+(s.skin?tagFor(q,i,date,esc):''),
-  q.idle?(s.skin?'探索核心 '+(i+1)+' 的近景':idleProjectName(i)+' · 点击查看'):(!s.skin&&s.hoverAim?'停留或点击查看':'点击查看')+' · '+short(q.name,44)+(s.skin?' · '+date:''),'marker '+layout+' pt'+i+(q.idle?' vacant':''),q.id,'data-num="'+i+'"')
+  q.idle?idleProjectName(i)+' · 点击查看':(!s.skin&&s.hoverAim?'停留或点击查看':'点击查看')+' · '+short(q.name,44)+(s.skin?' · '+date:''),'marker '+layout+' pt'+i+(q.idle?' vacant':''),q.id,'data-num="'+i+'"')
 }
 const tag=(key,txt)=>'<span class="dataTag">'+ico(key,15)+'<span>'+esc(txt)+'</span></span>';
 const control=(a,val,key,txt,cl='aux')=>btn(a,(key?ico(key,16):'')+txt,txt,cl,val);
 function expanded(q,k){
  const edited=q.events.find(e=>e.title==='改口');
- const original=esc(q.original);
+ const original=esc(q.original||q.brief||'');
  const histories=changeEntries(q,k,ctx);
- const phase=esc(stages[q.phase]),status=q.phase==='noted'?'尚未启动实际任务':'手动预览，未执行外部操作';
+ const phase=esc(stages[q.phase]),status=q.phase==='noted'?'尚未启动实际任务':q.phase==='done'?'已记录成果并标记完成':'手动预览，未执行外部操作';
+ const overview=q.idle?
+  '<p>一个项目由 <strong>1 个主核（项目总览）</strong> 与 <strong>4 个副核</strong> 组成。</p><p>四周的四个副核分别通往：当前进展、任务要求、修改记录、成果。</p><div class="focusOps inlineOps">'+control('new','new','folder-plus','新建项目','soft')+'</div>':
+  '<h4>当前进展</h4><p class="nowPhase"><strong>'+phase+'</strong><span>'+status+'</span></p>'+
+  '<h4>任务要求</h4><p>'+esc(edited?edited.msg:q.original)+'</p>'+
+  '<h4>修改记录</h4><p>共 '+q.events.length+' 条记录'+(q.events[0]?'，最近一次：'+esc(q.events[0].when):'')+'</p>'+
+  '<h4>成果</h4><p>'+esc(q.result||'尚未记录成果')+'</p>';
  const content=q.idle?[
-   '<p>在这里交代一件事，最初的要求会保留下来。</p>',
    '<p>还没有任务。开始后，这里能查看每一步的变化。</p>',
-   '<p>还没有交付物。</p>',
-   '<p>还没有修改记录。</p>'
+   '<p>在这里交代一件事，最初的要求会保留下来。</p>',
+   '<p>还没有修改记录。</p>',
+   '<p>还没有交付成果。</p>',
+   overview
  ]:[
-  (edited?'<h4>当前要求</h4><p>'+esc(edited.msg)+'</p>':'')+'<h4>原话</h4><p>'+original+'</p>',
   '<p class="nowPhase"><strong>'+phase+'</strong><span>'+status+'</span></p>'+histories,
-  '<h4>暂无实际产物</h4><p>这里将展示生成的文件、保存位置和核对依据。</p>',
-  histories
+  (edited?'<h4>当前要求</h4><p>'+esc(edited.msg)+'</p>':'')+'<h4>原话</h4><p>'+original+'</p><div class="focusOps inlineOps">'+control('edit','','pencil','修改要求','soft')+'</div>',
+  histories,
+  (q.result?'<h4>已记录成果</h4><p>'+esc(q.result)+'</p>':'<h4>尚未记录成果</h4><p>完成任务后，可点击下方记录成果并标记完成。</p>')+'<div class="focusOps inlineOps">'+(q.phase==='done'?control('state','run','rotate-ccw','重新打开','soft'):control('finish','','check','记录成果','soft'))+'</div>',
+  overview
  ];
- const detail=s.moment>=0&&[1,3].includes(k)?momentView(q,s.moment,branches[k],ctx):'';
- if(s.skin===2)return citySheet(k,q,content[k],detail,branches,ctx);
- if(s.skin)return glass(k,q,content[k],detail,branches,ctx);
- const body='<button class="backpath" data-a="returnNode">'+ico('arrow-left',15)+(q.idle?(s.skin?'回到水母':'回到星点'):'回到'+q.belongs)+'</button>'+
+ const title=branchTitles[k]||'项目总览';
+ const detail=s.moment>=0&&[0,2].includes(k)?momentView(q,s.moment,title,ctx):'';
+ if(s.skin===2)return citySheet(k,q,content[k],detail,branchTitles,ctx);
+ if(s.skin)return glass(k,q,content[k],detail,branchTitles,ctx);
+ const body='<button class="backpath" data-a="returnNode">'+ico('arrow-left',15)+(q.idle?'回到项目':'回到'+q.belongs)+'</button>'+
   (q.idle?'':'<div class="traceMeta"><span>'+esc(q.belongs)+'</span><i></i><span>'+esc(short(q.name,26))+'</span></div>')+
-  '<h2>'+branches[k]+'</h2><div class="nodeText">'+content[k]+'</div>';
+  '<h2>'+title+'</h2><div class="nodeText">'+content[k]+'</div>';
  const side=k===0||k===3?'left':'right';
  const end="";
- return '<section class="branchPanel '+side+(detail?' viewMoment':'')+'" data-stop aria-label="'+branches[k]+'">'+end+(detail||body)+'</section>'
+ return '<section class="branchPanel '+side+(detail?' viewMoment':'')+'" data-stop aria-label="'+title+'">'+end+(detail||body)+'</section>'
 }
 function readFocus(q){
  const edited=q.events.find(e=>e.title==='改口');
- const active=q.phase==='run',other=q.phase==='hold',still=q.phase==='noted';
+ const active=q.phase==='run',other=q.phase==='hold',still=q.phase==='noted',finished=q.phase==='done';
  const actionLabel=active?'暂停':other?'交还':still?'预览执行':'继续';
  const revisionCount=q.events.filter(ev=>ev.title==='改口').length;
- const blurb=q.idle?['','','','']:[short(edited?edited.msg:q.original,34),stages[q.phase]+(still?'':' · 预览'), '暂无实际产物',revisionCount?'共 '+revisionCount+' 次改口':'已保留最初的要求'];
- const headTitle=!s.skin&&q.idle?idleProjectName(Math.max(0,-q.id-1)):short(q.name,24);
- const headRole=!s.skin&&q.idle?'项目星核':placeRole(q);
+ const blurb=q.idle?['','','','']:[stages[q.phase]+(still||finished?'':' · 预览'),short(edited?edited.msg:q.original,34),revisionCount?'共 '+revisionCount+' 次改口':'已保留最初的要求',q.result?short(q.result,24):'尚未记录成果'];
+ const headTitle=q.idle?idleProjectName(Math.max(0,-q.id-1)):short(q.name,24);
+ const headRole=q.idle?'项目星核':placeRole(q);
  const head='<div class="focusCap'+(q.idle?' unassigned':'')+'"'+(s.skin&&!q.idle?' tabindex="0" aria-label="'+esc(q.name)+'"':'')+'><span>'+headRole+'</span><h1'+(s.skin?'':' title="'+esc(headTitle)+'"')+'>'+esc(headTitle)+'</h1></div>';
  const k=s.branch;
+ const coreHub=s.skin===2?'':btn('branch','<span class="coreHubRing"><i></i></span><span class="coreHubLabel"><b>项目总览</b><small>主核</small></span>','项目总览 · 主核','coreHub'+(k===4?' chosen':''),4,k>=0?'tabindex="-1" disabled aria-expanded="'+(k===4)+'"':'aria-expanded="false"');
  const nodes=branches.map((item,j)=>{
    const left=j===0||j===3;
    if(s.skin){
@@ -557,14 +574,15 @@ function readFocus(q){
      const note='<span class="nodeLabel">'+item+'</span>';
      return btn('branch',pearl+note,item,'routeNode optic route'+j+(j===k?' chosen':''),j,k>=0?'tabindex="-1" disabled':'aria-expanded="false"');
    }
-   const icon=['scan-line','activity','layers','history'][j];
+   const icon=['activity','file-text','history','folder-open'][j];
    const circle='<span class="nodeStar"><i></i><svg class="dwell" width="58" height="58" viewBox="0 0 80 80" aria-hidden="true"><circle r="32" pathLength="100" cx="40" cy="40"/></svg></span>';
-   const copy='<span class="nodeLabel">'+tag(icon,item)+'<span class="nodeCaption '+(j===1?'centerState':'')+'">'+esc(blurb[j])+'</span></span>';
+   const copy='<span class="nodeLabel">'+tag(icon,item)+'<span class="nodeCaption '+(j===0?'centerState':'')+'">'+esc(blurb[j])+'</span></span>';
    return btn('branch',circle+copy,item,'routeNode route'+j+' '+(left?'left':'right')+(j===k?' chosen':''),j,k>=0?'tabindex="-1" disabled':'')
  }).join('');
- const tools=q.idle?'':'<div class="focusOps" data-stop>'+control('state',active?'pause':'run',active?'pause':'play',actionLabel)+(!other?control('state','hold','hand','我来'):'')+control('edit','','pencil','改口')+'</div>';
+ const doneBtn=finished?control('state','run','rotate-ccw','重新打开'):control('finish','','check','标记完成');
+ const tools=q.idle?'':'<div class="focusOps" data-stop>'+control('state',active?'pause':'run',active?'pause':'play',actionLabel)+(!other?control('state','hold','hand','我来'):'')+control('edit','','pencil','修改要求')+doneBtn+'</div>';
  if(s.skin===2)return cityClose(q,branches,k,k>=0?expanded(q,k):'',tools,ctx);
- return '<div class="fieldRead'+(q.idle?' emptyField':'')+(k>=0?' inspecting':'')+'" style="--appear:0;--extend:0">'+(s.skin&&!q.idle?'<div class="bellHover" aria-hidden="true"></div>':'')+head+nodes+tools+(k>=0?expanded(q,k):'')+'</div>'
+ return '<div class="fieldRead'+(q.idle?' emptyField':'')+(k>=0?' inspecting':'')+'" style="--appear:0;--extend:0">'+(s.skin&&!q.idle?'<div class="bellHover" aria-hidden="true"></div>':'')+head+coreHub+nodes+tools+(k>=0?expanded(q,k):'')+'</div>'
 }
 function paintStars(){
  if(s.skin===2)return cityDeck(currentList(),selected(),ctx,selected()?readFocus(selected()):'');
@@ -579,17 +597,17 @@ function stationTools(){
  const arrows=list.length>1;
  if(q?.idle){
   const add=control('new','make','plus','新任务','route')+control('new','new','folder-plus','新项目','route');
-  return '<div class="backline voidActions">'+control('overview','','orbit',(s.skin?'回到水域':'回到星河'),'route')+'<i class="hairline"></i>'+add+'</div>'
+  return '<div class="backline voidActions">'+control('overview','','arrow-left','回到总览','route')+'<i class="hairline"></i>'+add+'</div>'
  }
- if(q&&s.branch>=0)return '<div class="backline">'+control('overview','','orbit','回到总览','route')+'</div>';
- if(q)return '<div class="backline">'+(arrows?I('sibling','chevron-left','上一个项目','iconbtn','-1',19):'')+control('overview','','orbit','回到总览','route')+(arrows?I('sibling','chevron-right','下一个项目','iconbtn','1',19):'')+'</div>';
- if(!orbiting())return '<div class="backline">'+control('scope','','orbit',s.skin?'回到总览':'显示项目','route')+'</div>'+control('life','',s.life?'sparkles':'waves',s.life?(s.skin?'回到水域':'回到星河'):(s.skin?'唤出海豚':'星尘游动'),'textbtn scenic');
+ if(q&&s.branch>=0)return '<div class="backline">'+control('overview','','arrow-left','回到总览','route')+'</div>';
+ if(q)return '<div class="backline">'+(arrows?I('sibling','chevron-left','上一个项目','iconbtn','-1',19):'')+control('overview','','arrow-left','回到总览','route')+(arrows?I('sibling','chevron-right','下一个项目','iconbtn','1',19):'')+'</div>';
+ if(!orbiting())return '<div class="backline">'+control('scope','','arrow-left','回到总览','route')+'</div>'+control('life','',s.life?'sparkles':'waves',s.life?(s.skin?'回到水域':'回到星河'):(s.skin?'唤出海豚':'星尘游动'),'textbtn scenic');
  const pager=list.length>3?'<div class="pager">'+I('pageGroup','chevron-left','上一组','iconbtn','-1')+'<span>'+(s.group+1)+' / '+Math.ceil(list.length/3)+'</span>'+I('pageGroup','chevron-right','下一组','iconbtn','1')+'</div>':'';
- const overTip=s.skin?'靠近核心 · 点击探索':'拖动环绕星河 · 悬停锁定星核';
+ const overTip=s.skin?'拖动环绕水域 · 悬停锁定星核':'拖动环绕星河 · 悬停锁定星核';
  const briefing=list.length?'<div class="discover">'+ico('mouse-pointer-2',15)+'<span>'+overTip+'</span></div>':'';
  const add=s.composing?'':'<div class="backline"><div class="assign">'+control('new','make','plus','新任务','coreBtn')+'<i></i>'+control('new','new','folder-plus','新项目','coreBtn')+'</div></div>';
- const restoreBtn=!s.skin?btn('resetSpace',ico('focus',15)+'<span>恢复视角</span>','恢复初始视角','textbtn restoreSpace','','hidden'):'';
- const right='<div class="scenic">'+restoreBtn+control('scope','','orbit',(s.skin?'沉浸观赏':'只看星河'),'textbtn')+'</div>';
+ const restoreBtn=btn('resetSpace',ico('focus',16)+'<span>恢复视角</span>','恢复视角','textbtn restoreSpace','','hidden');
+ const right='<div class="scenic">'+restoreBtn+control('scope','','scan-line','沉浸观赏','textbtn')+'</div>';
  return briefing+pager+add+right
 }
 
@@ -648,7 +666,7 @@ function go(to,pin=false){
  root.classList.remove('orbitingSpace');
  stopDwell();if(to==='edge'){s.listening=false;clearTimeout(listenTimer)}
  if(to!==prev){forgetGaze();gazeX=gazeY=0;sx=sy=px=py=light=hoverLight=0;slideTimeline=0}
- if(to==='work'&&prev!=='work'){s.selected=0;s.branch=-1;bx=0;by=0;push=0;s.composing=false;s.scope=true;s.life=false;alpha=0;pulse=.73;swimGoal=0;swimYaw=0;goal=0;camera=0;if(!s.skin)map?.resetView?.()}
+ if(to==='work'&&prev!=='work'){s.selected=0;s.branch=-1;bx=0;by=0;push=0;s.composing=false;s.scope=true;s.life=false;alpha=0;pulse=.73;swimGoal=0;swimYaw=0;goal=0;camera=0;if(s.skin!==2)map?.resetView?.()}
  // Start native sizing first. Do not render a 3D skyline into the small drawer on the way out.
  const enlarge=isNative&&to==='work'&&prev!=='work'&&s.skin===2;
  if(enlarge)native.view(to);
@@ -818,12 +836,8 @@ document.addEventListener('pointermove',ev=>{
   drag.moved=drag.moved||Math.abs(dx)+Math.abs(dy)>5;
   if(drag.moved){
    if(s.life)swimGoal=drag.yaw+dx*.014;
-   else if(!s.skin&&s.scope&&map?.orbit){
+   else if(s.skin!==2&&s.scope&&map?.orbit){
     if(drag.mode==='pan')map.pan(stepX,stepY);else map.orbit(stepX,stepY);
-   }else if(s.skin&&s.scope&&s.motion&&!dim()){
-    const max=innerWidth<innerHeight?.053:.069;
-    aimX=Math.min(max,Math.max(-max,drag.wasX+dx/innerWidth*.59));
-    aimY=Math.min(.071,Math.max(-.071,drag.wasY+dy/innerHeight*.52));
    }else{px=Math.max(-3.4,Math.min(3.4,dx*.018));py=Math.max(-2,Math.min(2,-dy*.007))}
   }
   wake();
@@ -831,34 +845,34 @@ document.addEventListener('pointermove',ev=>{
  }
 });
 document.addEventListener('pointerdown',ev=>{
- const allowRight=ev.button===2&&!s.skin&&!s.life&&s.scope;
+ const allowRight=ev.button===2&&s.skin!==2&&!s.life&&s.scope;
  if((ev.button!==0&&!allowRight)||!canRotate(ev))return;
  const mode=(ev.button===2||ev.shiftKey)?'pan':'orbit';
  drag={x:ev.clientX,y:ev.clientY,lastX:ev.clientX,lastY:ev.clientY,moved:false,mode,yaw:swimGoal,wasX:aimX,wasY:aimY};
- if(!s.skin&&!s.life&&s.scope){map?.setDragging?.(true);root.classList.add('orbitingSpace')}
+ if(s.skin!==2&&!s.life&&s.scope){map?.setDragging?.(true);root.classList.add('orbitingSpace')}
  if(ev.target.setPointerCapture)ev.target.setPointerCapture(ev.pointerId);
 });
 document.addEventListener('pointercancel',()=>{drag=null;map?.setDragging?.(false);root.classList.remove('orbitingSpace')});
 document.addEventListener('pointerup',ev=>{
  if(!drag)return;const {moved,mode}=drag;drag=null;
  map?.setDragging?.(false);root.classList.remove('orbitingSpace');
- if(!s.skin&&mode==='pan')suppressContextMenuUntil=performance.now()+300;
+ if(s.skin!==2&&mode==='pan')suppressContextMenuUntil=performance.now()+300;
  if(!moved&&canRotate(ev)){pulse=1;
   let dist=Math.hypot((ev.clientX-innerWidth*.5)/(innerHeight*.41),(ev.clientY-innerHeight*.476)/(innerHeight*.33));
   if(dist<1.02&&!s.scope||s.life)changeLife();else wake()
- }else if(s.skin||s.life)touchMouse(ev.clientX,ev.clientY);
+ }else if(s.life)touchMouse(ev.clientX,ev.clientY);
  else wake();
 });
 document.addEventListener('contextmenu',ev=>{
- if(!s.skin&&inWork()&&!s.selected&&(drag?.mode==='pan'||performance.now()<suppressContextMenuUntil))ev.preventDefault();
+ if(s.skin!==2&&inWork()&&!s.selected&&(drag?.mode==='pan'||performance.now()<suppressContextMenuUntil))ev.preventDefault();
 });
 document.addEventListener('wheel',ev=>{
- if(!s.skin&&inWork()&&!s.page&&!s.menu&&!s.selected&&!s.composing&&!s.life&&s.scope&&map?.zoomBy&&!ev.target.closest('#overlays,.pane,.chooser')){
+ if(s.skin!==2&&inWork()&&!s.page&&!s.menu&&!s.selected&&!s.composing&&!s.life&&s.scope&&map?.zoomBy&&!ev.target.closest('#overlays,.pane,.chooser')){
   ev.preventDefault();map.zoomBy(ev.deltaY);wake();
  }
 },{passive:false});
 document.addEventListener('dblclick',ev=>{
- if(!s.skin&&canRotate(ev)&&map?.hasCustomView?.()){map.resetView();wake();}
+ if(s.skin!==2&&canRotate(ev)&&map?.hasCustomView?.()){map.resetView();wake();}
 });
 
 function viewBar(){
@@ -866,9 +880,9 @@ function viewBar(){
  const word='<span class="word" aria-label="灵犀">灵犀</span>';
  const title='<div class="identity">'+word+(small?'<span class="stateNote">'+heart()+esc(s.listening?'聆听示意':s.queue.length?'本次 · '+s.queue.length+' 件事':'待命中')+'</span>':'<span class="letters">Lingxdive</span>')+'</div>';
  const closeNative=isNative?I('quit','x','退出样片','iconbtn quit','',18):'';
- const buttons=!small?'':I('work','orbit',commandName,'iconbtn heroNav','',23)+
-  I('page','history','聊天记录','iconbtn','history',20)+I('page','palette','换肤','iconbtn','skin',21)+btn('page','<svg aria-hidden="true" viewBox="0 0 40 36" width="24" height="23" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round"><path d="M5 9h30M5 18h30M5 27h30"/><circle cx="14" cy="9" r="3.4"/><circle class="switch-knob" cx="26" cy="18" r="3.5"/><circle cx="17" cy="27" r="3.4"/></svg>','设置','iconbtn mixer','settings')+'<i class="hairline"></i>'+
-  I('edge','chevrons-up','收回边缘','iconbtn','',20)+closeNative;
+ const buttons=!small?'':I('work','orbit',commandName,'iconbtn heroNav','',22)+
+  I('page','history','聊天记录','iconbtn','history',19)+I('page','palette','换肤','iconbtn','skin',19)+I('page','sliders-horizontal','设置','iconbtn','settings',19)+'<i class="hairline"></i>'+
+  I('edge','chevrons-up','收回边缘','iconbtn','',19)+closeNative;
  $('#barInside').innerHTML=title+(small?'<nav aria-label="常用操作">'+buttons+'</nav>':'<div class="stationTitle"><span>指挥中心</span></div>'+workNav(ctx));
  $('#emblem').setAttribute('aria-label',small?commandName:s.skin===2?(s.life?'结束浦江巡航':'浦江巡航'):s.life?(s.skin?'回到水域':'回到星河'):(s.skin?'海豚游动':'星尘游动'));
 }
@@ -982,7 +996,7 @@ function addTask(name,ty){
  const perch=selected();
  const taken=s.queue.slice(0,2).map(q=>q.reef);
  const reef=perch?.idle?[1,0,2][-perch.id-1]:[0,1,2].find(c=>!taken.includes(c));
- const item={reef,id:++s.id,name,original:name,belongs:ty==='new'?'项目':'任务',phase:'noted',when:getTime(),events:[{when:eventTime(),title:'记录原话',msg:name}]};
+ const item={reef,id:++s.id,name,original:name,brief:name,belongs:ty==='new'?'项目':'任务',phase:'noted',result:'',when:getTime(),events:[{when:eventTime(),title:'记录原话',msg:name}]};
  s.queue.unshift(item);s.focusId=item.id;s.group=0;s.scope=true;s.selected=0;s.branch=-1;map?.selectLink(-1);return item;
 }
 function submit(){
@@ -992,9 +1006,14 @@ function submit(){
  s.draft='';s.intent='auto';s.composing=false;s.listening=false;clearTimeout(listenTimer);s.menu='';
  const revising=catalogue().find(o=>o.id===s.revising);s.revising=0;
  if(kind==='change'&&revising){
-  revising.name=msg;revising.events.unshift({when:eventTime(),title:'改口',msg});
+  revising.name=msg;revising.brief=msg;revising.events.unshift({when:eventTime(),title:'改口',msg});
   saveLog(msg,'change',revising.id);s.focusId=revising.id;
-  render();pulse=.91;notify('已保留改口和原话');return;
+  render();remember();pulse=.91;notify('已保留改口和原话');return;
+ }
+ if(kind==='finish'&&revising){
+  revising.result=msg;revising.phase='done';revising.events.unshift({when:eventTime(),title:'标记完成',msg});
+  saveLog('标记完成 · '+revising.name+'：'+msg,'user',revising.id);s.focusId=revising.id;
+  render();remember();pulse=.91;notify('已记录成果并标记完成');return;
  }
  function runBridgePrompt(promptText,linkedTask){
   bridge.sendPrompt(promptText).then(res=>{
@@ -1070,9 +1089,9 @@ function act(a,v,ev){
    if(p){p.innerHTML=ico(paused?'play':'pause',18);p.setAttribute('aria-label',paused?'继续巡航':'暂停巡航')}
    wake();break
  }
- case 'cityTime':setBranch(1,ev.target.closest('button'));moment(+v);break;
+ case 'cityTime':setBranch(0,ev.target.closest('button'));moment(+v);break;
  case 'cityBack':if(!(ev.detail>1))cityReturn();break;
- case 'cityCore':setBranch(1,ev.target.closest('button'));break;
+ case 'cityCore':setBranch(4,ev.target.closest('button'));break;
  case 'sheetStep':rotateSheet(+v);break;
  case 'cityTrace':{const [id,n]=v.split('.').map(Number);seekProgress(id,n);break}
  case 'pageGroup':stepGroup(+v);break;
@@ -1130,6 +1149,10 @@ function act(a,v,ev){
   if(!task())break;
   s.branch=-1;map?.selectLink(-1);s.revising=s.focusId;s.draft=(s.skin===2&&heldRevision?.id===s.focusId)?heldRevision.value:task().name;
   if(heldRevision?.id===s.focusId)heldRevision=null;s.intent='change';s.composing=true;closePages();render();focusCmd();$('#instruction')?.select();break;
+ case 'finish':
+  if(!task())break;
+  s.branch=-1;map?.selectLink(-1);s.revising=s.focusId;s.draft=task().result||'';
+  s.intent='finish';s.composing=true;closePages();render();focusCmd();break;
  case 'use':{
   const entry=s.log[+v];
   if(!entry||detached)return;
@@ -1142,11 +1165,23 @@ function act(a,v,ev){
  remember()
 }
 function remember(){
- if(detached||inspect||!s.remember)return;
+ if(detached||inspect)return;
+ bridge.saveSharedProjects(s.queue);
+ bridge.saveSharedLogs(s.log);
+ if(!s.remember)return;
  try{localStorage.setItem('lingxdive.city.core065.session.v1',JSON.stringify({log:s.log,queue:s.queue,id:s.id,focusId:s.focusId}))}catch{}
 }
 function restore(){
- if(detached||inspect||!s.remember)return;
+ if(detached||inspect)return;
+ const sharedProjects=bridge.loadSharedProjects();
+ const sharedLogs=bridge.loadSharedLogs();
+ if(sharedProjects.length||sharedLogs.length){
+  s.queue=sharedProjects;s.log=sharedLogs;
+  s.id=sharedProjects.reduce((m,q)=>Math.max(m,q.id||0),0);
+  if(sharedProjects[0])s.focusId=sharedProjects[0].id;
+  return;
+ }
+ if(!s.remember)return;
  try{
   const z=JSON.parse(localStorage.getItem('lingxdive.city.core065.session.v1')||'{}');
   if(Array.isArray(z.log)&&Array.isArray(z.queue)&&Number.isInteger(z.id)&&Number.isInteger(z.focusId)){

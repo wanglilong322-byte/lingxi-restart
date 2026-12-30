@@ -29,7 +29,8 @@
 .workNav button:hover{color:var(--txt)}
 .workNav .signalAccess:after{display:none}
 .workNav>i{height:21px;width:1px;background:linear-gradient(transparent,var(--cut) 30%,var(--cut) 70%,transparent)}
-.signalAccess{gap:12px}
+.signalAccess{gap:9px}
+.signalAccess svg{width:19px;height:19px;flex:none;color:var(--accent)}
 .signalAccess .thread{color:var(--accent);filter:drop-shadow(0 0 6px rgba(var(--beam-rgb),.57));width:clamp(34px,2.45vw,52px)}
 .signalAccess .thread circle{animation:sendLight 3.6s ease-in-out infinite alternate}
 @keyframes sendLight{0%,12%{opacity:.54}43%{opacity:1;filter:drop-shadow(0 0 2px currentColor)}75%,100%{opacity:.74}}

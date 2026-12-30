@@ -8,7 +8,7 @@ export function workNav({s,esc,btn,ico,stages}){
  const hint=item?(item.phase==='run'?'预览中':stages[item.phase]):(ongoing?ongoing+' 项预览中':queue.length?queue.length+' 项':'');
  const caption=hint?'<em>'+esc(hint)+'</em>':'';
  const trend='<svg aria-hidden="true" viewBox="0 0 28 26" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5v19h22" stroke-width="1.6" opacity=".78"/><path class="progressMark" d="M7 16.3l5.5-6 4 3.1L24 5.5M18.4 5.5H24V11" stroke-width="2.1"/></svg>';
- const summary=btn('page',(s.skin===2?trend:graph)+'<span>工作进展</span>'+caption,'工作进展','signalAccess','progress','aria-haspopup="dialog"');
+ const summary=btn('page',ico('panels-top-left',19)+'<span>工作进展</span>'+caption,'工作进展','signalAccess','progress','aria-haspopup="dialog"');
  const back=s.skin===2?exitControl(s,btn):btn('island',door+'<span class="gateName">返回</span>','返回','riseBack','','aria-keyshortcuts="Escape"');
  return '<nav class="workNav'+(s.skin===2?' commandKeys':'')+'" aria-label="工作概览">'+summary+'<i></i>'+back+'</nav>'
 }
@@ -28,7 +28,7 @@ export function progressView({s,esc,btn,ico,stages}){
   (list.length?'<div class="indexNotes paneScroll" data-for="progress" data-part="">'+rows+'</div><p class="sampleCap">状态来自本次记录和手动预览</p>':empty)+'</section>'
 }
 export function changeEntries(q,k,{btn,esc,ico}){
- const show=q.events.map((e,i)=>({e,i})).filter(({e})=>k===1||e.title==='改口'||e.title==='记录原话');
+ const show=q.events.map((e,i)=>({e,i})).filter(({e})=>k===0||e.title==='改口'||e.title==='记录原话'||e.title==='标记完成');
  return '<div class="trail">'+show.map(({e,i})=>{
   const text=e.title==='记录原话'||e.title==='改口'?e.msg:contents(q,i);
   const title=e.title==='进行中'?'进行中 · 预览':e.title;

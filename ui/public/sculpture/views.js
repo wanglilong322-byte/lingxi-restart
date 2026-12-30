@@ -2,7 +2,7 @@ import {ico} from './icons.js';
 export const html=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 export const two=n=>String(n).padStart(2,'0');
 export const stamp=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'});
-export const chapters=[{name:'声音雕塑',lead:'一朵花，一个项目',kind:'交互样片',idle:true}];
+export const chapters=[{name:'项目 01',lead:'空闲 · 可新建项目',kind:'项目',idle:true}];
 export const parts=[['项目总览','orbit'],['当前进展','activity'],['任务要求','file-text'],['修改记录','history'],['成果','folder-open']];
 export function sections(q){
  const kind=q.idle?'交互样片':q.kind;
@@ -35,10 +35,10 @@ export function foot(s,q,total){
  const sound='<button type="button" data-do="mic" class="startMic '+(mic?'on':'')+'" aria-label="'+(mic?'停止拾音':s.waiting?'取消启用':'开启麦克风')+'">'+(mic?meters:ico('mic',18))+'<span>'+(mic?'停止拾音':s.waiting?'取消启用':'开启麦克风')+'</span></button>';
  if(s.clean)return (mic?'<nav class="low capsule startOnly">'+sound+'</nav>':'')+tool('clean','恢复界面','scan-line','restore');
  const pages=total>1&&!active?'<div class="pages capsule">'+tool('prev-set','上一项','chevron-left')+two(group+1)+' / '+two(total)+tool('next-set','下一项','chevron-right')+'</div>':'';
- const nav=active?tool('previous','上一处','chevron-left')+hair+tool('next','下一处','chevron-right'):tool('reset','复位视角','focus');
+ const nav=active?tool('previous','上一处','chevron-left')+hair+tool('next','下一处','chevron-right'):tool('reset','恢复视角','focus');
  const demo='<button type="button" class="testSound" data-do="try" aria-label="按住模拟声波" data-hint="按住鼠标或空格，不会发声">'+ico('audio-lines',18)+'<span>按住体验</span><kbd>空格</kbd></button>';
  const options=nav+tool('freeze',paused?'恢复呼吸':'定格呼吸',paused?'play':'pause')+tool('clean','沉浸观赏','scan-line');
- return intro+pages+'<nav class="low capsule">'+sound+(mic?'':hair+demo)+'</nav><nav class="end capsule">'+options+hair+tool('add','新任务','plus','',0)+'</nav>'
+ return intro+pages+'<nav class="low capsule">'+sound+(mic?'':hair+demo)+'</nav><nav class="end capsule">'+options+hair+tool('add','新任务','plus','',0)+tool('add','新项目','folder-plus','',1)+'</nav>'
 }
 const row=(glyph,caption,value)=>'<div class="reading">'+ico(glyph,17)+'<div><small>'+html(caption)+'</small><p>'+html(value)+'</p></div></div>';
 const cta=(op,n,g='',v='')=>button(op,n,g,'solid',v);
@@ -92,7 +92,7 @@ export function ribbon(){
  return '<button id="edge" data-do="pull" aria-label="展开灵犀">'+Array.from({length:31},(_,i)=>'<i style="--i:'+i+'"></i>').join('')+'</button>'
 }
 export function drawer(s,logs,desktop){
- const options=tool('page','聊天记录','history','','history')+tool('page','换肤','palette','','skins')+tool('page','设置','sliders-horizontal','','settings')+hair+tool('fold','收回','chevrons-up')+(desktop?tool('quit','退出样片','x'):'');
+ const options=tool('enter','灵犀指挥中心','orbit','heroNav')+tool('page','聊天记录','history','','history')+tool('page','换肤','palette','','skins')+tool('page','设置','sliders-horizontal','','settings')+hair+tool('fold','收回边缘','chevrons-up')+(desktop?tool('quit','退出样片','x'):'');
  const recent=logs.slice(0,2).reverse();
  const chat=recent.length?'<div class="msg">'+recent.map(r=>'<p><time>'+html(r.when)+'</time>'+html(r.msg)+'</p>').join('')+'</div>':bars()+'<b>我在，随时可以交代。</b>';
  return '<section id="drawer"><div class="dhead"><div class="stamp"><button data-do="enter" aria-label="进入指挥中心" class="signholder"></button><small>v0.7.6</small></div><div class="type"><b>灵犀</b><small><i></i>'+ (s.mic?'声音互动':s.paused?'已定格':'待命中')+'</small></div><div class="opt">'+options+'</div></div>'+

@@ -10,7 +10,7 @@ const turnIcon='<svg viewBox="0 0 28 23" width="23" height="20" fill="none" stro
 const lensIcon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M12 2v5M12 17v5M2 12h5m10 0h5"/><circle cx="12" cy="12" r="7"/></svg>';
 const marker='<span class="litCore"><svg viewBox="0 0 44 44" fill="none" stroke="currentColor"><path d="M9 15v-5h6m14 0h6v5m0 14v5h-6m-14 0H9v-5" stroke-width="1.55"/><circle cx="22" cy="22" r="8.2" stroke-width=".93" opacity=".78"/></svg><i></i></span>';
 export function cityControls(q,catalogue,{s,btn,ico,I},dim){
- const back=btn('overview',ico('arrow-left',17)+'浦江全景','回到浦江全景','uxPlain');
+ const back=btn('overview',ico('arrow-left',17)+'回到总览','回到总览','uxPlain');
  const add='<div class="uxTicket">'+btn('new',ico('plus',17)+'新任务','新任务','uxPlain','make')+'<i></i>'+btn('new',ico('folder-plus',17)+'新项目','新项目','uxPlain','new')+'</div>';
  const arrows=catalogue.length>1;
  if(s.composing)return '';
@@ -22,8 +22,8 @@ export function cityControls(q,catalogue,{s,btn,ico,I},dim){
  }
  const pages=Math.ceil(catalogue.length/3);
  const paging=pages<=1?'':'<div class="uxPages">'+I('pageGroup','chevron-left','上一组地标','uxPlain','-1')+(s.group+1)+' / '+pages+I('pageGroup','chevron-right','下一组地标','uxPlain','1')+'</div>';
- return '<div class="uxLocation"><div><i></i><span>上海</span>黄浦江</div><small>'+(s.queue.length?'悬停查看 · 点击聚焦':'悬停锁定 · 点击俯冲')+'</small></div>'+paging+add+
-  '<div class="uxView">'+btn('resetCity',lensIcon,'恢复初始视角','uxPlain restoreCity')+btn('scope',ico('scan-line',18),'隐去标记','uxPlain uxHide')+
+ return '<div class="uxLocation"><div><i></i><span>上海</span>黄浦江</div><small>'+(s.queue.length?'拖动环绕城市 · 点击查看项目':'拖动环绕城市 · 点击俯冲项目')+'</small></div>'+paging+add+
+  '<div class="uxView">'+btn('resetCity',ico('focus',16)+'恢复视角','恢复视角','uxPlain restoreCity')+btn('scope',ico('scan-line',16)+'沉浸观赏','沉浸观赏','uxPlain uxHide')+
   btn('startTour',turnIcon+'浦江巡航','浦江巡航 · 32 秒','uxPlain tourStart')+'</div>'
 }
 const credit='<span class="cityCredit" aria-label="地图数据来自 OpenStreetMap 贡献者，ODbL 1.0">© OpenStreetMap contributors</span>';
@@ -34,9 +34,9 @@ export function cityDeck(list,q,ctx,focused){
  if(!s.scope)return credit+empty;
  if(q)return credit+focused;
  const marks=list.map((entry,i)=>{
-  const point=numFor(entry,i),label=entry.idle?names[point]:entry.name;
-  let desc=entry.idle?'探索地标':entry.belongs+' / '+stages[entry.phase],time=entry.events[0]?.when||'';
-  const sign='<span class="uxLeader"></span><span class="cityInfo"><small><i></i>'+names[point]+'<time>'+esc(time||'0'+(point+1))+'</time></small>'+(entry.idle?'':('<b>'+esc(short(label,18))+'</b>'))+'<span>'+esc(desc)+ctx.ico('arrow-up-right',13)+'</span></span>';
+  const point=numFor(entry,i),label=entry.idle?('项目 '+String(i+1).padStart(2,'0')):entry.name;
+  let desc=entry.idle?'空闲 · 可新建项目':entry.belongs+' / '+stages[entry.phase],time=entry.events[0]?.when||'';
+  const sign='<span class="uxLeader"></span><span class="cityInfo"><small><i></i>'+names[point]+'<time>'+esc(time||'0'+(point+1))+'</time></small><b>'+esc(short(label,18))+'</b><span>'+esc(desc)+ctx.ico('arrow-up-right',13)+'</span></span>';
   return btn('open',marker+sign,label+' · '+desc,'cityHot pt'+i,entry.id,'data-num="'+i+'" data-site="'+point+'"')
  }).join('');
  const active=list.find(a=>a.id===s.focusId)||list[0];
@@ -45,19 +45,21 @@ export function cityDeck(list,q,ctx,focused){
  return credit+empty+marks+trail
 }
 export function cityClose(q,items,k,panel,tools,{s,btn,esc,ico,short,stages}){
- const id=numFor(q),place=names[id],label=q.idle?place:short(q.name,27);
- const core=btn('cityCore',marker+'<span class="heartHint">'+items[1]+'</span>',place+'核心 · '+items[1],'cityHeart',id,'data-site="'+id+'" disabled aria-expanded="false"');
+ const id=numFor(q),place=names[id],label=q.idle?('项目 '+String(Math.max(1,-q.id)).padStart(2,'0')):short(q.name,27);
+ const core=btn('cityCore',marker+'<span class="heartHint">项目总览</span>',place+'主核 · 项目总览','cityHeart',id,'data-site="'+id+'" disabled aria-expanded="false"');
  const topo=items.map((item,i)=>btn('branch','<span class="tinyCore"><i></i></span><i class="uxRay" aria-hidden="true"></i><span class="uxNote">'+item+'</span>',item,'routeNode uxNode u'+i+(i===k?' chosen':''),i,k>=0?'disabled tabindex="-1" aria-expanded="'+(i===k)+'"':'aria-expanded="false"')).join('');
  const stamps=q.events.slice(0,5).map((v,i)=>btn('cityTime','<i></i><span>'+esc(v.when)+'</span><small>'+esc(v.title)+'</small>',v.when+' '+v.title+' · 这次变化','uxStamp',i)).join('');
- const head='<div class="uxCloseID"><span><i></i>'+(q.idle?'上海　/　地标 0'+(id+1):place+'　/　'+stages[q.phase])+'</span><h1>'+esc(label)+'</h1></div>';
+ const head='<div class="uxCloseID"><span><i></i>'+place+'　/　'+(q.idle?'项目星核':stages[q.phase])+'</span><h1>'+esc(label)+'</h1></div>';
  return '<div class="fieldRead cityField'+(k>=0?' inspecting':'')+(q.idle?' idle':'')+'">'+head+'<div class="uxMapPins">'+core+topo+'</div>'+stamps+tools+panel+'</div>'
 }
 export function citySheet(k,q,body,detail,labels,{esc,short,ico,btn,s}){
  const id=numFor(q);
- const title=q.idle?names[id]:q.belongs+'　/　'+esc(short(q.name,22));
- const step=(d)=>btn('sheetStep',ico(d>0?'chevron-right':'chevron-left',16),(d>0?'下一项':'上一项')+' · '+labels[(k+4+d)%4],'sheetKey',d);
+ const title=q.idle?('项目 '+String(Math.max(1,-q.id)).padStart(2,'0')):q.belongs+'　/　'+esc(short(q.name,22));
+ const ring=[4,0,1,2,3],pos=Math.max(0,ring.indexOf(k));
+ const step=(d)=>btn('sheetStep',ico(d>0?'chevron-right':'chevron-left',16),(d>0?'下一项':'上一项')+' · '+labels[ring[(pos+ring.length+d)%ring.length]],'sheetKey',d);
  const close=btn('returnNode',ico('x',17),'收起信息窗，留在这个地标','sheetKey foldSheet');
- const head='<div class="cityCoord"><i></i><b>SHANGHAI　/</b><strong>'+names[id]+'</strong><div class="sheetNav">'+step(-1)+'<span>'+String(k+1).padStart(2,'0')+' <em>/</em> 04</span>'+step(1)+close+'</div></div>';
+ const badge=k===4?'主核':String(k+1).padStart(2,'0')+' <em>/</em> 04';
+ const head='<div class="cityCoord"><i></i><b>SHANGHAI　/</b><strong>'+names[id]+'</strong><div class="sheetNav">'+step(-1)+'<span>'+badge+'</span>'+step(1)+close+'</div></div>';
  const subject=q.idle?'':'<p class="citySubject">'+title+'</p>';
  const content=detail||subject+'<h2 aria-live="polite">'+labels[k]+'</h2><div class="nodeText">'+body+'</div>';
  return '<section class="branchPanel cityPanel'+(detail?' viewMoment':'')+'" aria-label="'+labels[k]+'" data-stop>'+head+content+'</section>'

@@ -704,11 +704,28 @@ nav button:after,#emblem:after,.pane header button:after{background:linear-gradi
  [data-place=work] .voidActions .route{padding:0 9px}
 }
 
-/* Deep Echo (skin 0): hover-only lock-on reticle, central swirling core star, dynamic 3D orbit labels */
-:root[data-skin="0"][data-place="work"]:not(.zoomed):not(.reading):not(.entering) #interface{cursor:grab}
-:root[data-skin="0"][data-place="work"]:not(.zoomed):not(.reading):not(.entering) #interface button,
-:root[data-skin="0"][data-place="work"]:not(.zoomed):not(.reading):not(.entering) #interface input{cursor:pointer}
-:root[data-skin="0"].orbitingSpace #interface{cursor:grabbing!important}
+/* Deep Echo (skin 0) & Floating Garden (skin 1): 3D orbit cursor, restore button, coreHub (主核 项目总览) */
+:root:is([data-skin="0"],[data-skin="1"])[data-place="work"]:not(.zoomed):not(.reading):not(.entering) #interface{cursor:grab}
+:root:is([data-skin="0"],[data-skin="1"])[data-place="work"]:not(.zoomed):not(.reading):not(.entering) #interface button,
+:root:is([data-skin="0"],[data-skin="1"])[data-place="work"]:not(.zoomed):not(.reading):not(.entering) #interface input{cursor:pointer}
+:root:is([data-skin="0"],[data-skin="1"]).orbitingSpace #interface{cursor:grabbing!important}
+:root:is([data-skin="0"],[data-skin="1"]) .restoreSpace{color:var(--sub);gap:6px}
+:root:is([data-skin="0"],[data-skin="1"]) .restoreSpace:hover{color:var(--accent)}
+:root:is([data-skin="0"],[data-skin="1"]) .restoreSpace[hidden]{display:none!important}
+:root:is([data-skin="0"],[data-skin="1"]) .emptyField .focusCap{display:block}
+:root:is([data-skin="0"],[data-skin="1"]) .coreHub{position:absolute;translate:-50% -50%;width:92px;height:92px;border-radius:50%;opacity:var(--seed,0);display:grid;place-items:center;pointer-events:auto;z-index:4;background:none;border:0;color:var(--accent)}
+:root:is([data-skin="0"],[data-skin="1"]) .fieldRead:not(.active) .coreHub,
+:root:is([data-skin="0"],[data-skin="1"]) .fieldRead.inspecting .coreHub{pointer-events:none!important}
+:root:is([data-skin="0"],[data-skin="1"]) .fieldRead.inspecting .coreHub:not(.chosen){opacity:calc((1 - var(--extend))*var(--seed,0))}
+:root:is([data-skin="0"],[data-skin="1"]) .fieldRead.inspecting .coreHub.chosen{opacity:calc((1 - var(--extend))*.45)}
+:root:is([data-skin="0"],[data-skin="1"]) .coreHubRing{position:absolute;inset:12px;border-radius:50%;border:1px solid color-mix(in srgb,var(--accent) 52%,transparent);box-shadow:0 0 18px color-mix(in srgb,var(--accent) 26%,transparent),inset 0 0 12px color-mix(in srgb,var(--accent) 18%,transparent);transition:transform .32s var(--curve),border-color .24s,opacity .24s}
+:root:is([data-skin="0"],[data-skin="1"]) .coreHubRing i{position:absolute;left:50%;top:50%;translate:-50% -50%;width:8px;height:8px;border-radius:50%;background:var(--lit);box-shadow:0 0 10px var(--accent),0 0 22px var(--accent)}
+:root:is([data-skin="0"],[data-skin="1"]) .coreHubLabel{position:absolute;top:calc(100% + 4px);left:50%;translate:-50% -4px;display:flex;align-items:center;gap:6px;white-space:nowrap;opacity:0;pointer-events:none;font-size:13px;letter-spacing:.08em;color:var(--txt);text-shadow:0 1px 8px var(--bg),0 0 14px var(--bg);transition:opacity .22s,translate .26s var(--curve)}
+:root:is([data-skin="0"],[data-skin="1"]) .coreHubLabel small{color:var(--accent);font-size:11px;letter-spacing:.12em}
+:root:is([data-skin="0"],[data-skin="1"]) .coreHub:is(:hover,:focus-visible) .coreHubRing{transform:scale(1.14);border-color:var(--accent)}
+:root:is([data-skin="0"],[data-skin="1"]) .coreHub:is(:hover,:focus-visible) .coreHubLabel{opacity:1;translate:-50% 0}
+.inlineOps{position:static;translate:none;transform:none;opacity:1;justify-content:flex-start;margin:10px 0 4px}
+.inlineOps:before{display:none}
 :root[data-skin="0"] #deck .marker .starPin .cir{opacity:0;transform:scale(.74) rotate(-28deg);transition:opacity .26s var(--curve),transform .46s var(--curve)}
 :root[data-skin="0"] #deck .marker .starPin .cir:before{opacity:0;transition:opacity .26s var(--curve)}
 :root[data-skin="0"] #deck .marker .starPin .cross{opacity:0;animation:none;transition:opacity .24s var(--curve)}

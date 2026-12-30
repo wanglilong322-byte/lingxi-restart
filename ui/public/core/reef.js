@@ -9,7 +9,7 @@ const V=`
 attribute vec3 dye;
 attribute vec2 frond;
 uniform float separation,angle0;
-uniform float dive;
+uniform float dive,bank;
 varying vec3 wp,shade,view;
 varying float factor,fade;
 void main(){
@@ -18,7 +18,7 @@ void main(){
  p.z+=frond.x*(.017*cos(t+4.*p.z+angle0));
  vec4 eye=modelViewMatrix*vec4(p,1.);
  wp=p;shade=dye;view=eye.xyz;factor=frond.y;
- fade=(1.-smoothstep(.038,.574,dive))*smoothstep(1.,5.,-eye.z)*(1.-.57*life);
+ fade=(1.-smoothstep(.038,.574,dive))*(1.-smoothstep(.12,.45,abs(bank)))*smoothstep(1.,5.,-eye.z)*(1.-.57*life);
  gl_Position=projectionMatrix*eye;
 }
 `;

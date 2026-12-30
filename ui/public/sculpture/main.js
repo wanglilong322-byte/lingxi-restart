@@ -22,6 +22,39 @@ const lab=location.hash==='#lab',desktop=!!web,record=web?.role==='records';
 const shell=$('#shell'),float=$('#float'),scene=$('#scene'),status=$('#toast');
 let view,mark,profile,frameId=0,popId=0,backId=0,offId=0,hover=-1,drag=null,queue=null,openTime=0,scale=1;
 const tasks=[],logs=[],prefs=matchMedia('(prefers-reduced-motion:reduce)');
+function hydrateShared(){
+ const shared=bridge.loadSharedProjects();
+ for(const p of shared){
+  tasks.push({
+   id:p.id,
+   brief:p.brief||p.original||p.name,
+   name:p.name,
+   kind:p.belongs==='任务'?'任务':'项目',
+   phase:p.phase==='done'?2:(p.phase==='pause'||p.phase==='hold'?1:0),
+   result:p.result||'',
+   events:(p.events||[]).map(e=>({when:e.when||stamp(),role:e.title||'记录',msg:e.msg||''}))
+  });
+ }
+ const sharedLogs=bridge.loadSharedLogs();
+ for(const r of sharedLogs){
+  logs.push({when:r.when||stamp(),role:r.role||'user',msg:r.msg||''});
+ }
+}
+function syncShared(){
+ bridge.saveSharedProjects(tasks.map((q,i)=>({
+  id:q.id||(tasks.length-i),
+  name:q.name,
+  original:q.brief,
+  brief:q.brief,
+  belongs:q.kind==='任务'?'任务':'项目',
+  phase:q.phase===2?'done':q.phase===1?'pause':'noted',
+  result:q.result||'',
+  when:q.events[0]?.when||stamp(),
+  events:q.events.map(e=>({when:e.when,title:e.role,msg:e.msg}))
+ })));
+ bridge.saveSharedLogs(logs.map(r=>({when:r.when,role:r.role,msg:r.msg,id:0})));
+}
+hydrateShared();
 const s={mode:record?'records':'work',page:'',open:false,active:false,index:0,group:0,sub:0,panel:'',clean:false,waiting:false,paused:false,mic:false,space:false,addKind:0,draft:'',stay:false,quiet:true,reduce:prefs.matches,finish:0};
 const P={t:24.69,clock:0,bloom:0,focus:0,index:s.index,begin:0,history:soundTrail(),slide:0,near:[0,0,0,0,0],gesture:{x:0,z:0,a:0},volume:0,offsetX:0,offsetY:0,zoom:0,finish:0};
 // One object. The centre and four inner sites are only available once the
@@ -207,14 +240,14 @@ function back(){
 function amend(q,role,msg){
  q.events.unshift({msg,when:stamp(),role});notify(role,msg);
  if(!s.quiet)logs.unshift({msg:role+' · '+q.name,when:stamp(),role:'样片'});
- web?.log(logs);refill()
+ syncShared();web?.log(logs);refill()
 }
 function commit(content){
  let val=content.trim();
  if(!val){note('先写一点内容');return}
  if(s.mode==='island'||s.panel==='create'){
   let kind=s.addKind?'项目':'任务',name=val.split(/[\n。？！]/)[0].slice(0,32)||val.slice(0,32);
-  const q={brief:val,name,kind,phase:0,result:'',events:[]};
+  const q={id:tasks.reduce((m,x)=>Math.max(m,x.id||0),0)+1,brief:val,name,kind,phase:0,result:'',events:[]};
   tasks.unshift(q);
   s.draft='';if(s.mode==='island')to('work');
   s.group=0;amend(q,'已记录'+kind,val);if(s.panel)dismiss();

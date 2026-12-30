@@ -229,10 +229,11 @@
  flex-direction:row;height:clamp(39px,5.6vh,62px);position:relative;
 }
 :root[data-skin="1"] .waterSheet .shelfKey{
- position:relative;display:block;height:100%;width:25%;color:#93cadb;
+ position:relative;display:block;height:100%;flex:1;min-width:0;color:#93cadb;
 }
 :root[data-skin="1"] .shelfKey span{font-size:12px;letter-spacing:.077em;position:absolute;top:0;left:50%;translate:-50% 2px;white-space:nowrap;opacity:0;transition:opacity .28s,translate .23s;pointer-events:none}
-:root[data-skin="1"] .shelfKey:is(:focus-visible,:hover) span{opacity:1;translate:-50% -2px}
+:root[data-skin="1"] .shelfKey:is(:focus-visible,:hover) span,
+:root[data-skin="1"] .shelfKeys:not(:has(.shelfKey:is(:hover,:focus-visible))) .shelfKey[aria-pressed=true] span{opacity:1;translate:-50% -2px}
 :root[data-skin="1"] .shelfKeys:has(.shelfKey:is(:focus-visible,:hover)) .shelfKey:not(:hover,:focus-visible) span{opacity:0}
 :root[data-skin="1"] .shelfKey i{position:absolute;left:0;right:0;bottom:28%;height:1px;background:#6dc4d843;transition:background .36s}
 :root[data-skin="1"] .shelfKey i:after{content:"";position:absolute;left:50%;top:50%;translate:-50% -50%;width:4px;height:4px;border-radius:100%;background:#7cb5c7;transition:scale .33s}
