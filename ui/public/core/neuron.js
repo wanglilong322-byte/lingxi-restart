@@ -201,28 +201,37 @@ export function loom(){
   dot(p,size*3.7,.126*lum,warm,seed,start,drive,arm,2);
  };
  const origin=[0,0,0];
- slots.put(origin,16,1.55,.28,.38,0,0,9,7);
- slots.put(origin,54,.44,.18,.67,0,0,9,2);
- // Miniature swirling star-cluster for peripheral overview stars, echoing the central galaxy.
+ slots.put(origin,165,2.35,.56,.38,0,0,9,7);
+ slots.put(origin,210,.54,.44,.67,0,0,9,2);
+ slots.put(origin,340,.24,.05,.51,0,0,9,2);
+ // Miniature swirling star-cluster for peripheral overview stars, calibrated for overview scale ≈ 0.236.
  {
   const sr=rng(88241),sR=(a,b)=>mix(a,b,sr()),sn=()=>sr()+sr()+sr()-1.5;
   const tilt=.26,ct=cos(tilt),st=sin(tilt);
-  for(let i=0;i<48;i++){
+  for(let i=0;i<90;i++){
    const side=(i%2)*pi;
-   const d=.025+sr()**.85*.185;
-   const phi=side-2.1*Math.log(.18+d*3.2)+.35+sn()*.35;
+   const d=.03+sr()**.85*.23;
+   const phi=side-2.15*Math.log(.18+d*3.1)+.35+sn()*.32;
    const x=d*cos(phi),y=.62*d*sin(phi);
    const p=[x*ct-y*st,x*st+y*ct,sn()*.035];
-   const warm=d<.07?sR(.45,.85):.03;
-   slots.put(p,sR(1.4,4.4),sR(.45,1.45),warm,sr(),sr(),0,9,0);
+   const warm=d<.09?sR(.45,.85):.04;
+   slots.put(p,sR(8,22),sR(.75,1.95),warm,sr(),sr(),0,9,0);
   }
-  for(let i=0;i<8;i++){
+  for(let i=0;i<18;i++){
    const side=(i%2)*pi;
-   const d=.04+sr()*.14;
-   const phi=side-2.1*Math.log(.18+d*3.2)+.35+sn()*.35;
+   const d=.04+sr()*.16;
+   const phi=side-2.15*Math.log(.18+d*3.1)+.35+sn()*.32;
    const x=d*cos(phi),y=.62*d*sin(phi);
    const p=[x*ct-y*st,x*st+y*ct,sn()*.03];
-   slots.put(p,sR(14,32),sR(.08,.18),.08,sr(),sr(),0,9,2);
+   slots.put(p,sR(48,115),sR(.14,.30),d<.08?.35:.06,sr(),sr(),0,9,2);
+  }
+  for(let i=0;i<4;i++){
+   const side=(i%2)*pi;
+   const d=.07+sr()*.11;
+   const phi=side-2.15*Math.log(.18+d*3.1)+.35+sn()*.28;
+   const x=d*cos(phi),y=.62*d*sin(phi);
+   const p=[x*ct-y*st,x*st+y*ct,sn()*.03];
+   slots.put(p,sR(46,74),sR(1.0,1.45),d<.1?.55:.08,sr(),sr(),0,9,7);
   }
  }
  dot(origin,128,1.87,.82,.77,.3,0,5,7);
@@ -300,7 +309,7 @@ export function nodeCluster(w,idx,pool){
    energy.value=flux*.24*(1.-sm(.01,.17,q));
   }else{
    guide.visible=q<.171;
-   energy.value=(.34+flux*.28)*(1.-sm(.01,.17,q));
+   energy.value=(.68+flux*.32)*(1.-sm(.01,.17,q));
   }
  };
  const locate=i=>{
