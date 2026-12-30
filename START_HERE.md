@@ -14,5 +14,6 @@
 - `npm run test:gate`：硬权限闸门与 Pi 会话单测
 - `npm run test:slots`：双工打断/帧差去重、习惯记忆、通用 `tools` 插槽与手部路由单测
 - `npm run test:orchestrator`：多代理只读探测、Pi 看板工具契约与 SSE 实时看板测试
+- `npm run test:ui-invariants`：城市脉络视角/无滚转/3 地标/右键返回与一键换肤属性测试
 - `npm run test:prompt-loop`：`session.prompt()` OpenAI SSE 实链协议测试
 - `npm run e2e:shell`：原版资源/四套外观/双工/记忆/闸门/桌面端到端实测
