@@ -210,6 +210,31 @@ async function main(): Promise<void> {
     const cityHtml = await (await fetch(`${shell.url}/?theme=city-pulse`)).text();
     assert.ok(cityHtml.includes("/core/city.css"));
     assert.ok(cityHtml.includes("/core/app.js"));
+    const islandHtmlRes = await fetch(`${shell.url}/island`);
+    assert.equal(islandHtmlRes.status, 200, "Expected 200 for /island");
+    const islandHtml = await islandHtmlRes.text();
+    for (const token of [
+      "lingxi-island v0.1+",
+      "view-idle",
+      "view-active",
+      "view-drawer",
+      "皮肤",
+      "设置",
+      "体检",
+      "语音",
+      "置顶",
+      "chat-card",
+      "Codex",
+      "AGY",
+      "DSH",
+      "进入指挥台",
+    ]) {
+      assert.ok(islandHtml.includes(token), `Expected /island to contain ${token}`);
+    }
+    assert.equal((await fetch(`${shell.url}/island.css`)).status, 200);
+    const islandJsRes = await fetch(`${shell.url}/island.js`);
+    assert.equal(islandJsRes.status, 200);
+    assert.ok((await islandJsRes.text()).includes("/api/session/prompt"));
     assert.equal((await fetch(`${shell.url}/skins.js`)).status, 404);
     assert.equal((await fetch(`${shell.url}/api/ui/skin`)).status, 404);
 

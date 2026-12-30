@@ -27,13 +27,14 @@
    - 默认模式 A：本机 OpenAI 兼容路由 + 零思考高速快脑（如 `http://127.0.0.1:3425/v1`）
    - 可选模式 B：任意其他 OpenAI 兼容接口（填入对应 `LINGXI_LLM_BASE_URL` / `LINGXI_LLM_MODEL` / `LINGXI_LLM_API_KEY`）
 
-3. **启动预览壳**
+3. **启动预览壳或桌面灵动岛**
 
    ```powershell
-   npm run shell
+   npm run shell    # 启动本地服务，访问 http://127.0.0.1:18765/（指挥台）或 /island（灵动岛）
+   npm run desktop  # 以无标签页独立悬浮窗启动灵动岛（复用已运行 18765 服务或自动拉起）
    ```
 
-   启动后访问 `http://127.0.0.1:18765/`。
+   桌面壳默认使用本机 Edge / Chrome `--app` 独立窗口模式（零新增重依赖；Windows 上不支持逐像素透明点击穿透，置顶通过 Win32 `SetWindowPos` 尽力触发）。
 
 ## 离线语音与桌面控制
 

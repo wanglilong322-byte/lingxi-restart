@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>灵犀 · Dynamic Island — lingxi-island v0.1+53348ab</title>
+    <link rel="icon" type="image/png" href="/favicon.png" />
+    <link rel="stylesheet" href="/island.css" />
+  </head>
+  <body data-state="idle" data-theme="deep-echo">
+    <main class="island-stage" aria-label="灵犀灵动岛">
+      <section id="island" class="island" data-state="idle" role="region" aria-label="灵犀悬浮灵动岛">
+        <!-- State 1: Idle Pill (~220x44) -->
+        <div class="view view-idle" id="view-idle" title="点击展开灵犀快捷面板">
+          <button type="button" class="idle-main" id="btn-expand" aria-label="展开灵犀面板">
+            <span class="dolphin-badge" aria-hidden="true">
+              <svg class="dolphin-svg" viewBox="0 0 205 140" focusable="false">
+                <defs>
+                  <linearGradient id="dl-grad-idle" x1="0%" y1="100%" x2="100%" y2="0%">
+                    <stop offset="0%" stop-color="#38bdf8" />
+                    <stop offset="55%" stop-color="#22d3ee" />
+                    <stop offset="100%" stop-color="#a5f3fc" />
+                  </linearGradient>
+                </defs>
+                <path fill="url(#dl-grad-idle)" d="M34 99 Q34 75 9 71 Q10 92 24 101 Q8 105 5 128 Q26 126 36 109 C58 73 94 87 120 91 Q115 101 96 113 Q122 114 138 92 Q161 91 173 83 L192 76 Q201 69 188 68 L175 66 Q171 36 117 29 Q101 9 76 12 Q88 20 86 32 Q52 40 34 99Z" />
+                <path fill="#0b1220" fill-opacity="0.35" d="M72 77 Q93 65 112 77Z" />
+                <path fill="#e0f2fe" fill-opacity="0.9" d="M92 74 Q93 61 85 51 Q96 58 97 74Z" />
+                <path fill="#67e8f9" fill-opacity="0.95" d="M86 53 Q80 46 67 57 Q70 44 85 49 Q79 41 71 41 Q82 36 88 47 Q92 36 102 39 Q95 41 91 48 Q103 42 108 54 Q99 49 91 52 Q101 56 98 64 Q94 56 87 54 Q78 57 77 65 Q74 57 86 53" />
+              </svg>
+            </span>
+            <span class="idle-status-dot" id="idle-status-dot" aria-label="系统在线"></span>
+            <span class="idle-label">灵犀</span>
+          </button>
+          <button type="button" class="idle-mic-dot" id="btn-idle-mic" title="开启语音活动态" aria-label="语音">
+            <span class="mic-dot-core"></span>
+          </button>
+        </div>
+
+        <!-- State 2: Active Voice & Work Pill (~420x76) -->
+        <div class="view view-active" id="view-active" aria-live="polite">
+          <span class="active-ring-wrap" aria-hidden="true">
+            <span class="active-ring"></span>
+            <svg class="dolphin-svg small" viewBox="0 0 205 140" focusable="false">
+              <path fill="#67e8f9" d="M34 99 Q34 75 9 71 Q10 92 24 101 Q8 105 5 128 Q26 126 36 109 C58 73 94 87 120 91 Q115 101 96 113 Q122 114 138 92 Q161 91 173 83 L192 76 Q201 69 188 68 L175 66 Q171 36 117 29 Q101 9 76 12 Q88 20 86 32 Q52 40 34 99Z" />
+            </svg>
+          </span>
+          <div class="waveform" aria-hidden="true">
+            <span></span><span></span><span></span><span></span><span></span><span></span><span></span>
+          </div>
+          <div class="active-text-wrap">
+            <div class="active-status" id="active-status">正在看屏幕…</div>
+            <div class="active-sub" id="active-sub">实时双工流运行中</div>
+          </div>
+          <button type="button" class="active-stop" id="btn-active-stop" title="打断 / 收起" aria-label="打断并收起">■</button>
+        </div>
+
+        <!-- State 3: Quick Drawer Card (~340px wide) -->
+        <div class="view view-drawer" id="view-drawer">
+          <!-- Header row -->
+          <header class="drawer-header">
+            <div class="header-brand">
+              <span class="dolphin-badge" aria-hidden="true">
+                <svg class="dolphin-svg" viewBox="0 0 205 140" focusable="false">
+                  <defs>
+                    <linearGradient id="dl-grad-drawer" x1="0%" y1="100%" x2="100%" y2="0%">
+                      <stop offset="0%" stop-color="#38bdf8" />
+                      <stop offset="55%" stop-color="#22d3ee" />
+                      <stop offset="100%" stop-color="#a5f3fc" />
+                    </linearGradient>
+                  </defs>
+                  <path fill="url(#dl-grad-drawer)" d="M34 99 Q34 75 9 71 Q10 92 24 101 Q8 105 5 128 Q26 126 36 109 C58 73 94 87 120 91 Q115 101 96 113 Q122 114 138 92 Q161 91 173 83 L192 76 Q201 69 188 68 L175 66 Q171 36 117 29 Q101 9 76 12 Q88 20 86 32 Q52 40 34 99Z" />
+                  <path fill="#e0f2fe" fill-opacity="0.9" d="M92 74 Q93 61 85 51 Q96 58 97 74Z" />
+                </svg>
+              </span>
+              <span class="idle-status-dot" id="drawer-status-dot"></span>
+              <span class="drawer-title">灵犀</span>
+              <span class="build-tag" id="build-tag">v0.1+53348ab</span>
+            </div>
+            <div class="header-actions">
+              <button type="button" class="hdr-dot-btn" id="btn-hdr-mic" title="切换到语音/活动态" aria-label="语音活动态">
+                <span class="mic-dot-core"></span>
+              </button>
+              <button type="button" class="hdr-collapse-btn" id="btn-collapse" title="收起为胶囊" aria-label="收起为胶囊">–</button>
+            </div>
+          </header>
+
+          <!-- Top utility row: 5 circular minimalist icon buttons -->
+          <nav class="util-row" aria-label="快捷工具">
+            <button type="button" class="util-btn" id="util-theme" title="切换皮肤主题" aria-expanded="false">
+              <span class="util-circle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18h1.5a2 2 0 0 0 1.4-3.4 2 2 0 0 1 1.4-3.4H18a3 3 0 0 0 3-3A8.2 8.2 0 0 0 12 3Z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="14.5" cy="7.5" r="1"/></svg>
+              </span>
+              <span class="util-label">皮肤</span>
+            </button>
+            <button type="button" class="util-btn" id="util-settings" title="打开设置" aria-expanded="false">
+              <span class="util-circle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h.01a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h.01a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v.01a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+              </span>
+              <span class="util-label">设置</span>
+            </button>
+            <button type="button" class="util-btn" id="util-probe" title="刷新适配器健康体检">
+              <span class="util-circle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
+              </span>
+              <span class="util-label">体检</span>
+            </button>
+            <button type="button" class="util-btn" id="util-voice" title="切换语音/活动态">
+              <span class="util-circle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg>
+              </span>
+              <span class="util-label">语音</span>
+            </button>
+            <button type="button" class="util-btn" id="util-pin" title="置顶窗口提示" aria-pressed="true">
+              <span class="util-circle">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 4h6l-1 6 3 3v2H7v-2l3-3-1-6ZM12 15v6"/></svg>
+              </span>
+              <span class="util-label">置顶</span>
+            </button>
+          </nav>
+
+          <!-- Inline 4-theme selector (toggled by 皮肤) -->
+          <div class="inline-popover" id="popover-theme" hidden>
+            <div class="theme-grid" role="group" aria-label="选择皮肤主题">
+              <button type="button" class="theme-chip" data-theme-id="deep-echo">深海</button>
+              <button type="button" class="theme-chip" data-theme-id="floating-garden">浮游</button>
+              <button type="button" class="theme-chip" data-theme-id="city-pulse">城市</button>
+              <button type="button" class="theme-chip" data-theme-id="sound-sculpture">雕塑</button>
+            </div>
+          </div>
+
+          <!-- Inline compact settings popover (toggled by 设置) -->
+          <div class="inline-popover" id="popover-settings" hidden>
+            <div class="setting-row">
+              <span>桌面总控制授权</span>
+              <button type="button" class="toggle-pill" id="btn-toggle-desktop-control" aria-pressed="true">已开启</button>
+            </div>
+            <div class="setting-row muted">
+              <span>模型通道</span>
+              <span id="setting-model">检测中…</span>
+            </div>
+            <div class="setting-row muted">
+              <span>桌面壳模式</span>
+              <span id="setting-shell-mode">Web / App</span>
+            </div>
+          </div>
+
+          <!-- Subtle toast feedback -->
+          <div class="island-toast" id="island-toast" hidden></div>
+
+          <!-- Middle section: collapsible minimal chat box -->
+          <section class="chat-card" id="chat-card" aria-label="快捷对话">
+            <div class="chat-top">
+              <span class="chat-quiet" id="chat-quiet">已就绪，随时吩咐</span>
+              <button type="button" class="chat-chevron" id="btn-chat-toggle" title="折叠/展开对话" aria-expanded="true" aria-label="折叠或展开对话">⌄</button>
+            </div>
+            <div class="chat-body" id="chat-body">
+              <div class="chat-reply" id="chat-reply" hidden></div>
+              <form class="chat-form" id="chat-form">
+                <input
+                  type="text"
+                  id="chat-input"
+                  class="chat-input"
+                  placeholder="说点什么…"
+                  autocomplete="off"
+                  aria-label="发送指令"
+                />
+                <button type="submit" class="chat-send" id="btn-chat-send" title="发送" aria-label="发送">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                </button>
+              </form>
+            </div>
+          </section>
+
+          <!-- Bottom unified pill bar -->
+          <footer class="bottom-pill" aria-label="适配器状态与指挥台入口">
+            <div class="adapter-dots" id="adapter-dots">
+              <span class="ad-item" id="ad-codex" data-health="standby" title="Codex：检测中">
+                <i class="ad-dot"></i><span>Codex</span>
+              </span>
+              <span class="ad-item" id="ad-antigravity" data-health="standby" title="AGY：检测中">
+                <i class="ad-dot"></i><span>AGY</span>
+              </span>
+              <span class="ad-item" id="ad-dsh" data-health="standby" title="DSH：检测中">
+                <i class="ad-dot"></i><span>DSH</span>
+              </span>
+            </div>
+            <span class="bottom-divider" aria-hidden="true"></span>
+            <a class="enter-console" id="btn-enter-console" href="/" target="_blank" rel="noopener">进入指挥台 ›</a>
+          </footer>
+        </div>
+      </section>
+    </main>
+
+    <script type="module" src="/island.js"></script>
+  </body>
+</html>
