@@ -23,11 +23,11 @@ void main(){
  float turn=.13*sin(.208*t)+pointer.x*.185;
  if(nervous>.5){
    float radius=length(p.xz);
-   float ang=.165+.144*sin(t*.063)+.098*sin(.22*t)+pointer.x*.182+.14*sin(.23*t+.64*radius);
-   float elev=.415+.066*sin(t*.18)+pointer.y*.196;
+   float ang=.165+.144*sin(t*.063)+.098*sin(.22*t)+pointer.x*(.014+.168*w)+.14*sin(.23*t+.64*radius);
+   float elev=.415+.066*sin(t*.18)+pointer.y*(.014+.182*w);
    p.xz=mat2(cos(ang),-sin(ang),sin(ang),cos(ang))*p.xz;
    p.yz=mat2(cos(elev),sin(elev),-sin(elev),cos(elev))*p.yz;
-   float rot=.22+.047*sin(t*.21)+pointer.x*.045;
+   float rot=.22+.047*sin(t*.21)+pointer.x*(.006+.039*w);
    p.xy=mat2(cos(rot),sin(rot),-sin(rot),cos(rot))*p.xy;
    p.y+=.195+.025*sin(t*.38);
    p*=1.036+.016*sin(.98*t);

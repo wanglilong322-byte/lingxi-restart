@@ -201,8 +201,30 @@ export function loom(){
   dot(p,size*3.7,.126*lum,warm,seed,start,drive,arm,2);
  };
  const origin=[0,0,0];
- slots.put(origin,19,1.92,.035,.38,0,0,9,7);
- slots.put(origin,76,.42,.05,.67,0,0,9,7);
+ slots.put(origin,16,1.55,.28,.38,0,0,9,7);
+ slots.put(origin,54,.44,.18,.67,0,0,9,2);
+ // Miniature swirling star-cluster for peripheral overview stars, echoing the central galaxy.
+ {
+  const sr=rng(88241),sR=(a,b)=>mix(a,b,sr()),sn=()=>sr()+sr()+sr()-1.5;
+  const tilt=.26,ct=cos(tilt),st=sin(tilt);
+  for(let i=0;i<48;i++){
+   const side=(i%2)*pi;
+   const d=.025+sr()**.85*.185;
+   const phi=side-2.1*Math.log(.18+d*3.2)+.35+sn()*.35;
+   const x=d*cos(phi),y=.62*d*sin(phi);
+   const p=[x*ct-y*st,x*st+y*ct,sn()*.035];
+   const warm=d<.07?sR(.45,.85):.03;
+   slots.put(p,sR(1.4,4.4),sR(.45,1.45),warm,sr(),sr(),0,9,0);
+  }
+  for(let i=0;i<8;i++){
+   const side=(i%2)*pi;
+   const d=.04+sr()*.14;
+   const phi=side-2.1*Math.log(.18+d*3.2)+.35+sn()*.35;
+   const x=d*cos(phi),y=.62*d*sin(phi);
+   const p=[x*ct-y*st,x*st+y*ct,sn()*.03];
+   slots.put(p,sR(14,32),sR(.08,.18),.08,sr(),sr(),0,9,2);
+  }
+ }
  dot(origin,128,1.87,.82,.77,.3,0,5,7);
  dot(origin,294,.29,.86,.39,.3,0,5,7);
  // A tilted, breathing body of dust. Local contrast is concentrated around a warm, uncluttered light.
@@ -270,11 +292,16 @@ export function nodeCluster(w,idx,pool){
  }));
  cloud.frustumCulled=false;cloud.renderOrder=5;area.add(cloud);
  w.scene.add(area);area.visible=false;
- const set=(q,flux,diameter=1)=>{
+ const set=(q,flux,diameter=1,isCore=false)=>{
   focus.value=q;optical.value=diameter;
   fine.visible=body.visible=cloud.visible=q>.0001;
-  guide.visible=q<.171;
-  energy.value=(.22+flux*.23)*(1.-sm(.01,.17,q));
+  if(isCore){
+   guide.visible=flux>.01&&q<.171;
+   energy.value=flux*.24*(1.-sm(.01,.17,q));
+  }else{
+   guide.visible=q<.171;
+   energy.value=(.34+flux*.28)*(1.-sm(.01,.17,q));
+  }
  };
  const locate=i=>{
   const [x,y,z]=junctions[i],s=basis.value;

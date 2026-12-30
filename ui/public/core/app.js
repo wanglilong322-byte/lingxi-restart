@@ -244,9 +244,20 @@ function orbitFrame(time,dt,manual=false,ratio=-1,previewTurn=undefined){
    }
  }
  const tracked=[];
+ if(!s.skin){
+  const restoreEl=$('.restoreSpace');
+  if(restoreEl)restoreEl.hidden=!stats.manualView;
+ }
  for(const pin of $$('button.marker')){
   const i=+pin.dataset.num;if(i>=list.length)continue;
   let p=map.project(i);
+  if(!s.skin){
+   const behind=!Number.isFinite(p.x)||!Number.isFinite(p.y)||p.z<-1||p.z>1;
+   if(behind){pin.style.visibility='hidden';pin.style.opacity='0';continue}
+   pin.classList.toggle('onCore',!!map.fields[i]?.isCore);
+   pin.classList.toggle('flipLeft',(p.x+1)*50>70);
+   pin.classList.toggle('flipDown',(1-p.y)*50<24);
+  }
   if(s.skin){const d=map.diameter(i),len=Math.max(70,Math.min(.41*innerHeight,d));if(!pin.style.getPropertyValue('--jelly')||parseFloat(pin.style.getPropertyValue('--jelly'))!==len)pin.style.setProperty('--jelly',len+'px')}
   if(s.skin){
     pin.dataset.reef=String(list[i].reef??[1,0,2][i]);
@@ -382,6 +393,7 @@ function stopDwell(){
  el.classList.remove('dwelling');wake()
 }
 function waitOver(el,e){
+ if(drag)return;
  if(s.skin){wake();return} // Unbounded observation. Only direct activation moves the camera.
  const child=el?.classList?.contains('routeNode');
  if(!el||!el.isConnected||s.page||s.menu||s.composing||!!s.selected!==!!child||s.branch>=0||
@@ -471,7 +483,11 @@ function stepGroup(d){
  const total=Math.ceil(catalogue().length/3);if(total<1)return;
  stopDwell();s.group=(s.group+d+total)%total;s.selected=0;render()
 }
-function markerType(i,n){return (innerWidth<=744||innerWidth<innerHeight)?'narrow':n===1?'one':n===2?['a','z'][i]:['a','b','z'][i]}
+const idleProjectName=i=>'项目 '+String(i+1).padStart(2,'0');
+function markerType(i,n){
+ if(!s.skin)return n===1?'one':n===2?['b','z'][i]:['a','b','z'][i];
+ return (innerWidth<=744||innerWidth<innerHeight)?'narrow':n===1?'one':n===2?['a','z'][i]:['a','b','z'][i]
+}
 function refreshPositions(){if(s.skin===2)return;
  // A resize event can arrive after the very first pointer-over in a newly enlarged window.
  // Preserve button identity (and its active hover timer / focus) while updating layout.
@@ -481,7 +497,7 @@ function refreshPositions(){if(s.skin===2)return;
    const next=markerType(i,list.length);
    for(const key of ['narrow','one','a','b','z'])el.classList.toggle(key,key===next);
    const label=$('.starCopy b',el);if(label){
-    const str=row.idle&&s.skin?'进入近景':short(row.name,innerWidth<650?10:16);
+    const str=row.idle?(s.skin?'进入近景':idleProjectName(i)):short(row.name,innerWidth<650?10:16);
     if(label.textContent!==str)label.textContent=str;
    }
  }
@@ -490,10 +506,11 @@ function starLink(q,i,n){
  const layout=markerType(i,n);
  const label=esc(short(q.name,innerWidth<650?10:16));
  const date=esc(stages[q.phase]+(q.phase==='run'?' · 预览':''));
+ const emptyCopy=!s.skin?'<span class="leader"></span><span class="starCopy"><b>'+idleProjectName(i)+'</b><small>空闲 · 可新建项目</small></span>':(s.skin?'<span class="starCopy"><b>进入近景</b></span>':'<span class="starHint">进入近景</span>');
  return btn('open',
   '<span class="starPin"><i class="cross"></i><i class="cir"></i><i class="node"></i><svg class="dwell" width="80" height="80" viewBox="0 0 80 80" aria-hidden="true"><circle r="32" pathLength="100" cx="40" cy="40"/></svg></span>'+
-  (q.idle?(s.skin?'<span class="starCopy"><b>进入近景</b></span>':'<span class="starHint">进入近景</span>'):'<span class="leader"></span><span class="starCopy"><b>'+label+'</b><small>'+esc(q.belongs)+'　·　'+date+'</small></span>')+(s.skin?tagFor(q,i,date,esc):''),
-  q.idle?(s.skin?'探索核心 ':'进入星点 ')+(i+1)+' 的近景':(!s.skin&&s.hoverAim?'停留或点击查看':'点击查看')+' · '+short(q.name,44)+(s.skin?' · '+date:''),'marker '+layout+' pt'+i+(q.idle?' vacant':''),q.id,'data-num="'+i+'"')
+  (q.idle?emptyCopy:'<span class="leader"></span><span class="starCopy"><b>'+label+'</b><small>'+esc(q.belongs)+'　·　'+date+'</small></span>')+(s.skin?tagFor(q,i,date,esc):''),
+  q.idle?(s.skin?'探索核心 '+(i+1)+' 的近景':idleProjectName(i)+' · 点击查看'):(!s.skin&&s.hoverAim?'停留或点击查看':'点击查看')+' · '+short(q.name,44)+(s.skin?' · '+date:''),'marker '+layout+' pt'+i+(q.idle?' vacant':''),q.id,'data-num="'+i+'"')
 }
 const tag=(key,txt)=>'<span class="dataTag">'+ico(key,15)+'<span>'+esc(txt)+'</span></span>';
 const control=(a,val,key,txt,cl='aux')=>btn(a,(key?ico(key,16):'')+txt,txt,cl,val);
@@ -529,7 +546,9 @@ function readFocus(q){
  const actionLabel=active?'暂停':other?'交还':still?'预览执行':'继续';
  const revisionCount=q.events.filter(ev=>ev.title==='改口').length;
  const blurb=q.idle?['','','','']:[short(edited?edited.msg:q.original,34),stages[q.phase]+(still?'':' · 预览'), '暂无实际产物',revisionCount?'共 '+revisionCount+' 次改口':'已保留最初的要求'];
- const head='<div class="focusCap'+(q.idle?' unassigned':'')+'"'+(s.skin&&!q.idle?' tabindex="0" aria-label="'+esc(q.name)+'"':'')+'><span>'+placeRole(q)+'</span><h1'+(s.skin?'':' title="'+esc(q.name)+'"')+'>'+esc(short(q.name,24))+'</h1></div>';
+ const headTitle=!s.skin&&q.idle?idleProjectName(Math.max(0,-q.id-1)):short(q.name,24);
+ const headRole=!s.skin&&q.idle?'项目星核':placeRole(q);
+ const head='<div class="focusCap'+(q.idle?' unassigned':'')+'"'+(s.skin&&!q.idle?' tabindex="0" aria-label="'+esc(q.name)+'"':'')+'><span>'+headRole+'</span><h1'+(s.skin?'':' title="'+esc(headTitle)+'"')+'>'+esc(headTitle)+'</h1></div>';
  const k=s.branch;
  const nodes=branches.map((item,j)=>{
    const left=j===0||j===3;
@@ -566,10 +585,11 @@ function stationTools(){
  if(q)return '<div class="backline">'+(arrows?I('sibling','chevron-left','上一个项目','iconbtn','-1',19):'')+control('overview','','orbit','回到总览','route')+(arrows?I('sibling','chevron-right','下一个项目','iconbtn','1',19):'')+'</div>';
  if(!orbiting())return '<div class="backline">'+control('scope','','orbit',s.skin?'回到总览':'显示项目','route')+'</div>'+control('life','',s.life?'sparkles':'waves',s.life?(s.skin?'回到水域':'回到星河'):(s.skin?'唤出海豚':'星尘游动'),'textbtn scenic');
  const pager=list.length>3?'<div class="pager">'+I('pageGroup','chevron-left','上一组','iconbtn','-1')+'<span>'+(s.group+1)+' / '+Math.ceil(list.length/3)+'</span>'+I('pageGroup','chevron-right','下一组','iconbtn','1')+'</div>':'';
- const overTip=s.skin?'靠近核心 · 点击探索':(s.hoverAim?'停留 '+s.delay/1000+' 秒或点击':'点击')+(s.queue.length?'项目':'星点进入近景');
+ const overTip=s.skin?'靠近核心 · 点击探索':'拖动环绕星河 · 悬停锁定星核';
  const briefing=list.length?'<div class="discover">'+ico('mouse-pointer-2',15)+'<span>'+overTip+'</span></div>':'';
  const add=s.composing?'':'<div class="backline"><div class="assign">'+control('new','make','plus','新任务','coreBtn')+'<i></i>'+control('new','new','folder-plus','新项目','coreBtn')+'</div></div>';
- const right='<div class="scenic">'+control('scope','','orbit',(s.skin?'沉浸观赏':'只看星河'),'textbtn')+'</div>';
+ const restoreBtn=!s.skin?btn('resetSpace',ico('focus',15)+'<span>恢复视角</span>','恢复初始视角','textbtn restoreSpace','','hidden'):'';
+ const right='<div class="scenic">'+restoreBtn+control('scope','','orbit',(s.skin?'沉浸观赏':'只看星河'),'textbtn')+'</div>';
  return briefing+pager+add+right
 }
 
@@ -625,9 +645,10 @@ function go(to,pin=false){
  portalClosing=climbing=false;
  root.classList.remove('toDrawer','climbing');root.style.removeProperty('--gate');
  const prev=s.place;s.place=to;s.page='';s.back=[];s.menu='';s.pinned=pin;notify('');
+ root.classList.remove('orbitingSpace');
  stopDwell();if(to==='edge'){s.listening=false;clearTimeout(listenTimer)}
  if(to!==prev){forgetGaze();gazeX=gazeY=0;sx=sy=px=py=light=hoverLight=0;slideTimeline=0}
- if(to==='work'&&prev!=='work'){s.selected=0;s.branch=-1;bx=0;by=0;push=0;s.composing=false;s.scope=true;s.life=false;alpha=0;pulse=.73;swimGoal=0;swimYaw=0;goal=0;camera=0}
+ if(to==='work'&&prev!=='work'){s.selected=0;s.branch=-1;bx=0;by=0;push=0;s.composing=false;s.scope=true;s.life=false;alpha=0;pulse=.73;swimGoal=0;swimYaw=0;goal=0;camera=0;if(!s.skin)map?.resetView?.()}
  // Start native sizing first. Do not render a 3D skyline into the small drawer on the way out.
  const enlarge=isNative&&to==='work'&&prev!=='work'&&s.skin===2;
  if(enlarge)native.view(to);
@@ -670,7 +691,7 @@ let skinLoaded=-1;
 function applySkin(id=2){
  if(skinLoaded!==-1&&skinLoaded!==id){
    if(skinLoaded===2)restStreet(true);
-   stopDwell();stage?.w.dispose();mist?.dispose?.();stage=map=mist=null;
+   stopDwell();root.classList.remove('orbitingSpace');stage?.w.dispose();mist?.dispose?.();stage=map=mist=null;
    for(const id of ['scene','tide']){const el=$('#'+id);if(el)el.replaceWith(el.cloneNode(false))}
    failed=false;$('#gl').classList.remove('unavailable');root.classList.remove('fogOnly');
    driftX=driftY=aimX=aimY=0;
@@ -783,31 +804,61 @@ function changeLife(force){
  openAfterArrival=0;s.moment=-1;
  stopDwell();s.selected=0;s.branch=-1;map?.selectLink(-1);s.composing=false;s.scope=true;s.life=force??!s.life;swimGoal=0;pulse=.74;render();wake()
 }
+let suppressContextMenuUntil=0;
 function canRotate(ev){return s.skin!==2&&inWork()&&!s.page&&!s.selected&&!s.composing&&!s.menu&&!ev.target.closest('button,input,textarea,#bar,.commandWrap,#overlays,nav,[data-stop]')}
 document.addEventListener('pointermove',ev=>{
  if(inWork()&&s.selected&&!s.page&&!s.composing&&s.motion){touchMouse(ev.clientX,ev.clientY);return}
  if(!canRotate(ev)&&!drag)return;
- touchMouse(ev.clientX,ev.clientY);
- if(drag){let dx=ev.clientX-drag.x;let dy=ev.clientY-drag.y;drag.moved=drag.moved||Math.abs(dx)+Math.abs(dy)>5;
-  if(drag.moved){if(s.life)swimGoal=drag.yaw+dx*.014;
-  else if(s.skin&&s.scope&&s.motion&&!dim()){
+ if(!drag)touchMouse(ev.clientX,ev.clientY);
+ if(drag){
+  if(dwell)stopDwell();
+  let dx=ev.clientX-drag.x,dy=ev.clientY-drag.y;
+  let stepX=ev.clientX-drag.lastX,stepY=ev.clientY-drag.lastY;
+  drag.lastX=ev.clientX;drag.lastY=ev.clientY;
+  drag.moved=drag.moved||Math.abs(dx)+Math.abs(dy)>5;
+  if(drag.moved){
+   if(s.life)swimGoal=drag.yaw+dx*.014;
+   else if(!s.skin&&s.scope&&map?.orbit){
+    if(drag.mode==='pan')map.pan(stepX,stepY);else map.orbit(stepX,stepY);
+   }else if(s.skin&&s.scope&&s.motion&&!dim()){
     const max=innerWidth<innerHeight?.053:.069;
     aimX=Math.min(max,Math.max(-max,drag.wasX+dx/innerWidth*.59));
     aimY=Math.min(.071,Math.max(-.071,drag.wasY+dy/innerHeight*.52));
-  }else{px=Math.max(-3.4,Math.min(3.4,dx*.018));py=Math.max(-2,Math.min(2,-dy*.007))}}wake()
+   }else{px=Math.max(-3.4,Math.min(3.4,dx*.018));py=Math.max(-2,Math.min(2,-dy*.007))}
+  }
+  wake();
+  return;
  }
 });
 document.addEventListener('pointerdown',ev=>{
- if(ev.button!==0||!canRotate(ev))return;
- drag={x:ev.clientX,y:ev.clientY,moved:false,yaw:swimGoal,wasX:aimX,wasY:aimY};
+ const allowRight=ev.button===2&&!s.skin&&!s.life&&s.scope;
+ if((ev.button!==0&&!allowRight)||!canRotate(ev))return;
+ const mode=(ev.button===2||ev.shiftKey)?'pan':'orbit';
+ drag={x:ev.clientX,y:ev.clientY,lastX:ev.clientX,lastY:ev.clientY,moved:false,mode,yaw:swimGoal,wasX:aimX,wasY:aimY};
+ if(!s.skin&&!s.life&&s.scope){map?.setDragging?.(true);root.classList.add('orbitingSpace')}
  if(ev.target.setPointerCapture)ev.target.setPointerCapture(ev.pointerId);
 });
-document.addEventListener('pointercancel',()=>{drag=null});
+document.addEventListener('pointercancel',()=>{drag=null;map?.setDragging?.(false);root.classList.remove('orbitingSpace')});
 document.addEventListener('pointerup',ev=>{
- if(!drag)return;const {moved}=drag;drag=null;if(!moved&&canRotate(ev)){pulse=1;
- let dist=Math.hypot((ev.clientX-innerWidth*.5)/(innerHeight*.41),(ev.clientY-innerHeight*.476)/(innerHeight*.33));
- if(dist<1.02&&!s.scope||s.life)changeLife();else wake()
- }else touchMouse(ev.clientX,ev.clientY);
+ if(!drag)return;const {moved,mode}=drag;drag=null;
+ map?.setDragging?.(false);root.classList.remove('orbitingSpace');
+ if(!s.skin&&mode==='pan')suppressContextMenuUntil=performance.now()+300;
+ if(!moved&&canRotate(ev)){pulse=1;
+  let dist=Math.hypot((ev.clientX-innerWidth*.5)/(innerHeight*.41),(ev.clientY-innerHeight*.476)/(innerHeight*.33));
+  if(dist<1.02&&!s.scope||s.life)changeLife();else wake()
+ }else if(s.skin||s.life)touchMouse(ev.clientX,ev.clientY);
+ else wake();
+});
+document.addEventListener('contextmenu',ev=>{
+ if(!s.skin&&inWork()&&!s.selected&&(drag?.mode==='pan'||performance.now()<suppressContextMenuUntil))ev.preventDefault();
+});
+document.addEventListener('wheel',ev=>{
+ if(!s.skin&&inWork()&&!s.page&&!s.menu&&!s.selected&&!s.composing&&!s.life&&s.scope&&map?.zoomBy&&!ev.target.closest('#overlays,.pane,.chooser')){
+  ev.preventDefault();map.zoomBy(ev.deltaY);wake();
+ }
+},{passive:false});
+document.addEventListener('dblclick',ev=>{
+ if(!s.skin&&canRotate(ev)&&map?.hasCustomView?.()){map.resetView();wake();}
 });
 
 function viewBar(){
@@ -1007,6 +1058,7 @@ function act(a,v,ev){
  case 'returnTrail':moment(-1);break;
  case 'brand': if(s.place==='island')go('work');else if(s.skin===2){if(s.life)changeLife(false);else act('startTour','',ev)}else changeLife();break;
  case 'resetCity':map?.move('reset');wake();break;
+ case 'resetSpace':map?.resetView?.();wake();break;
  case 'startTour':
    map?.move('tour');changeLife(true);
    if(dim())act('runTour','',ev);
@@ -1176,7 +1228,7 @@ document.addEventListener('pointermove',e=>{
 });
 document.addEventListener('pointerup',()=>pull=null);
 document.addEventListener('pointercancel',()=>pull=null);
-window.addEventListener('blur',()=>{drag=null;pull=null});
+window.addEventListener('blur',()=>{drag=null;pull=null;map?.setDragging?.(false);root.classList.remove('orbitingSpace')});
 document.addEventListener('visibilitychange',()=>{if(!document.hidden)wake()});
 window.addEventListener('resize',()=>{if(inWork())refreshPositions();if(s.page)goal=innerWidth>=860&&inWork()&&!s.selected?Math.min(.21,224/innerWidth):0;wake()});
 reduced.addEventListener('change',()=>render());
