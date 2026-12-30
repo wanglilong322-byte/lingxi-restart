@@ -41,11 +41,15 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
       assert.equal(p.readOnly, true);
       assert.equal(p.mode, "probe-only");
       assert.ok(p.probedAt);
+      assert.equal(p.lastProbedAt, p.probedAt);
+      assert.ok(p.summary && p.summary.length > 0);
     }
 
     const codex = registry.get("codex");
     assert.ok(codex);
     assert.equal(codex.status().health, "standby");
+    assert.equal(codex.status().lastProbedAt, codex.status().lastProbeAt);
+    assert.ok(codex.status().summary.length > 0);
     const dispatchRes = await codex.dispatch({
       taskId: "t-1",
       title: "Sample read-only task",
@@ -202,6 +206,22 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
       });
       assert.equal(badCreate.status, 400);
 
+      const protectedPathCreate = await fetch(`${shell.url}/api/orchestrator/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "touch F:\\新灵犀开发\\源码" }),
+      });
+      assert.equal(protectedPathCreate.status, 400);
+      assert.equal((await protectedPathCreate.json()).error, "PROTECTED_OR_SECRET_BLOCKED");
+
+      const secretCreate = await fetch(`${shell.url}/api/orchestrator/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "leak sk-testsecretkey1234567890" }),
+      });
+      assert.equal(secretCreate.status, 400);
+      assert.equal((await secretCreate.json()).error, "PROTECTED_OR_SECRET_BLOCKED");
+
       const createRes = await fetch(`${shell.url}/api/orchestrator/tasks`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -232,6 +252,31 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
         body: JSON.stringify({ status: "done" }),
       });
       assert.equal(missingPatch.status, 404);
+
+      const toDoneRes = await fetch(`${shell.url}/api/orchestrator/tasks/${encodeURIComponent(created.task.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "done" }),
+      });
+      assert.equal(toDoneRes.status, 200);
+      const invalidTransRes = await fetch(`${shell.url}/api/orchestrator/tasks/${encodeURIComponent(created.task.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "running" }),
+      });
+      assert.equal(invalidTransRes.status, 400);
+      assert.equal((await invalidTransRes.json()).error, "INVALID_TRANSITION");
+      const reopenRes = await fetch(`${shell.url}/api/orchestrator/tasks/${encodeURIComponent(created.task.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "queued" }),
+      });
+      assert.equal(reopenRes.status, 200);
+      await fetch(`${shell.url}/api/orchestrator/tasks/${encodeURIComponent(created.task.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "running" }),
+      });
 
       const filtered = await fetch(`${shell.url}/api/orchestrator/tasks?status=running`).then((r) => r.json());
       assert.equal(filtered.tasks.length, 1);

@@ -71,8 +71,9 @@ function body(s,q,items,bridge){
   if(part===3)copy=row('folder-open','交互样片','声音雕塑 · 花蕾')+text('当前展示的是可操作的界面样片。按住空格可以无声体验粒子的起伏。')+cta('echo','感受余波','waves');
   return copy+'<div class="bottomNote">'+button('add','新建自己的项目','folder-plus','simple','1')+'</div>'
  }
- if(part===-1)copy=row('activity','当前进展',states[q.phase])+row('file-text','任务要求',q.brief)+row('history','修改记录',q.events.length+' 条，最近一次在 '+q.events[0].when)+row('folder-open','成果',q.result||'尚未记录');
- if(part===0)copy=row('activity',states[q.phase],q.events[0].msg)+row('clock-3','最近一次变更',q.events[0].when);
+ const projBoard=q.idle?'':(bridge?.renderProjectBoardSummaryHtml?.(q)||'');
+ if(part===-1)copy=row('activity','当前进展',states[q.phase])+row('file-text','任务要求',q.brief)+row('history','修改记录',q.events.length+' 条，最近一次在 '+q.events[0].when)+row('folder-open','成果',q.result||'尚未记录')+projBoard;
+ if(part===0)copy=row('activity',states[q.phase],q.events[0].msg)+row('clock-3','最近一次变更',q.events[0].when)+projBoard;
  if(part===1)copy=text(q.brief,'brief')+button('edit','修改要求','square-pen','simple');
  if(part===2)copy=showRows(q.events,'还没有修改记录。');
  if(part===3)copy=q.result?row('file-text','本人填写',q.result):text('还没有记录成果。');

@@ -36,8 +36,10 @@ export interface AdapterProbeResult {
   health: AdapterHealth;
   readOnly: boolean;
   mode: "probe-only" | "active";
+  summary: string;
   detail: string;
   probedAt: string;
+  lastProbedAt: string;
 }
 
 export interface AdapterDispatchRequest {
@@ -73,6 +75,8 @@ export interface AdapterStatusSnapshot {
   readOnly: boolean;
   activeTaskIds: string[];
   lastProbeAt: string | null;
+  lastProbedAt: string | null;
+  summary: string;
   detail: string;
 }
 

@@ -12,7 +12,14 @@ import type {
 
 export interface ProbeOutcome {
   health: AdapterHealth;
+  summary?: string;
   detail: string;
+}
+
+function defaultSummary(health: AdapterHealth): string {
+  if (health === "ready") return "只读就绪";
+  if (health === "unavailable") return "只读不可用";
+  return "只读待命";
 }
 
 export interface ReadOnlyProbeAdapterConfig {
@@ -56,6 +63,7 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
   readonly name: string;
   private readonly probeFn: ReadOnlyProbeAdapterConfig["probeFn"];
   private health: AdapterHealth = "standby";
+  private summary = "未探测（只读）";
   private detail = "Not probed yet (read-only mode)";
   private lastProbeAt: string | null = null;
 
@@ -70,9 +78,11 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
     try {
       const outcome = await this.probeFn();
       this.health = outcome.health;
+      this.summary = outcome.summary ?? defaultSummary(outcome.health);
       this.detail = outcome.detail;
     } catch (err) {
       this.health = "unavailable";
+      this.summary = "探测异常（只读降级）";
       this.detail = err instanceof Error ? err.message : String(err);
     }
     this.lastProbeAt = probedAt;
@@ -82,8 +92,10 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
       health: this.health,
       readOnly: true,
       mode: "probe-only",
+      summary: this.summary,
       detail: this.detail,
       probedAt,
+      lastProbedAt: probedAt,
     };
   }
 
@@ -118,6 +130,8 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
       readOnly: true,
       activeTaskIds: [],
       lastProbeAt: this.lastProbeAt,
+      lastProbedAt: this.lastProbeAt,
+      summary: this.summary,
       detail: this.detail,
     };
   }
@@ -130,13 +144,25 @@ export function createDefaultAdapters(env: NodeJS.ProcessEnv = process.env): Age
     probeFn() {
       const configured = env.CODEX_BIN?.trim();
       if (configured && existsSync(configured)) {
-        return { health: "ready", detail: `Read-only probe: detected CODEX_BIN (${path.basename(configured)})` };
+        return {
+          health: "ready",
+          summary: "CLI 就绪（只读）",
+          detail: `只读探测：已检出 CODEX_BIN（${path.basename(configured)}，不主动派单）`,
+        };
       }
       const found = findBinaryOnPath(["codex"], env);
       if (found) {
-        return { health: "ready", detail: `Read-only probe: detected ${path.basename(found)} on PATH` };
+        return {
+          health: "ready",
+          summary: "CLI 就绪（只读）",
+          detail: `只读探测：PATH 已检出 ${path.basename(found)}（不主动派单）`,
+        };
       }
-      return { health: "standby", detail: "Read-only probe: codex CLI not detected on PATH" };
+      return {
+        health: "standby",
+        summary: "待命（未检出 CLI）",
+        detail: "只读探测：PATH 未检出 codex CLI",
+      };
     },
   });
 
@@ -146,16 +172,32 @@ export function createDefaultAdapters(env: NodeJS.ProcessEnv = process.env): Age
     probeFn() {
       const configured = env.ANTIGRAVITY_CLI?.trim();
       if (configured && existsSync(configured)) {
-        return { health: "ready", detail: `Read-only probe: detected ANTIGRAVITY_CLI (${path.basename(configured)})` };
+        return {
+          health: "ready",
+          summary: "CLI 就绪（只读）",
+          detail: `只读探测：已检出 ANTIGRAVITY_CLI（${path.basename(configured)}，不干扰在线会话）`,
+        };
       }
       const found = findBinaryOnPath(["agy"], env);
       if (found) {
-        return { health: "ready", detail: `Read-only probe: detected ${path.basename(found)} on PATH` };
+        return {
+          health: "ready",
+          summary: "CLI 就绪（只读）",
+          detail: `只读探测：PATH 已检出 ${path.basename(found)}（不干扰在线会话）`,
+        };
       }
       if (env.ANTIGRAVITY_AGENT?.trim()) {
-        return { health: "ready", detail: "Read-only probe: active Antigravity environment detected (passive)" };
+        return {
+          health: "ready",
+          summary: "在线环境可见（只读）",
+          detail: "只读探测：检测到当前 Antigravity 环境（被动只读，不干扰在线会话）",
+        };
       }
-      return { health: "standby", detail: "Read-only probe: passive standby (live session untouched)" };
+      return {
+        health: "standby",
+        summary: "被动待命（只读）",
+        detail: "只读探测：被动待命（不干扰在线会话）",
+      };
     },
   });
 
@@ -165,13 +207,25 @@ export function createDefaultAdapters(env: NodeJS.ProcessEnv = process.env): Age
     probeFn() {
       const bin = env.DSH_BIN?.trim();
       if (bin && existsSync(bin)) {
-        return { health: "ready", detail: `Read-only probe: detected DSH_BIN (${path.basename(bin)})` };
+        return {
+          health: "ready",
+          summary: "CLI 就绪（只读）",
+          detail: `只读探测：已检出 DSH_BIN（${path.basename(bin)}，不主动派单）`,
+        };
       }
       const endpoint = env.DSH_ENDPOINT?.trim();
       if (endpoint) {
-        return { health: "ready", detail: "Read-only probe: DSH_ENDPOINT configured (no active dispatch)" };
+        return {
+          health: "ready",
+          summary: "端点已配置（只读）",
+          detail: "只读探测：已配置 DSH_ENDPOINT（仅状态记录，不主动外联）",
+        };
       }
-      return { health: "standby", detail: "Read-only probe: DSH_ENDPOINT / DSH_BIN not configured" };
+      return {
+        health: "standby",
+        summary: "待命（未配置）",
+        detail: "只读探测：未配置 DSH_BIN / DSH_ENDPOINT",
+      };
     },
   });
 

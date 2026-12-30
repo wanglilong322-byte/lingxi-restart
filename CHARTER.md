@@ -16,7 +16,7 @@
   - `ui/public/sculpture/`：原版 `声音雕塑/回响版-0.7.6/设计源文件/`（含全部 GLSL 着色器与 `thumb.jpg`）。
   - `ui/public/vendor/lib/`：原版自带 Three.js、`camera-controls`、`city-tour` 及 MIT 许可证文件（零新增 npm 依赖）。
   - **logo 统一**：四套设计全部采用横向右跃海豚 `crest.js`（禁用立姿 `city-mark.js`）。
-  - **后端桥接**：`ui/public/bridge.js` + `bridge.css` 非侵入接入 `/api/status`、`/api/events`、`/api/session/prompt`、`/api/duplex/interrupt`、`/api/desktop/*`、`/api/ui/theme` 与 `#approval-modal`。
+  - **后端桥接**：`ui/public/bridge.js` + `bridge.css` 非侵入接入 `/api/status`、`/api/events`、`/api/session/prompt`、`/api/duplex/interrupt`、`/api/desktop/*`、`/api/ui/theme`、`/api/orchestrator/*` 与 `#approval-modal`。
 
 ## 3. Harness 外层三插槽（`src/slots/`）
 1. **`duplex`（实时双工流）**：维护单调递增 `generation` 票据；`interrupt()` 一键停播并触发 `session.abort()`；`ingestFrame()` 做归一化 L1 帧差去重与保活节奏控制，只放行关键帧。
@@ -34,5 +34,6 @@
 - **Phase 1（已完成）**：双底座验证 + 硬权限闸门 + 端到端无头 `snapshot ref → click → verify` 闭环。
 - **Phase 2（已完成）**：零构建灵犀 UI 壳 + 本地确认弹窗 + 离线 OpenAI SSE 回放通道。
 - **Phase 3（已完成）**：立项对齐、`DesktopRunner` 契约收口、三插槽可运行骨架。
-- **Phase 4（当前）**：1:1 复刻灵犀数字生命四套原版 WebGL 设计（统一横向海豚 logo）并桥接后端与通用 `tools` 插槽。
+- **Phase 4（已完成）**：1:1 复刻灵犀数字生命四套原版 WebGL 设计（统一横向海豚 logo、`1 主核 + 4 副核` 跨皮肤共享项目模型、深海回响/浮游之庭 3D 环绕）并桥接后端与通用 `tools` 插槽。
+- **Phase 5（已完成）**：轻量化多代理编排底座（`src/orchestrator/` + `data/board.json` + REST/SSE）、灵犀 Pi 主控 `board_*` 工具、`Codex`/`Antigravity`/`DSH` 只读探测 adapter（含非敏感 `lastProbedAt` 与摘要）、「项目 ↔ 看板」实时联动、assignee 筛选与行内拦截回显，全部 4 套皮肤验收通过。
 - **验收铁律**：硬边界零越界、本机实测全绿、4 套原版 WebGL 场景实机渲染通过且零报错、零孤儿进程；未填真 Key 的云端推理项诚实标注 `未验证`。

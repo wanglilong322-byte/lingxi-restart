@@ -44,12 +44,13 @@ export function cityDeck(list,q,ctx,focused){
    '<i></i><time>'+esc(ev.when)+'</time><span>'+esc(ev.title)+'</span>',esc(ev.when)+' · '+ev.title+' · 查看工作变化','streetTime',active.id+'.'+i,'data-order="'+i+'" hidden')).join(''):'';
  return credit+empty+marks+trail
 }
-export function cityClose(q,items,k,panel,tools,{s,btn,esc,ico,short,stages}){
+export function cityClose(q,items,k,panel,tools,{s,btn,esc,ico,short,stages,bridge}){
  const id=numFor(q),place=names[id],label=q.idle?('项目 '+String(Math.max(1,-q.id)).padStart(2,'0')):short(q.name,27);
  const core=btn('cityCore',marker+'<span class="heartHint">项目总览</span>',place+'主核 · 项目总览','cityHeart',id,'data-site="'+id+'" disabled aria-expanded="false"');
  const topo=items.map((item,i)=>btn('branch','<span class="tinyCore"><i></i></span><i class="uxRay" aria-hidden="true"></i><span class="uxNote">'+item+'</span>',item,'routeNode uxNode u'+i+(i===k?' chosen':''),i,k>=0?'disabled tabindex="-1" aria-expanded="'+(i===k)+'"':'aria-expanded="false"')).join('');
  const stamps=q.events.slice(0,5).map((v,i)=>btn('cityTime','<i></i><span>'+esc(v.when)+'</span><small>'+esc(v.title)+'</small>',v.when+' '+v.title+' · 这次变化','uxStamp',i)).join('');
- const head='<div class="uxCloseID"><span><i></i>'+place+'　/　'+(q.idle?'项目星核':stages[q.phase])+'</span><h1>'+esc(label)+'</h1></div>';
+ const badge=q.idle?'':(bridge?.renderProjectBoardBadgeHtml?.(q)||'');
+ const head='<div class="uxCloseID"><span><i></i>'+place+'　/　'+(q.idle?'项目星核':stages[q.phase])+'</span><h1>'+esc(label)+'</h1>'+badge+'</div>';
  return '<div class="fieldRead cityField'+(k>=0?' inspecting':'')+(q.idle?' idle':'')+'">'+head+'<div class="uxMapPins">'+core+topo+'</div>'+stamps+tools+panel+'</div>'
 }
 export function citySheet(k,q,body,detail,labels,{esc,short,ico,btn,s}){

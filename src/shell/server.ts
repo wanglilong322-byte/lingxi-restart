@@ -4,7 +4,7 @@ import http from "node:http";
 import path from "node:path";
 import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
-import { HardPermissionGate } from "../gate/hard-gate.ts";
+import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard-gate.ts";
 import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
 import { loadLlmConfig, type LlmConfig } from "../harness/llm-config.ts";
 import { createLingxiHarness } from "../harness/pi-session.ts";
@@ -158,6 +158,13 @@ function saveTheme(themePrefsPath: string, theme: ThemeId): void {
     `${JSON.stringify({ theme, updatedAt: new Date().toISOString() }, null, 2)}\n`,
     "utf8",
   );
+}
+
+function findBoardPayloadViolation(body: Record<string, unknown>): string | null {
+  const combined = [body.title, body.projectId, body.assignee, body.summary]
+    .filter((v): v is string => typeof v === "string" && v.length > 0)
+    .join("\n");
+  return combined ? findSecretOrProtectedViolation(combined) : null;
 }
 
 export async function createShellServer(
@@ -509,6 +516,11 @@ export async function createShellServer(
 
       if (req.method === "POST" && pathname === "/api/orchestrator/tasks") {
         const body = await readJsonBody(req);
+        const violation = findBoardPayloadViolation(body);
+        if (violation) {
+          sendJson(res, 400, { ok: false, error: "PROTECTED_OR_SECRET_BLOCKED", violation });
+          return;
+        }
         try {
           const task = boardStore.create({
             title: String(body.title ?? ""),
@@ -531,6 +543,11 @@ export async function createShellServer(
         const rawId = orchTaskMatch ? decodeURIComponent(orchTaskMatch[1]) : String(body.id ?? "").trim();
         if (!rawId) {
           sendJson(res, 400, { ok: false, error: "MISSING_TASK_ID" });
+          return;
+        }
+        const violation = findBoardPayloadViolation(body);
+        if (violation) {
+          sendJson(res, 400, { ok: false, error: "PROTECTED_OR_SECRET_BLOCKED", violation });
           return;
         }
         try {

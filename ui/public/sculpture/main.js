@@ -16,7 +16,10 @@ const bridge=createLingxiBridge({
   navigating=true;
   location.href='/?theme='+encodeURIComponent(themeId)+'&place='+encodeURIComponent(s.mode);
  },
- onOrchestratorChange:()=>{if(s.panel==='all'&&!bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'}))show('all')}
+ onOrchestratorChange:()=>{
+  if(s.panel==='all'&&!bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'}))show('all');
+  bridge.patchProjectBoardSummaries(document);
+ }
 });
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],root=document.body,web=window.lxShell;
 const lab=location.hash==='#lab',desktop=!!web,record=web?.role==='records';
@@ -323,7 +326,13 @@ function act(op,v){
   break;
  }
  case 'orch-delete':
-  if(v)bridge.deleteOrchestratorTask(v).then(r=>{note(r?.ok?'已删除编排卡片':'删除失败')});
+  if(v)bridge.deleteOrchestratorTask(v).then(r=>{note(r?.ok?'已删除编排卡片':bridge.formatOrchestratorError(r))});
+  break;
+ case 'orch-filter':
+  bridge.setOrchestratorFilter(v||'all');
+  break;
+ case 'orch-clear-error':
+  bridge.clearOrchestratorError();
   break;
  case 'fold':to('edge');break;
  case 'pull':to('island');break;
@@ -600,7 +609,7 @@ root.addEventListener('submit',e=>{
   const projectId=String(form.querySelector('[name="projectId"]')?.value||'default');
   bridge.createOrchestratorTask({title,assignee,projectId}).then(res=>{
    if(res?.ok){if(titleEl)titleEl.value='';note('已新建编排任务')}
-   else note('建卡失败：'+(res?.error||'unknown'));
+   else note(bridge.formatOrchestratorError(res));
   });
   return;
  }
@@ -613,7 +622,7 @@ root.addEventListener('change',e=>{
  if(!id||!status)return;
  bridge.updateOrchestratorTask(id,{status}).then(res=>{
   if(!res?.ok){
-   note('状态流转失败：'+(res?.error||'unknown'));
+   note(bridge.formatOrchestratorError(res));
    if(s.panel==='all')bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'});
   }
  });

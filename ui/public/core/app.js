@@ -60,7 +60,10 @@ const bridge=createLingxiBridge({
   if(idx===3){navigating=true;location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place);return}
   if(typeof idx==='number'&&idx!==s.skin){s.follow=false;applySkin(idx);try{history.replaceState(null,'','/?theme='+THEME_ID_BY_INDEX[idx]+'&place='+encodeURIComponent(s.place))}catch{}render();wake()}
  },
- onOrchestratorChange:()=>{if(s.page==='progress'&&!bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'}))layers()}
+ onOrchestratorChange:()=>{
+  if(s.page==='progress'&&!bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'}))layers();
+  bridge.patchProjectBoardSummaries(document);
+ }
 });
 const ctx={s,skins,thumbs,ico,esc,getTime,native:isNative,detached,bridge};
 const instructions={auto:'交代一件事，或说说你的想法',brief:'输入一句日常指令',make:'输入任务目标',new:'给新项目起个名字',change:'改成什么？',finish:'写下成果说明，完成后自动标记完成'};
@@ -527,12 +530,13 @@ function expanded(q,k){
  const original=esc(q.original||q.brief||'');
  const histories=changeEntries(q,k,ctx);
  const phase=esc(stages[q.phase]),status=q.phase==='noted'?'尚未启动实际任务':q.phase==='done'?'已记录成果并标记完成':'手动预览，未执行外部操作';
+ const projBoard=q.idle?'':(bridge.renderProjectBoardSummaryHtml(q)||'');
  const overview=q.idle?
   '<p>一个项目由 <strong>1 个主核（项目总览）</strong> 与 <strong>4 个副核</strong> 组成。</p><p>四周的四个副核分别通往：当前进展、任务要求、修改记录、成果。</p><div class="focusOps inlineOps">'+control('new','new','folder-plus','新建项目','soft')+'</div>':
   '<h4>当前进展</h4><p class="nowPhase"><strong>'+phase+'</strong><span>'+status+'</span></p>'+
   '<h4>任务要求</h4><p>'+esc(edited?edited.msg:q.original)+'</p>'+
   '<h4>修改记录</h4><p>共 '+q.events.length+' 条记录'+(q.events[0]?'，最近一次：'+esc(q.events[0].when):'')+'</p>'+
-  '<h4>成果</h4><p>'+esc(q.result||'尚未记录成果')+'</p>';
+  '<h4>成果</h4><p>'+esc(q.result||'尚未记录成果')+'</p>'+projBoard;
  const content=q.idle?[
    '<p>还没有任务。开始后，这里能查看每一步的变化。</p>',
    '<p>在这里交代一件事，最初的要求会保留下来。</p>',
@@ -540,7 +544,7 @@ function expanded(q,k){
    '<p>还没有交付成果。</p>',
    overview
  ]:[
-  '<p class="nowPhase"><strong>'+phase+'</strong><span>'+status+'</span></p>'+histories,
+  '<p class="nowPhase"><strong>'+phase+'</strong><span>'+status+'</span></p>'+projBoard+histories,
   (edited?'<h4>当前要求</h4><p>'+esc(edited.msg)+'</p>':'')+'<h4>原话</h4><p>'+original+'</p><div class="focusOps inlineOps">'+control('edit','','pencil','修改要求','soft')+'</div>',
   histories,
   (q.result?'<h4>已记录成果</h4><p>'+esc(q.result)+'</p>':'<h4>尚未记录成果</h4><p>完成任务后，可点击下方记录成果并标记完成。</p>')+'<div class="focusOps inlineOps">'+(q.phase==='done'?control('state','run','rotate-ccw','重新打开','soft'):control('finish','','check','记录成果','soft'))+'</div>',
@@ -1153,7 +1157,13 @@ function act(a,v,ev){
    break;
  }
  case 'orchDelete':
-   if(v)bridge.deleteOrchestratorTask(v).then(r=>{notify(r?.ok?'已删除编排卡片':'删除失败',1800)});
+   if(v)bridge.deleteOrchestratorTask(v).then(r=>{notify(r?.ok?'已删除编排卡片':bridge.formatOrchestratorError(r),1800)});
+   break;
+ case 'orchFilter':
+   bridge.setOrchestratorFilter(v||'all');
+   break;
+ case 'orchClearError':
+   bridge.clearOrchestratorError();
    break;
  case 'toggle':changePref(v);break;
  case 'filter':s.filter=v;layers();break;
@@ -1240,7 +1250,7 @@ document.addEventListener('submit',e=>{
  const projectId=String(form.querySelector('[name="projectId"]')?.value||'default');
  bridge.createOrchestratorTask({title,assignee,projectId}).then(res=>{
   if(res?.ok){if(titleEl)titleEl.value='';notify('已新建编排任务',1800)}
-  else notify('建卡失败：'+(res?.error||'unknown'),2600);
+  else notify(bridge.formatOrchestratorError(res),3000);
  });
 });
 document.addEventListener('change',e=>{
@@ -1250,7 +1260,7 @@ document.addEventListener('change',e=>{
  if(!id||!status)return;
  bridge.updateOrchestratorTask(id,{status}).then(res=>{
   if(!res?.ok){
-   notify('状态流转失败：'+(res?.error||'unknown'),2400);
+   notify(bridge.formatOrchestratorError(res),2800);
    if(s.page==='progress')bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'});
   }
  });

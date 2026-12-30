@@ -39,12 +39,68 @@ export const ORCH_ASSIGNEE_OPTIONS = [
   { id: "dsh", label: "DSH (只读)" },
 ];
 
+export const ORCH_FILTER_OPTIONS = [
+  { id: "all", label: "全部" },
+  { id: "lingxi", label: "灵犀" },
+  { id: "codex", label: "Codex" },
+  { id: "antigravity", label: "Antigravity" },
+  { id: "dsh", label: "DSH" },
+];
+
 const ORCH_ASSIGNEE_NAME = {
   lingxi: "灵犀 (Pi)",
   codex: "Codex",
   antigravity: "Antigravity",
   dsh: "DSH",
 };
+
+function formatProbeTime(iso) {
+  if (!iso || typeof iso !== "string") return "";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return "";
+  return d.toLocaleTimeString("zh-CN", { hour12: false, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+}
+
+export function formatOrchestratorError(res) {
+  const code = res?.error;
+  if (code === "PROTECTED_OR_SECRET_BLOCKED") {
+    return `已拦截受保护路径或密钥（${res.violation || "硬权限闸门"}）`;
+  }
+  if (code === "INVALID_TRANSITION") {
+    return "非法状态流转：已完成任务需先切回「待办」";
+  }
+  if (code === "INVALID_TITLE") {
+    return "请输入有效的任务标题";
+  }
+  if (code === "INVALID_STATUS") {
+    return "无效的任务状态";
+  }
+  if (code === "TASK_NOT_FOUND") {
+    return "未找到对应任务卡片";
+  }
+  return `操作失败：${code || "未知错误"}`;
+}
+
+function buildFilterChipsHtml(activeFilter, attr) {
+  const filterAction = attr === "data-do" ? "orch-filter" : "orchFilter";
+  return ORCH_FILTER_OPTIONS.map((opt) => {
+    const active = opt.id === activeFilter;
+    return (
+      '<button type="button" class="lx-orch-filter-btn' + (active ? " active" : "") + '" ' +
+      attr + '="' + filterAction + '" data-v="' + escHtml(opt.id) + '" ' +
+      'aria-pressed="' + (active ? "true" : "false") + '">' + escHtml(opt.label) + '</button>'
+    );
+  }).join("");
+}
+
+function buildErrorInnerHtml(errorMsg, attr) {
+  if (!errorMsg) return "";
+  const clearAction = attr === "data-do" ? "orch-clear-error" : "orchClearError";
+  return (
+    '<span class="lx-orch-error-text">' + escHtml(errorMsg) + '</span>' +
+    '<button type="button" class="lx-orch-error-close" ' + attr + '="' + clearAction + '" aria-label="关闭提示">×</button>'
+  );
+}
 
 function escHtml(value) {
   return String(value ?? "").replace(/[&<>"']/g, (ch) => (
@@ -72,20 +128,33 @@ function buildAdaptersHtml(adapters) {
     '<span class="lx-orch-chip lx-orch-pi" data-health="ready" title="灵犀 Pi 主控：可读写并编排看板任务">' +
     '<i class="lx-orch-dot" aria-hidden="true"></i><b>灵犀 Pi</b><em>主控</em></span>';
   const rest = (Array.isArray(adapters) ? adapters : [])
-    .map((a) => (
-      '<span class="lx-orch-chip" data-health="' + escHtml(a.health || "standby") + '" title="' + escHtml(a.detail || "") + '">' +
-      '<i class="lx-orch-dot" aria-hidden="true"></i><b>' + escHtml(a.name || a.id) + '</b><em>' + (a.readOnly ? "只读" : "") + '</em></span>'
-    ))
+    .map((a) => {
+      const time = formatProbeTime(a.lastProbedAt || a.lastProbeAt);
+      const header = [a.name || a.id, a.summary || "", time ? `探测于 ${time}` : ""].filter(Boolean).join(" · ");
+      const tooltip = [header, a.detail || ""].filter(Boolean).join("\n");
+      return (
+        '<span class="lx-orch-chip" data-health="' + escHtml(a.health || "standby") + '" title="' + escHtml(tooltip) + '">' +
+        '<i class="lx-orch-dot" aria-hidden="true"></i><b>' + escHtml(a.name || a.id) + '</b><em>' + (a.readOnly ? "只读" : "") + '</em></span>'
+      );
+    })
     .join("");
   return piChip + rest;
 }
 
-function buildTasksHtml(tasks, projectMap, attr) {
+function buildTasksHtml(tasks, projectMap, attr, activeFilter = "all") {
   const delAction = attr === "data-do" ? "orch-delete" : "orchDelete";
-  const list = Array.isArray(tasks) ? tasks.slice(0, 20) : [];
-  if (list.length === 0) {
+  const allTasks = Array.isArray(tasks) ? tasks : [];
+  if (allTasks.length === 0) {
     return '<p class="lx-orch-empty">暂无编排卡片（灵犀 Pi 主控可建卡，Codex / Antigravity / DSH 默认只读探测）</p>';
   }
+  const filtered = activeFilter && activeFilter !== "all"
+    ? allTasks.filter((t) => String(t.assignee || "") === activeFilter)
+    : allTasks;
+  if (filtered.length === 0) {
+    const label = ORCH_FILTER_OPTIONS.find((o) => o.id === activeFilter)?.label || activeFilter;
+    return `<p class="lx-orch-empty">当前筛选（${escHtml(label)}）下暂无卡片</p>`;
+  }
+  const list = filtered.slice(0, 20);
   const rows = list.map((t) => {
     const status = ORCH_STATUS_LIST.includes(t.status) ? t.status : "queued";
     const allowed = ORCH_ALLOWED_NEXT[status] || ORCH_STATUS_LIST;
@@ -277,6 +346,8 @@ export function createLingxiBridge(hooks = {}) {
     adapters: [],
     updatedAt: null,
   };
+  let activeAssigneeFilter = "all";
+  let lastOrchestratorError = "";
   let pendingApprovalId = null;
   let activePromptCount = 0;
   let lastLocalTheme = null;
@@ -365,7 +436,13 @@ export function createLingxiBridge(hooks = {}) {
       body: JSON.stringify(input || {}),
     });
     const data = await res.json();
-    if (res.ok) await refreshOrchestrator();
+    if (res.ok && data?.ok !== false) {
+      lastOrchestratorError = "";
+      await refreshOrchestrator();
+    } else {
+      lastOrchestratorError = formatOrchestratorError(data);
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    }
     return data;
   }
 
@@ -376,7 +453,13 @@ export function createLingxiBridge(hooks = {}) {
       body: JSON.stringify(patch || {}),
     });
     const data = await res.json();
-    if (res.ok) await refreshOrchestrator();
+    if (res.ok && data?.ok !== false) {
+      lastOrchestratorError = "";
+      await refreshOrchestrator();
+    } else {
+      lastOrchestratorError = formatOrchestratorError(data);
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    }
     return data;
   }
 
@@ -385,8 +468,104 @@ export function createLingxiBridge(hooks = {}) {
       method: "DELETE",
     });
     const data = await res.json();
-    if (res.ok) await refreshOrchestrator();
+    if (res.ok && data?.ok !== false) {
+      lastOrchestratorError = "";
+      await refreshOrchestrator();
+    } else {
+      lastOrchestratorError = formatOrchestratorError(data);
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    }
     return data;
+  }
+
+  function setOrchestratorFilter(assignee) {
+    const next = ORCH_FILTER_OPTIONS.some((o) => o.id === assignee) ? assignee : "all";
+    activeAssigneeFilter = next;
+    hooks.onOrchestratorChange?.(cachedOrchestrator);
+    return next;
+  }
+
+  function clearOrchestratorError() {
+    lastOrchestratorError = "";
+    hooks.onOrchestratorChange?.(cachedOrchestrator);
+  }
+
+  function getProjectBoardStats(projectId, projectName = "") {
+    const pid = String(projectId || "");
+    const rawNum = pid.startsWith("project-") ? pid.slice(8) : "";
+    const pname = String(projectName || "").trim();
+    const matched = (Array.isArray(cachedOrchestrator.tasks) ? cachedOrchestrator.tasks : []).filter((t) => {
+      const tp = String(t.projectId || "");
+      if (!tp) return false;
+      if (pid && tp === pid) return true;
+      if (rawNum && tp === rawNum) return true;
+      if (pname && tp === pname) return true;
+      return false;
+    });
+    const counts = { queued: 0, running: 0, blocked: 0, done: 0 };
+    for (const t of matched) {
+      if (t.status in counts) counts[t.status] += 1;
+    }
+    return { tasks: matched, counts, total: matched.length };
+  }
+
+  function buildProjectBoardInnerHtml(projectId, projectName) {
+    const { tasks, counts: c, total } = getProjectBoardStats(projectId, projectName);
+    const head = `<div class="lx-proj-board-head"><strong>关联编排看板</strong><span>${total} 项</span></div>`;
+    const countsLine = `<div class="lx-proj-board-counts"><span>待办 ${c.queued}</span><i>·</i><span>运行 ${c.running}</span><i>·</i><span>阻塞 ${c.blocked}</span><i>·</i><span>完成 ${c.done}</span></div>`;
+    if (total === 0) {
+      return head + countsLine + '<p class="lx-proj-board-empty">暂无关联编排卡片（可在「工作进展」新建并关联本项目）</p>';
+    }
+    const items = tasks.slice(0, 3).map((t) => {
+      const st = ORCH_STATUS_LIST.includes(t.status) ? t.status : "queued";
+      const assigneeDisplay = ORCH_ASSIGNEE_NAME[t.assignee] || t.assignee || "unassigned";
+      return (
+        '<div class="lx-proj-board-item">' +
+        `<span class="lx-orch-status" data-status="${escHtml(st)}">${escHtml(ORCH_STATUS_LABEL[st] || st)}</span>` +
+        `<b>${escHtml(t.title)}</b><em>${escHtml(assigneeDisplay)}</em></div>`
+      );
+    }).join("");
+    const more = total > 3 ? `<small class="lx-proj-board-more">其余 ${total - 3} 项请在「工作进展」查看</small>` : "";
+    return head + countsLine + `<div class="lx-proj-board-list">${items}</div>` + more;
+  }
+
+  function renderProjectBoardSummaryHtml(project) {
+    if (!project || project.idle || !(Number.isInteger(project.id) && project.id > 0)) return "";
+    const projectId = `project-${project.id}`;
+    const projectName = String(project.name || "").trim();
+    return (
+      `<div class="lx-proj-board" data-project-id="${escHtml(projectId)}" data-project-name="${escHtml(projectName)}">` +
+      buildProjectBoardInnerHtml(projectId, projectName) +
+      '</div>'
+    );
+  }
+
+  function renderProjectBoardBadgeHtml(project) {
+    if (!project || project.idle || !(Number.isInteger(project.id) && project.id > 0)) return "";
+    const projectId = `project-${project.id}`;
+    const projectName = String(project.name || "").trim();
+    const { counts: c, total } = getProjectBoardStats(projectId, projectName);
+    const hidden = total === 0 ? " hidden" : "";
+    return (
+      `<span class="lx-proj-board-badge" data-project-id="${escHtml(projectId)}" data-project-name="${escHtml(projectName)}"${hidden}>` +
+      `编排 ${total}（待办 ${c.queued} · 运行 ${c.running} · 阻 ${c.blocked} · 完 ${c.done}）</span>`
+    );
+  }
+
+  function patchProjectBoardSummaries(rootEl = document) {
+    if (!rootEl?.querySelectorAll) return;
+    for (const el of rootEl.querySelectorAll(".lx-proj-board")) {
+      const pid = el.dataset.projectId || "";
+      const pname = el.dataset.projectName || "";
+      el.innerHTML = buildProjectBoardInnerHtml(pid, pname);
+    }
+    for (const el of rootEl.querySelectorAll(".lx-proj-board-badge")) {
+      const pid = el.dataset.projectId || "";
+      const pname = el.dataset.projectName || "";
+      const { counts: c, total } = getProjectBoardStats(pid, pname);
+      el.hidden = total === 0;
+      el.textContent = `编排 ${total}（待办 ${c.queued} · 运行 ${c.running} · 阻 ${c.blocked} · 完 ${c.done}）`;
+    }
   }
 
   function renderOrchestratorPanelHtml({ projects = [], attr = "data-a" } = {}) {
@@ -414,7 +593,9 @@ export function createLingxiBridge(hooks = {}) {
       `<select name="assignee" class="lx-orch-select" aria-label="指派对象">${assigneeOpts}</select>` +
       `<select name="projectId" class="lx-orch-select" aria-label="关联共享项目">${projectOpts}</select>` +
       '</div></form>' +
-      `<div class="lx-orch-tasks-wrap">${buildTasksHtml(cachedOrchestrator.tasks, projectMap, attr)}</div>` +
+      `<div class="lx-orch-error" role="alert"${lastOrchestratorError ? "" : " hidden"}>${buildErrorInnerHtml(lastOrchestratorError, attr)}</div>` +
+      `<div class="lx-orch-filters" role="group" aria-label="按指派筛选">${buildFilterChipsHtml(activeAssigneeFilter, attr)}</div>` +
+      `<div class="lx-orch-tasks-wrap">${buildTasksHtml(cachedOrchestrator.tasks, projectMap, attr, activeAssigneeFilter)}</div>` +
       '</section>'
     );
   }
@@ -428,8 +609,15 @@ export function createLingxiBridge(hooks = {}) {
     if (countsEl) countsEl.textContent = buildCountsText(cachedOrchestrator.counts);
     const adaptersEl = panel.querySelector(".lx-orch-adapters");
     if (adaptersEl) adaptersEl.innerHTML = buildAdaptersHtml(cachedOrchestrator.adapters);
+    const errorEl = panel.querySelector(".lx-orch-error");
+    if (errorEl) {
+      errorEl.hidden = !lastOrchestratorError;
+      errorEl.innerHTML = buildErrorInnerHtml(lastOrchestratorError, attr);
+    }
+    const filtersEl = panel.querySelector(".lx-orch-filters");
+    if (filtersEl) filtersEl.innerHTML = buildFilterChipsHtml(activeAssigneeFilter, attr);
     const tasksWrap = panel.querySelector(".lx-orch-tasks-wrap");
-    if (tasksWrap) tasksWrap.innerHTML = buildTasksHtml(cachedOrchestrator.tasks, projectMap, attr);
+    if (tasksWrap) tasksWrap.innerHTML = buildTasksHtml(cachedOrchestrator.tasks, projectMap, attr, activeAssigneeFilter);
     return true;
   }
 
@@ -607,6 +795,14 @@ export function createLingxiBridge(hooks = {}) {
     createOrchestratorTask,
     updateOrchestratorTask,
     deleteOrchestratorTask,
+    setOrchestratorFilter,
+    getOrchestratorFilter: () => activeAssigneeFilter,
+    clearOrchestratorError,
+    formatOrchestratorError,
+    getProjectBoardStats,
+    renderProjectBoardSummaryHtml,
+    renderProjectBoardBadgeHtml,
+    patchProjectBoardSummaries,
     renderOrchestratorPanelHtml,
     patchOrchestratorPanel,
     setTheme,
