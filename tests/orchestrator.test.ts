@@ -1,0 +1,250 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { describe, it } from "node:test";
+import { AdapterRegistry, ReadOnlyProbeAdapter, createDefaultAdapters } from "../src/orchestrator/adapters.ts";
+import { canTransitionTaskStatus, type BoardTask } from "../src/orchestrator/contract.ts";
+import { KanbanBoardStore } from "../src/orchestrator/store.ts";
+import { createShellServer } from "../src/shell/server.ts";
+import type { DesktopEnvelope, DesktopRunner } from "../src/desktop/contract.ts";
+
+const PROJECT_ROOT = "F:\\新灵犀-新起跑";
+const TMP_BOARD = path.join(PROJECT_ROOT, "logs", "test-orchestrator-board.json");
+const TMP_HTTP_BOARD = path.join(PROJECT_ROOT, "logs", "test-orchestrator-http-board.json");
+const TMP_AUDIT = path.join(PROJECT_ROOT, "logs", "test-orchestrator-audit.jsonl");
+
+function cleanup(filePath: string): void {
+  if (fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+  }
+}
+
+describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
+  it("Test 1: default Codex / Antigravity / DSH adapters satisfy AgentAdapter contract and stay read-only", async () => {
+    const registry = new AdapterRegistry(
+      createDefaultAdapters({
+        PATH: "",
+        DSH_ENDPOINT: "http://127.0.0.1:9999",
+      }),
+    );
+    const ids = registry.list().map((a) => a.id);
+    assert.deepEqual(ids, ["codex", "antigravity", "dsh"]);
+
+    const probes = await registry.probeAll();
+    assert.equal(probes.length, 3);
+    for (const p of probes) {
+      assert.equal(p.readOnly, true);
+      assert.equal(p.mode, "probe-only");
+      assert.ok(p.probedAt);
+    }
+
+    const codex = registry.get("codex");
+    assert.ok(codex);
+    assert.equal(codex.status().health, "standby");
+    const dispatchRes = await codex.dispatch({
+      taskId: "t-1",
+      title: "Sample read-only task",
+      projectId: "proj-1",
+    });
+    assert.equal(dispatchRes.ok, true);
+    assert.equal(dispatchRes.accepted, false);
+    assert.equal(dispatchRes.readOnly, true);
+
+    const cancelRes = await codex.cancel("t-1");
+    assert.equal(cancelRes.ok, true);
+    assert.equal(cancelRes.cancelled, false);
+
+    const dsh = registry.get("dsh");
+    assert.ok(dsh);
+    assert.equal(dsh.status().health, "ready");
+    assert.equal(dsh.status().readOnly, true);
+  });
+
+  it("Test 2: ReadOnlyProbeAdapter handles throwing probes gracefully", async () => {
+    const broken = new ReadOnlyProbeAdapter({
+      id: "broken",
+      name: "Broken",
+      probeFn() {
+        throw new Error("probe_boom");
+      },
+    });
+    const res = await broken.probe();
+    assert.equal(res.health, "unavailable");
+    assert.equal(res.detail, "probe_boom");
+    assert.equal(broken.status().health, "unavailable");
+  });
+
+  it("Test 3: KanbanBoardStore handles CRUD, filtering, transitions, validation, and disk reload", () => {
+    cleanup(TMP_BOARD);
+    const events: string[] = [];
+    try {
+      const store = new KanbanBoardStore({
+        storePath: TMP_BOARD,
+        onChange: (ev) => events.push(`${ev.action}:${ev.taskId}`),
+      });
+
+      assert.throws(() => store.create({ title: "   " }), /INVALID_TITLE/);
+      assert.equal(canTransitionTaskStatus("done", "running"), false);
+      assert.equal(canTransitionTaskStatus("done", "queued"), true);
+
+      const t1 = store.create({
+        title: "接入 Codex 只读探测",
+        projectId: "phase5",
+        assignee: "codex",
+        summary: "检查 CLI 路径",
+      });
+      assert.equal(t1.status, "queued");
+      assert.equal(store.get(t1.id)?.title, "接入 Codex 只读探测");
+
+      const running = store.update(t1.id, { status: "running", summary: "探测中" });
+      assert.equal(running?.status, "running");
+      const blocked = store.update(t1.id, { status: "blocked", summary: "等待确认" });
+      assert.equal(blocked?.status, "blocked");
+      const done = store.update(t1.id, { status: "done", summary: "已完成" });
+      assert.equal(done?.status, "done");
+
+      assert.throws(() => store.update(t1.id, { status: "running" }), /INVALID_TRANSITION/);
+      const reopened = store.update(t1.id, { status: "queued" });
+      assert.equal(reopened?.status, "queued");
+
+      const t2 = store.create({ title: "DSH 预留接口", projectId: "phase5", assignee: "dsh", status: "running" });
+      assert.equal(store.list({ assignee: "dsh" }).length, 1);
+      assert.equal(store.list({ status: "running" }).length, 1);
+      assert.deepEqual(store.counts(), { queued: 1, running: 1, blocked: 0, done: 0 });
+
+      // Persistence reload check
+      const reloaded = new KanbanBoardStore({ storePath: TMP_BOARD });
+      assert.equal(reloaded.list().length, 2);
+      assert.equal(reloaded.get(t2.id)?.assignee, "dsh");
+
+      assert.equal(reloaded.remove(t1.id), true);
+      assert.equal(reloaded.remove("missing-id"), false);
+      assert.equal(reloaded.list().length, 1);
+      assert.ok(events.length >= 5);
+    } finally {
+      cleanup(TMP_BOARD);
+    }
+  });
+
+  it("Test 4: Shell server exposes /api/orchestrator/* routes and pushes SSE orchestrator_updated", async () => {
+    cleanup(TMP_HTTP_BOARD);
+    cleanup(TMP_AUDIT);
+
+    const mockRunner: DesktopRunner = {
+      handId: "mock-desktop",
+      capabilities: ["uia"],
+      async run(command): Promise<DesktopEnvelope> {
+        return { ok: true, command, data: [] };
+      },
+    };
+
+    const shell = await createShellServer({
+      port: 0,
+      projectRoot: PROJECT_ROOT,
+      runner: mockRunner,
+      boardStorePath: TMP_HTTP_BOARD,
+      auditLogPath: TMP_AUDIT,
+      adapters: createDefaultAdapters({ PATH: "" }),
+    });
+
+    const controller = new AbortController();
+    const sseEvents: Array<{ event: string; data: unknown }> = [];
+
+    const sseReader = (async () => {
+      const res = await fetch(`${shell.url}/api/events`, { signal: controller.signal });
+      const reader = res.body?.getReader();
+      if (!reader) return;
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const blocks = buf.split("\n\n");
+        buf = blocks.pop() ?? "";
+        for (const block of blocks) {
+          const evLine = block.split("\n").find((l) => l.startsWith("event: "));
+          const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
+          if (evLine && dataLine) {
+            sseEvents.push({
+              event: evLine.slice(7).trim(),
+              data: JSON.parse(dataLine.slice(6)),
+            });
+          }
+        }
+      }
+    })().catch(() => undefined);
+
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+
+      const state0 = await fetch(`${shell.url}/api/orchestrator/state`).then((r) => r.json());
+      assert.equal(state0.ok, true);
+      assert.equal(state0.adapters.length, 3);
+      assert.equal(state0.tasks.length, 0);
+
+      const adaptersRes = await fetch(`${shell.url}/api/orchestrator/adapters?refresh=1`).then((r) => r.json());
+      assert.equal(adaptersRes.ok, true);
+      assert.deepEqual(
+        adaptersRes.adapters.map((a: { id: string }) => a.id),
+        ["codex", "antigravity", "dsh"],
+      );
+
+      const badCreate = await fetch(`${shell.url}/api/orchestrator/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ title: "" }),
+      });
+      assert.equal(badCreate.status, 400);
+
+      const createRes = await fetch(`${shell.url}/api/orchestrator/tasks`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          title: "多代理看板首卡",
+          projectId: "lingxi",
+          assignee: "antigravity",
+          summary: "验证 REST + SSE",
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const created = (await createRes.json()) as { ok: boolean; task: BoardTask };
+      assert.equal(created.ok, true);
+      assert.equal(created.task.status, "queued");
+
+      const patchRes = await fetch(`${shell.url}/api/orchestrator/tasks/${encodeURIComponent(created.task.id)}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "running" }),
+      });
+      assert.equal(patchRes.status, 200);
+      const patched = (await patchRes.json()) as { ok: boolean; task: BoardTask };
+      assert.equal(patched.task.status, "running");
+
+      const missingPatch = await fetch(`${shell.url}/api/orchestrator/tasks/not-exist`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ status: "done" }),
+      });
+      assert.equal(missingPatch.status, 404);
+
+      const filtered = await fetch(`${shell.url}/api/orchestrator/tasks?status=running`).then((r) => r.json());
+      assert.equal(filtered.tasks.length, 1);
+
+      const delRes = await fetch(`${shell.url}/api/orchestrator/tasks/${encodeURIComponent(created.task.id)}`, {
+        method: "DELETE",
+      });
+      assert.equal(delRes.status, 200);
+
+      await new Promise((r) => setTimeout(r, 100));
+      const orchUpdates = sseEvents.filter((e) => e.event === "orchestrator_updated");
+      assert.ok(orchUpdates.length >= 3, `Expected >=3 orchestrator_updated SSE events, got ${orchUpdates.length}`);
+    } finally {
+      controller.abort();
+      await sseReader;
+      await shell.close();
+      cleanup(TMP_HTTP_BOARD);
+      cleanup(TMP_AUDIT);
+    }
+  });
+});

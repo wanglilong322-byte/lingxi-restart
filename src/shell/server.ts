@@ -11,6 +11,14 @@ import { createLingxiHarness } from "../harness/pi-session.ts";
 import { DuplexSlot, type FrameInput } from "../slots/duplex.ts";
 import { HabitMemorySlot, type HabitCategory } from "../slots/memory.ts";
 import { ResultToolRegistry, type ResultToolPlugin } from "../slots/tools.ts";
+import { AdapterRegistry, createDefaultAdapters } from "../orchestrator/adapters.ts";
+import {
+  isBoardTaskStatus,
+  type AgentAdapter,
+  type BoardTaskStatus,
+  type OrchestratorStateSnapshot,
+} from "../orchestrator/contract.ts";
+import { KanbanBoardStore } from "../orchestrator/store.ts";
 import { startOfflineStubServer, type OfflineStubServer } from "./offline-stub.ts";
 
 export const THEME_IDS = [
@@ -32,10 +40,12 @@ export interface ShellServerOptions {
   auditLogPath?: string;
   habitStorePath?: string;
   themePrefsPath?: string;
+  boardStorePath?: string;
   approvalTimeoutMs?: number;
   runner?: DesktopRunner;
   fallbackRunner?: DesktopRunner;
   resultTools?: ResultToolPlugin[];
+  adapters?: AgentAdapter[];
 }
 
 export interface PendingApprovalRecord {
@@ -256,6 +266,22 @@ export async function createShellServer(
     onChange: (snapshot) => broadcast("memory_updated", snapshot),
   });
 
+  const adapterRegistry = new AdapterRegistry(options.adapters ?? createDefaultAdapters());
+  await adapterRegistry.probeAll();
+
+  const boardStorePath = options.boardStorePath ?? path.join(projectRoot, "data", "board.json");
+  let boardStore!: KanbanBoardStore;
+  const buildOrchestratorState = (): OrchestratorStateSnapshot => ({
+    tasks: boardStore.list(),
+    counts: boardStore.counts(),
+    adapters: adapterRegistry.snapshots(),
+    updatedAt: new Date().toISOString(),
+  });
+  boardStore = new KanbanBoardStore({
+    storePath: boardStorePath,
+    onChange: () => broadcast("orchestrator_updated", buildOrchestratorState()),
+  });
+
   const primaryHarness = await createLingxiHarness({
     gate,
     runner: handRouter,
@@ -361,6 +387,10 @@ export async function createShellServer(
             confirmed: memorySlot.listConfirmed(),
             pending: memorySlot.listPending(),
           },
+          orchestrator: {
+            counts: boardStore.counts(),
+            adapters: adapterRegistry.snapshots(),
+          },
           llm: {
             configured: Boolean(llmState.config),
             provider: llmState.config?.provider ?? null,
@@ -432,6 +462,96 @@ export async function createShellServer(
           confirmed: memorySlot.listConfirmed(),
           pending: memorySlot.listPending(),
         });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/orchestrator/state") {
+        sendJson(res, 200, {
+          ok: true,
+          ...buildOrchestratorState(),
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/orchestrator/adapters") {
+        if (reqUrl.searchParams.get("refresh") === "1") {
+          await adapterRegistry.probeAll();
+          broadcast("orchestrator_updated", buildOrchestratorState());
+        }
+        sendJson(res, 200, {
+          ok: true,
+          adapters: adapterRegistry.snapshots(),
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/orchestrator/tasks") {
+        const statusParam = reqUrl.searchParams.get("status");
+        if (statusParam !== null && !isBoardTaskStatus(statusParam)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_STATUS" });
+          return;
+        }
+        const projectId = reqUrl.searchParams.get("projectId") ?? undefined;
+        const assignee = reqUrl.searchParams.get("assignee") ?? undefined;
+        const tasks = boardStore.list({
+          ...(statusParam ? { status: statusParam as BoardTaskStatus } : {}),
+          ...(projectId ? { projectId } : {}),
+          ...(assignee ? { assignee } : {}),
+        });
+        sendJson(res, 200, { ok: true, tasks, counts: boardStore.counts() });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/orchestrator/tasks") {
+        const body = await readJsonBody(req);
+        try {
+          const task = boardStore.create({
+            title: String(body.title ?? ""),
+            ...(typeof body.projectId === "string" ? { projectId: body.projectId } : {}),
+            ...(typeof body.assignee === "string" ? { assignee: body.assignee } : {}),
+            ...(body.status !== undefined ? { status: body.status as BoardTaskStatus } : {}),
+            ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+          });
+          sendJson(res, 201, { ok: true, task, counts: boardStore.counts() });
+        } catch (err) {
+          const code = err instanceof Error ? err.message : "INVALID_TASK";
+          sendJson(res, 400, { ok: false, error: code });
+        }
+        return;
+      }
+
+      const orchTaskMatch = pathname.match(/^\/api\/orchestrator\/tasks\/([^/]+)$/);
+      if (req.method === "PATCH" && (orchTaskMatch || pathname === "/api/orchestrator/tasks")) {
+        const body = await readJsonBody(req);
+        const rawId = orchTaskMatch ? decodeURIComponent(orchTaskMatch[1]) : String(body.id ?? "").trim();
+        if (!rawId) {
+          sendJson(res, 400, { ok: false, error: "MISSING_TASK_ID" });
+          return;
+        }
+        try {
+          const updated = boardStore.update(rawId, {
+            ...(typeof body.title === "string" ? { title: body.title } : {}),
+            ...(typeof body.projectId === "string" ? { projectId: body.projectId } : {}),
+            ...(typeof body.assignee === "string" ? { assignee: body.assignee } : {}),
+            ...(body.status !== undefined ? { status: body.status as BoardTaskStatus } : {}),
+            ...(typeof body.summary === "string" ? { summary: body.summary } : {}),
+          });
+          if (!updated) {
+            sendJson(res, 404, { ok: false, error: "TASK_NOT_FOUND" });
+            return;
+          }
+          sendJson(res, 200, { ok: true, task: updated, counts: boardStore.counts() });
+        } catch (err) {
+          const code = err instanceof Error ? err.message : "INVALID_TASK_UPDATE";
+          sendJson(res, 400, { ok: false, error: code });
+        }
+        return;
+      }
+
+      if (req.method === "DELETE" && orchTaskMatch) {
+        const id = decodeURIComponent(orchTaskMatch[1]);
+        const removed = boardStore.remove(id);
+        sendJson(res, removed ? 200 : 404, { ok: removed, id, counts: boardStore.counts() });
         return;
       }
 

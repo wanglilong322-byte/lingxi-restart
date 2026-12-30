@@ -59,7 +59,8 @@ const bridge=createLingxiBridge({
   const idx=THEME_INDEX_BY_ID[themeId];
   if(idx===3){navigating=true;location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place);return}
   if(typeof idx==='number'&&idx!==s.skin){s.follow=false;applySkin(idx);try{history.replaceState(null,'','/?theme='+THEME_ID_BY_INDEX[idx]+'&place='+encodeURIComponent(s.place))}catch{}render();wake()}
- }
+ },
+ onOrchestratorChange:()=>{if(s.page==='progress')layers()}
 });
 const ctx={s,skins,thumbs,ico,esc,getTime,native:isNative,detached,bridge};
 const instructions={auto:'交代一件事，或说说你的想法',brief:'输入一句日常指令',make:'输入任务目标',new:'给新项目起个名字',change:'改成什么？',finish:'写下成果说明，完成后自动标记完成'};
@@ -1140,6 +1141,17 @@ function act(a,v,ev){
      bridge.refreshStatus();
    });
    break;
+ case 'orchProbe':
+   bridge.probeOrchestratorAdapters().then(()=>{
+     if(s.page==='progress')layers();
+     notify('已完成多代理只读探测',2000);
+   });
+   break;
+ case 'orchAdvance':{
+   const [taskId,nextStatus]=String(v||'').split('|');
+   if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus}).then(()=>{if(s.page==='progress')layers()});
+   break;
+ }
  case 'toggle':changePref(v);break;
  case 'filter':s.filter=v;layers();break;
  case 'setting':page('setting',v);break;

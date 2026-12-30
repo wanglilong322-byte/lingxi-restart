@@ -15,7 +15,8 @@ const bridge=createLingxiBridge({
   if(navigating||themeId==='sound-sculpture')return;
   navigating=true;
   location.href='/?theme='+encodeURIComponent(themeId)+'&place='+encodeURIComponent(s.mode);
- }
+ },
+ onOrchestratorChange:()=>{if(s.panel==='all')show('all')}
 });
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],root=document.body,web=window.lxShell;
 const lab=location.hash==='#lab',desktop=!!web,record=web?.role==='records';
@@ -174,7 +175,7 @@ function show(layer,sub=s.index){
  const same=!!s.panel;
  if(layer==='detail')s.sub=sub;
  s.panel=layer;
- $('#aside').innerHTML=sheet(s,task(),tasks);bar();
+ $('#aside').innerHTML=sheet(s,task(),tasks,bridge);bar();
  if(same)$('#sheet').classList.add('opened');
  $$('.bud').forEach((x,i)=>x.classList.toggle('lit',layer==='detail'&&s.sub===i));
  if($('#notes')){
@@ -313,6 +314,14 @@ function act(op,v){
  }
  case 'setting':s[v]=!s[v];persist();showDrawer();sub();break;
  case 'separate':web?.detach();break;
+ case 'orch-probe':
+  bridge.probeOrchestratorAdapters().then(()=>{if(s.panel==='all')show('all');note('已完成多代理只读探测')});
+  break;
+ case 'orch-advance':{
+  const [taskId,nextStatus]=String(v||'').split('|');
+  if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus}).then(()=>{if(s.panel==='all')show('all')});
+  break;
+ }
  case 'fold':to('edge');break;
  case 'pull':to('island');break;
  case 'quit':web?.close();break;

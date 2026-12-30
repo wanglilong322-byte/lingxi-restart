@@ -174,6 +174,12 @@ function ensureApprovalModal(onResolve) {
 
 export function createLingxiBridge(hooks = {}) {
   let cachedStatus = null;
+  let cachedOrchestrator = {
+    tasks: [],
+    counts: { queued: 0, running: 0, blocked: 0, done: 0 },
+    adapters: [],
+    updatedAt: null,
+  };
   let pendingApprovalId = null;
   let activePromptCount = 0;
   let lastLocalTheme = null;
@@ -219,6 +225,62 @@ export function createLingxiBridge(hooks = {}) {
       // stay quiet when offline
     }
     return cachedStatus;
+  }
+
+  async function refreshOrchestrator() {
+    try {
+      const res = await fetch("/api/orchestrator/state");
+      if (!res.ok) return cachedOrchestrator;
+      const data = await res.json();
+      cachedOrchestrator = {
+        tasks: Array.isArray(data.tasks) ? data.tasks : [],
+        counts: data.counts || { queued: 0, running: 0, blocked: 0, done: 0 },
+        adapters: Array.isArray(data.adapters) ? data.adapters : [],
+        updatedAt: data.updatedAt || null,
+      };
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    } catch {
+      // stay quiet when offline
+    }
+    return cachedOrchestrator;
+  }
+
+  async function probeOrchestratorAdapters() {
+    try {
+      const res = await fetch("/api/orchestrator/adapters?refresh=1");
+      if (!res.ok) return cachedOrchestrator.adapters;
+      const data = await res.json();
+      cachedOrchestrator = {
+        ...cachedOrchestrator,
+        adapters: Array.isArray(data.adapters) ? data.adapters : [],
+      };
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    } catch {
+      // stay quiet when offline
+    }
+    return cachedOrchestrator.adapters;
+  }
+
+  async function createOrchestratorTask(input) {
+    const res = await fetch("/api/orchestrator/tasks", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(input || {}),
+    });
+    const data = await res.json();
+    if (res.ok) await refreshOrchestrator();
+    return data;
+  }
+
+  async function updateOrchestratorTask(id, patch) {
+    const res = await fetch(`/api/orchestrator/tasks/${encodeURIComponent(id)}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch || {}),
+    });
+    const data = await res.json();
+    if (res.ok) await refreshOrchestrator();
+    return data;
   }
 
   async function setTheme(themeId) {
@@ -368,16 +430,32 @@ export function createLingxiBridge(hooks = {}) {
       }
       hooks.onThemeChanged?.(nextTheme);
     });
+    es.addEventListener("orchestrator_updated", (e) => {
+      const data = JSON.parse(e.data);
+      cachedOrchestrator = {
+        tasks: Array.isArray(data.tasks) ? data.tasks : [],
+        counts: data.counts || { queued: 0, running: 0, blocked: 0, done: 0 },
+        adapters: Array.isArray(data.adapters) ? data.adapters : [],
+        updatedAt: data.updatedAt || null,
+      };
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    });
   } catch {
     // ignore SSE init errors
   }
 
   refreshStatus();
+  refreshOrchestrator();
 
   return {
     getStatus: () => cachedStatus,
+    getOrchestratorState: () => cachedOrchestrator,
     isPromptActive: () => activePromptCount > 0,
     refreshStatus,
+    refreshOrchestrator,
+    probeOrchestratorAdapters,
+    createOrchestratorTask,
+    updateOrchestratorTask,
     setTheme,
     sendPrompt,
     interrupt,

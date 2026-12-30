@@ -5,6 +5,7 @@
   "scripts": {
     "test:gate": "node --test tests/hard-gate.test.ts",
     "test:slots": "node --test tests/slots.test.ts",
+    "test:orchestrator": "node --test tests/orchestrator.test.ts",
     "test:prompt-loop": "node --test tests/llm-prompt-loop.test.ts",
     "e2e": "node scripts/e2e-closed-loop.ts",
     "e2e:llm": "node scripts/e2e-llm-prompt.ts",
