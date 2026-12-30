@@ -78,6 +78,15 @@ export function formatOrchestratorError(res) {
   if (code === "TASK_NOT_FOUND") {
     return "未找到对应任务卡片";
   }
+  if (code === "ADAPTER_NOT_FOUND") {
+    return "仅 Codex / Antigravity / DSH 卡片支持外部派单预览（灵犀 Pi 任务为本地执行）";
+  }
+  if (code === "DRAFT_NOT_FOUND") {
+    return "派单草案不存在或已消费，请重新发起预览";
+  }
+  if (code === "DRAFT_EXPIRED") {
+    return "派单草案已过期，请重新发起预览";
+  }
   return `操作失败：${code || "未知错误"}`;
 }
 
@@ -141,8 +150,11 @@ function buildAdaptersHtml(adapters) {
   return piChip + rest;
 }
 
+const DISPATCHABLE_ADAPTERS = new Set(["codex", "antigravity", "dsh"]);
+
 function buildTasksHtml(tasks, projectMap, attr, activeFilter = "all") {
   const delAction = attr === "data-do" ? "orch-delete" : "orchDelete";
+  const dispatchAction = attr === "data-do" ? "orch-dispatch" : "orchDispatch";
   const allTasks = Array.isArray(tasks) ? tasks : [];
   if (allTasks.length === 0) {
     return '<p class="lx-orch-empty">暂无编排卡片（灵犀 Pi 主控可建卡，Codex / Antigravity / DSH 默认只读探测）</p>';
@@ -169,12 +181,16 @@ function buildTasksHtml(tasks, projectMap, attr, activeFilter = "all") {
       const dis = !allowed.includes(st) ? " disabled" : "";
       return '<option value="' + st + '"' + sel + dis + '>' + escHtml(ORCH_STATUS_LABEL[st] || st) + '</option>';
     }).join("");
+    const dispatchBtn = DISPATCHABLE_ADAPTERS.has(assigneeKey)
+      ? '<button type="button" class="lx-orch-dispatch" ' + attr + '="' + dispatchAction + '" data-v="' + escHtml(t.id) + '" title="预览派单原文（dry-run / 待授权）">派单</button>'
+      : "";
     return (
       '<div class="lx-orch-task" data-task-id="' + escHtml(t.id) + '">' +
       '<span class="lx-orch-status" data-status="' + escHtml(status) + '">' + escHtml(ORCH_STATUS_LABEL[status] || status) + '</span>' +
       '<span class="lx-orch-task-copy"><b>' + escHtml(t.title) + '</b><small>' + escHtml(metaParts.join(" · ")) + '</small></span>' +
       '<span class="lx-orch-task-actions">' +
       '<select class="lx-orch-status-select" data-task-id="' + escHtml(t.id) + '" aria-label="流转状态">' + options + '</select>' +
+      dispatchBtn +
       '<button type="button" class="lx-orch-del" ' + attr + '="' + delAction + '" data-v="' + escHtml(t.id) + '" aria-label="删除卡片" title="删除测试卡片">×</button>' +
       '</span></div>'
     );
@@ -338,6 +354,84 @@ function ensureApprovalModal(onResolve) {
   return modal;
 }
 
+function ensureDispatchModal(onDecide) {
+  let modal = document.getElementById("dispatch-preview-modal");
+  if (modal) return modal;
+
+  modal = document.createElement("div");
+  modal.id = "dispatch-preview-modal";
+  modal.className = "lx-modal-backdrop hidden";
+  modal.setAttribute("role", "dialog");
+  modal.setAttribute("aria-modal", "true");
+  modal.setAttribute("aria-labelledby", "dispatch-modal-title");
+
+  const card = document.createElement("div");
+  card.className = "lx-modal-card lx-modal-card-wide";
+
+  const head = document.createElement("div");
+  head.className = "lx-dispatch-head";
+  const title = document.createElement("h3");
+  title.id = "dispatch-modal-title";
+  title.textContent = "多代理派单预览确认";
+  const badge = document.createElement("span");
+  badge.id = "dispatch-channel-badge";
+  badge.className = "lx-dispatch-badge";
+  badge.textContent = "dry-run / 待授权";
+  head.append(title, badge);
+
+  const grid = document.createElement("div");
+  grid.className = "lx-modal-grid";
+
+  const addRow = (label, id) => {
+    const row = document.createElement("div");
+    row.className = "lx-modal-row";
+    const span = document.createElement("span");
+    span.textContent = label;
+    const b = document.createElement("b");
+    b.id = id;
+    b.textContent = "-";
+    row.append(span, b);
+    grid.append(row);
+  };
+  addRow("目标适配器", "dispatch-adapter");
+  addRow("通道状态", "dispatch-channel");
+  addRow("目标边界", "dispatch-boundary");
+
+  const payloadRow = document.createElement("div");
+  payloadRow.className = "lx-modal-row";
+  const payloadLabel = document.createElement("span");
+  payloadLabel.textContent = "将要发送的完整原文";
+  const payloadPre = document.createElement("pre");
+  payloadPre.id = "dispatch-payload";
+  payloadPre.className = "lx-dispatch-pre";
+  payloadPre.textContent = "-";
+  payloadRow.append(payloadLabel, payloadPre);
+  grid.append(payloadRow);
+
+  const actions = document.createElement("div");
+  actions.className = "lx-modal-actions";
+
+  const cancelBtn = document.createElement("button");
+  cancelBtn.id = "btn-dispatch-cancel";
+  cancelBtn.type = "button";
+  cancelBtn.className = "lx-btn";
+  cancelBtn.textContent = "取消（不触发）";
+  cancelBtn.addEventListener("click", () => onDecide(false));
+
+  const confirmBtn = document.createElement("button");
+  confirmBtn.id = "btn-dispatch-confirm";
+  confirmBtn.type = "button";
+  confirmBtn.className = "lx-btn lx-btn-amber";
+  confirmBtn.textContent = "确认 dry-run 派单";
+  confirmBtn.addEventListener("click", () => onDecide(true));
+
+  actions.append(cancelBtn, confirmBtn);
+  card.append(head, grid, actions);
+  modal.append(card);
+  document.body.append(modal);
+  return modal;
+}
+
 export function createLingxiBridge(hooks = {}) {
   let cachedStatus = null;
   let cachedOrchestrator = {
@@ -349,6 +443,7 @@ export function createLingxiBridge(hooks = {}) {
   let activeAssigneeFilter = "all";
   let lastOrchestratorError = "";
   let pendingApprovalId = null;
+  let pendingDispatchDraft = null;
   let activePromptCount = 0;
   let lastLocalTheme = null;
   let lastLocalThemeAt = 0;
@@ -381,6 +476,85 @@ export function createLingxiBridge(hooks = {}) {
     pendingApprovalId = null;
     const modal = document.getElementById("approval-modal");
     if (modal) modal.classList.add("hidden");
+  }
+
+  async function confirmOrchestratorDispatch(draftId, confirmed) {
+    const res = await fetch("/api/orchestrator/dispatch/confirm", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ draftId, confirmed: confirmed === true }),
+    });
+    const data = await res.json();
+    if (res.ok && data?.ok !== false) {
+      lastOrchestratorError = "";
+      hooks.onDispatchResult?.(data.result);
+    } else {
+      lastOrchestratorError = formatOrchestratorError(data);
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    }
+    return data;
+  }
+
+  function closeOrchestratorDispatchModal() {
+    pendingDispatchDraft = null;
+    const modal = document.getElementById("dispatch-preview-modal");
+    if (modal) modal.classList.add("hidden");
+  }
+
+  async function handleDispatchDecision(confirmed) {
+    const draft = pendingDispatchDraft;
+    if (!draft) {
+      closeOrchestratorDispatchModal();
+      return;
+    }
+    closeOrchestratorDispatchModal();
+    try {
+      await confirmOrchestratorDispatch(draft.draftId, confirmed);
+    } catch {
+      lastOrchestratorError = "派单确认请求失败，请稍后重试";
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    }
+  }
+
+  function showDispatchPreviewModal(draft) {
+    const modal = ensureDispatchModal(handleDispatchDecision);
+    pendingDispatchDraft = draft;
+    const isDryRun = draft.channelStatus !== "live-authorized";
+    document.getElementById("dispatch-channel-badge").textContent = isDryRun ? "dry-run / 待授权" : "已授权通道";
+    document.getElementById("dispatch-adapter").textContent = `${draft.adapterName || draft.adapterId} (${draft.adapterId})`;
+    document.getElementById("dispatch-channel").textContent = draft.channelLabel || (isDryRun ? "dry-run / 待授权" : "已授权");
+    document.getElementById("dispatch-boundary").textContent = draft.targetBoundary || "-";
+    document.getElementById("dispatch-payload").textContent = draft.payloadText || "-";
+    document.getElementById("btn-dispatch-confirm").textContent = isDryRun ? "确认 dry-run 派单" : "确认派单";
+    modal.classList.remove("hidden");
+  }
+
+  async function previewOrchestratorDispatch(taskId, opts = {}) {
+    const res = await fetch("/api/orchestrator/dispatch/preview", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        taskId,
+        ...(opts.adapterId ? { adapterId: opts.adapterId } : {}),
+        ...(opts.note ? { note: opts.note } : {}),
+      }),
+    });
+    const data = await res.json();
+    if (res.ok && data?.ok !== false && data?.draft) {
+      lastOrchestratorError = "";
+    } else {
+      lastOrchestratorError = formatOrchestratorError(data);
+      hooks.onOrchestratorChange?.(cachedOrchestrator);
+    }
+    return data;
+  }
+
+  async function openOrchestratorDispatchPreview(taskId, opts = {}) {
+    const data = await previewOrchestratorDispatch(taskId, opts);
+    if (data?.ok && data?.draft) {
+      showDispatchPreviewModal(data.draft);
+    }
+    return data;
   }
 
   async function refreshStatus() {
@@ -1295,6 +1469,10 @@ export function createLingxiBridge(hooks = {}) {
     createOrchestratorTask,
     updateOrchestratorTask,
     deleteOrchestratorTask,
+    previewOrchestratorDispatch,
+    confirmOrchestratorDispatch,
+    openOrchestratorDispatchPreview,
+    closeOrchestratorDispatchModal,
     setOrchestratorFilter,
     getOrchestratorFilter: () => activeAssigneeFilter,
     clearOrchestratorError,

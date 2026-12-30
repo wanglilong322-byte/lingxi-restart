@@ -4,6 +4,8 @@ export type BoardTaskStatus = (typeof TASK_STATUSES)[number];
 
 export type AdapterHealth = "ready" | "standby" | "unavailable";
 
+export type AdapterDispatchChannelStatus = "dry-run-unauthorized" | "live-authorized";
+
 export interface BoardTask {
   id: string;
   title: string;
@@ -49,6 +51,50 @@ export interface AdapterDispatchRequest {
   summary?: string;
 }
 
+export interface AdapterDispatchDraftRequest {
+  taskId: string;
+  title: string;
+  projectId: string;
+  summary?: string;
+  note?: string;
+}
+
+export interface AdapterDispatchDraft {
+  draftId: string;
+  adapterId: string;
+  adapterName: string;
+  taskId: string;
+  projectId: string;
+  title: string;
+  summary: string;
+  note: string;
+  channelStatus: AdapterDispatchChannelStatus;
+  channelLabel: string;
+  readOnly: boolean;
+  requiresConfirmation: true;
+  targetBoundary: string;
+  payloadText: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+export interface AdapterDispatchConfirmResult {
+  ok: boolean;
+  executed: boolean;
+  dryRun: boolean;
+  confirmed: boolean;
+  readOnly: boolean;
+  channelStatus: AdapterDispatchChannelStatus;
+  channelLabel: string;
+  adapterId: string;
+  taskId: string;
+  draftId: string;
+  targetBoundary: string;
+  payloadText: string;
+  message: string;
+  timestamp: string;
+}
+
 export interface AdapterDispatchResult {
   ok: boolean;
   accepted: boolean;
@@ -73,6 +119,8 @@ export interface AdapterStatusSnapshot {
   name: string;
   health: AdapterHealth;
   readOnly: boolean;
+  channelStatus?: AdapterDispatchChannelStatus;
+  dispatchPolicy?: string;
   activeTaskIds: string[];
   lastProbeAt: string | null;
   lastProbedAt: string | null;
@@ -85,6 +133,8 @@ export interface AgentAdapter {
   readonly name: string;
   probe(): Promise<AdapterProbeResult>;
   dispatch(req: AdapterDispatchRequest): Promise<AdapterDispatchResult>;
+  prepareDispatch(req: AdapterDispatchDraftRequest): Promise<AdapterDispatchDraft>;
+  confirmDispatch(draft: AdapterDispatchDraft, confirmed: boolean): Promise<AdapterDispatchConfirmResult>;
   cancel(taskId: string): Promise<AdapterCancelResult>;
   status(): AdapterStatusSnapshot;
 }

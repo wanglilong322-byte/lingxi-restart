@@ -1,7 +1,12 @@
+import crypto from "node:crypto";
 import { existsSync } from "node:fs";
 import path from "node:path";
 import type {
   AdapterCancelResult,
+  AdapterDispatchChannelStatus,
+  AdapterDispatchConfirmResult,
+  AdapterDispatchDraft,
+  AdapterDispatchDraftRequest,
   AdapterDispatchRequest,
   AdapterDispatchResult,
   AdapterHealth,
@@ -26,7 +31,13 @@ export interface ReadOnlyProbeAdapterConfig {
   id: string;
   name: string;
   probeFn: () => Promise<ProbeOutcome> | ProbeOutcome;
+  targetBoundary?: string;
+  channelLabel?: string;
 }
+
+const DEFAULT_CHANNEL_LABEL = "dry-run / 待授权（未接入真实通道）";
+const DEFAULT_DISPATCH_POLICY = "dry-run / 待授权（需原文预览确认）";
+const DEFAULT_DRAFT_TTL_MS = 300_000;
 
 /**
  * Pure filesystem PATH lookup (no child process spawned, no credentials read).
@@ -62,6 +73,9 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
   readonly id: string;
   readonly name: string;
   private readonly probeFn: ReadOnlyProbeAdapterConfig["probeFn"];
+  private readonly channelStatus: AdapterDispatchChannelStatus = "dry-run-unauthorized";
+  private readonly channelLabel: string;
+  private readonly targetBoundary: string;
   private health: AdapterHealth = "standby";
   private summary = "未探测（只读）";
   private detail = "Not probed yet (read-only mode)";
@@ -71,6 +85,10 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
     this.id = config.id;
     this.name = config.name;
     this.probeFn = config.probeFn;
+    this.channelLabel = config.channelLabel?.trim() || DEFAULT_CHANNEL_LABEL;
+    this.targetBoundary =
+      config.targetBoundary?.trim() ||
+      `目标：${config.name} 适配器 · 仅限当前独立工作区 F:\\新灵犀-新起跑\\ · 当前未接入真实通道（dry-run / 待授权），严禁后台自动向真实外部线程发消息，严禁触碰老仓、老赛马、日常安装版与真实密钥/声纹。`;
   }
 
   async probe(): Promise<AdapterProbeResult> {
@@ -106,8 +124,89 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
       readOnly: true,
       adapterId: this.id,
       taskId: req.taskId,
-      message: `${this.name} adapter defaults to read-only probe mode; card recorded without touching live sessions.`,
+      message: `${this.name} adapter defaults to read-only probe mode (dry-run / 待授权); card recorded without touching live sessions.`,
       timestamp: new Date().toISOString(),
+    };
+  }
+
+  async prepareDispatch(req: AdapterDispatchDraftRequest): Promise<AdapterDispatchDraft> {
+    const now = Date.now();
+    const title = String(req.title ?? "").trim();
+    const projectId = String(req.projectId ?? "").trim() || "default";
+    const summary = String(req.summary ?? "").trim();
+    const note = String(req.note ?? "").trim();
+    const payloadText = [
+      "[派单草案 · dry-run / 待授权]",
+      `目标适配器: ${this.name} (${this.id})`,
+      `通道状态: ${this.channelLabel}`,
+      `任务卡片: ${req.taskId}`,
+      `关联项目: ${projectId}`,
+      `任务标题: ${title}`,
+      `任务摘要: ${summary || "(无)"}`,
+      `补充说明: ${note || "(无)"}`,
+      "---",
+      "目标与安全边界:",
+      this.targetBoundary,
+    ].join("\n");
+
+    return {
+      draftId: crypto.randomUUID(),
+      adapterId: this.id,
+      adapterName: this.name,
+      taskId: req.taskId,
+      projectId,
+      title,
+      summary,
+      note,
+      channelStatus: this.channelStatus,
+      channelLabel: this.channelLabel,
+      readOnly: true,
+      requiresConfirmation: true,
+      targetBoundary: this.targetBoundary,
+      payloadText,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + DEFAULT_DRAFT_TTL_MS).toISOString(),
+    };
+  }
+
+  async confirmDispatch(
+    draft: AdapterDispatchDraft,
+    confirmed: boolean,
+  ): Promise<AdapterDispatchConfirmResult> {
+    const timestamp = new Date().toISOString();
+    if (!confirmed) {
+      return {
+        ok: true,
+        executed: false,
+        dryRun: true,
+        confirmed: false,
+        readOnly: true,
+        channelStatus: this.channelStatus,
+        channelLabel: this.channelLabel,
+        adapterId: this.id,
+        taskId: draft.taskId,
+        draftId: draft.draftId,
+        targetBoundary: draft.targetBoundary,
+        payloadText: draft.payloadText,
+        message: "已取消派单：未触发任何外发操作。",
+        timestamp,
+      };
+    }
+    return {
+      ok: true,
+      executed: false,
+      dryRun: true,
+      confirmed: true,
+      readOnly: true,
+      channelStatus: this.channelStatus,
+      channelLabel: this.channelLabel,
+      adapterId: this.id,
+      taskId: draft.taskId,
+      draftId: draft.draftId,
+      targetBoundary: draft.targetBoundary,
+      payloadText: draft.payloadText,
+      message: "已完成 dry-run / 待授权 确认记录（未接入真实通道，未向真实外部线程发消息）。",
+      timestamp,
     };
   }
 
@@ -128,6 +227,8 @@ export class ReadOnlyProbeAdapter implements AgentAdapter {
       name: this.name,
       health: this.health,
       readOnly: true,
+      channelStatus: this.channelStatus,
+      dispatchPolicy: DEFAULT_DISPATCH_POLICY,
       activeTaskIds: [],
       lastProbeAt: this.lastProbeAt,
       lastProbedAt: this.lastProbeAt,
@@ -141,6 +242,9 @@ export function createDefaultAdapters(env: NodeJS.ProcessEnv = process.env): Age
   const codex = new ReadOnlyProbeAdapter({
     id: "codex",
     name: "Codex",
+    channelLabel: "dry-run / 待授权（未接入真实 Codex 通道）",
+    targetBoundary:
+      "目标：Codex 适配器 · 仅限当前独立工作区 F:\\新灵犀-新起跑\\ · 当前未接入真实通道（dry-run / 待授权），严禁后台自动向真实 Codex 线程或 CLI 发消息，严禁触碰老仓、老赛马、日常安装版与真实密钥/声纹。",
     probeFn() {
       const configured = env.CODEX_BIN?.trim();
       if (configured && existsSync(configured)) {
@@ -169,6 +273,9 @@ export function createDefaultAdapters(env: NodeJS.ProcessEnv = process.env): Age
   const antigravity = new ReadOnlyProbeAdapter({
     id: "antigravity",
     name: "Antigravity",
+    channelLabel: "dry-run / 待授权（未接入真实 Antigravity 通道）",
+    targetBoundary:
+      "目标：Antigravity 适配器 · 仅限当前独立工作区 F:\\新灵犀-新起跑\\ · 当前未接入真实通道（dry-run / 待授权），严禁后台自动向其他 Antigravity 线程发消息，严禁触碰老仓、老赛马、日常安装版与真实密钥/声纹。",
     probeFn() {
       const configured = env.ANTIGRAVITY_CLI?.trim();
       if (configured && existsSync(configured)) {
@@ -204,6 +311,9 @@ export function createDefaultAdapters(env: NodeJS.ProcessEnv = process.env): Age
   const dsh = new ReadOnlyProbeAdapter({
     id: "dsh",
     name: "DSH",
+    channelLabel: "dry-run / 待授权（未接入真实 DSH 通道）",
+    targetBoundary:
+      "目标：DSH 适配器 · 仅限当前独立工作区 F:\\新灵犀-新起跑\\ · 当前未接入真实通道（dry-run / 待授权），仅本地演练记录，不主动外联或拉起子进程，严禁触碰老仓、老赛马、日常安装版与真实密钥/声纹。",
     probeFn() {
       const bin = env.DSH_BIN?.trim();
       if (bin && existsSync(bin)) {

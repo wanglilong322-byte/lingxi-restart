@@ -3,7 +3,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, it } from "node:test";
 import { AdapterRegistry, ReadOnlyProbeAdapter, createDefaultAdapters } from "../src/orchestrator/adapters.ts";
-import { canTransitionTaskStatus, type BoardTask } from "../src/orchestrator/contract.ts";
+import { canTransitionTaskStatus, type AdapterDispatchConfirmResult, type AdapterDispatchDraft, type BoardTask } from "../src/orchestrator/contract.ts";
+import { DispatchDraftManager } from "../src/orchestrator/dispatch.ts";
 import { BOARD_TOOL_NAMES, createBoardResultTools } from "../src/orchestrator/pi-board-tools.ts";
 import { KanbanBoardStore } from "../src/orchestrator/store.ts";
 import { createShellServer } from "../src/shell/server.ts";
@@ -504,6 +505,221 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
       await sseReader;
       await shell.close();
       cleanup(TMP_PROMPT_BOARD);
+      cleanup(TMP_AUDIT);
+    }
+  });
+
+  it("Test 7: DispatchDraftManager enforces dry-run preview/confirm, single-use draft, and secret/path guards", async () => {
+    cleanup(TMP_BOARD);
+    const boardStore = new KanbanBoardStore({ storePath: TMP_BOARD });
+    const registry = new AdapterRegistry(createDefaultAdapters({ PATH: "" }));
+    await registry.probeAll();
+
+    const draftedEvents: string[] = [];
+    const resultEvents: string[] = [];
+    const manager = new DispatchDraftManager({
+      adapterRegistry: registry,
+      boardStore,
+      onDraft: (d) => draftedEvents.push(d.draftId),
+      onResult: (r) => resultEvents.push(r.draftId),
+    });
+
+    try {
+      for (const adapterId of ["codex", "antigravity", "dsh"] as const) {
+        const task = boardStore.create({
+          title: `派单演练-${adapterId}`,
+          projectId: "project-1",
+          assignee: adapterId,
+          summary: "验证原文预览与待授权边界",
+        });
+
+        const preview = await manager.preview({ taskId: task.id, note: "仅演练确认" });
+        assert.equal(preview.ok, true);
+        if (!preview.ok) continue;
+        const draft = preview.draft;
+        assert.equal(draft.adapterId, adapterId);
+        assert.equal(draft.channelStatus, "dry-run-unauthorized");
+        assert.ok(draft.channelLabel.includes("dry-run / 待授权"));
+        assert.equal(draft.readOnly, true);
+        assert.equal(draft.requiresConfirmation, true);
+        assert.ok(draft.targetBoundary.length > 0);
+        assert.ok(draft.payloadText.includes(task.title));
+        assert.ok(draft.payloadText.includes("project-1"));
+        assert.ok(draft.payloadText.includes("仅演练确认"));
+        assert.ok(draft.payloadText.includes(draft.targetBoundary));
+
+        // Cancel flow
+        const cancelled = await manager.confirm(draft.draftId, false);
+        assert.equal(cancelled.ok, true);
+        if (cancelled.ok) {
+          assert.equal(cancelled.result.confirmed, false);
+          assert.equal(cancelled.result.executed, false);
+          assert.equal(cancelled.result.dryRun, true);
+          assert.equal(cancelled.result.readOnly, true);
+        }
+
+        // Single-use enforcement
+        const replay = await manager.confirm(draft.draftId, true);
+        assert.equal(replay.ok, false);
+        if (!replay.ok) assert.equal(replay.error, "DRAFT_NOT_FOUND");
+
+        // Confirm flow (still dry-run, never dispatches)
+        const preview2 = await manager.preview({ taskId: task.id });
+        assert.equal(preview2.ok, true);
+        if (!preview2.ok) continue;
+        const confirmed = await manager.confirm(preview2.draft.draftId, true);
+        assert.equal(confirmed.ok, true);
+        if (confirmed.ok) {
+          assert.equal(confirmed.result.confirmed, true);
+          assert.equal(confirmed.result.executed, false);
+          assert.equal(confirmed.result.dryRun, true);
+          assert.equal(confirmed.result.readOnly, true);
+          assert.equal(confirmed.result.channelStatus, "dry-run-unauthorized");
+        }
+      }
+
+      // Lingxi or unknown adapter cannot create external dispatch draft
+      const localTask = boardStore.create({ title: "本地任务", projectId: "project-1", assignee: "lingxi" });
+      const badAdapter = await manager.preview({ taskId: localTask.id });
+      assert.equal(badAdapter.ok, false);
+      if (!badAdapter.ok) assert.equal(badAdapter.error, "ADAPTER_NOT_FOUND");
+
+      // Secret and protected-path guards block preview
+      const codexTask = boardStore.create({ title: "正常标题", projectId: "project-1", assignee: "codex" });
+      const secretNote = await manager.preview({ taskId: codexTask.id, note: "sk-testsecretkey1234567890" });
+      assert.equal(secretNote.ok, false);
+      if (!secretNote.ok) assert.equal(secretNote.error, "PROTECTED_OR_SECRET_BLOCKED");
+
+      const pathNote = await manager.preview({ taskId: codexTask.id, note: "touch F:\\新灵犀开发\\源码" });
+      assert.equal(pathNote.ok, false);
+      if (!pathNote.ok) assert.equal(pathNote.error, "PROTECTED_OR_SECRET_BLOCKED");
+
+      assert.equal(draftedEvents.length, 6);
+      assert.equal(resultEvents.length, 6);
+    } finally {
+      cleanup(TMP_BOARD);
+    }
+  });
+
+  it("Test 8: Shell /api/orchestrator/dispatch/{preview,confirm} routes keep tasks dry-run and emit SSE", async () => {
+    cleanup(TMP_HTTP_BOARD);
+    cleanup(TMP_AUDIT);
+
+    const mockRunner: DesktopRunner = {
+      handId: "mock-desktop",
+      capabilities: ["uia"],
+      async run(command): Promise<DesktopEnvelope> {
+        return { ok: true, command, data: [] };
+      },
+    };
+
+    const shell = await createShellServer({
+      port: 0,
+      projectRoot: PROJECT_ROOT,
+      runner: mockRunner,
+      boardStorePath: TMP_HTTP_BOARD,
+      auditLogPath: TMP_AUDIT,
+      adapters: createDefaultAdapters({ PATH: "" }),
+    });
+
+    const controller = new AbortController();
+    const sseEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const sseReader = (async () => {
+      const res = await fetch(`${shell.url}/api/events`, { signal: controller.signal });
+      const reader = res.body?.getReader();
+      if (!reader) return;
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const blocks = buf.split("\n\n");
+        buf = blocks.pop() ?? "";
+        for (const block of blocks) {
+          const evLine = block.split("\n").find((l) => l.startsWith("event: "));
+          const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
+          if (evLine && dataLine) {
+            sseEvents.push({
+              event: evLine.slice(7).trim(),
+              data: JSON.parse(dataLine.slice(6)) as Record<string, unknown>,
+            });
+          }
+        }
+      }
+    })().catch(() => undefined);
+
+    try {
+      await new Promise((r) => setTimeout(r, 80));
+
+      for (const adapterId of ["codex", "antigravity", "dsh"] as const) {
+        const created = (await fetch(`${shell.url}/api/orchestrator/tasks`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            title: `HTTP 派单预览-${adapterId}`,
+            projectId: "project-1",
+            assignee: adapterId,
+            summary: "仅预览不真派",
+          }),
+        }).then((r) => r.json())) as { task: BoardTask };
+
+        const previewRes = await fetch(`${shell.url}/api/orchestrator/dispatch/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskId: created.task.id }),
+        });
+        assert.equal(previewRes.status, 200);
+        const previewJson = (await previewRes.json()) as { ok: boolean; draft: AdapterDispatchDraft };
+        assert.equal(previewJson.ok, true);
+        assert.equal(previewJson.draft.channelStatus, "dry-run-unauthorized");
+        assert.ok(previewJson.draft.payloadText.includes(created.task.title));
+
+        const confirmRes = await fetch(`${shell.url}/api/orchestrator/dispatch/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ draftId: previewJson.draft.draftId, confirmed: adapterId !== "dsh" }),
+        });
+        assert.equal(confirmRes.status, 200);
+        const confirmJson = (await confirmRes.json()) as { ok: boolean; result: AdapterDispatchConfirmResult };
+        assert.equal(confirmJson.ok, true);
+        assert.equal(confirmJson.result.executed, false);
+        assert.equal(confirmJson.result.dryRun, true);
+        assert.equal(confirmJson.result.confirmed, adapterId !== "dsh");
+
+        // Task status stays queued (never flipped to running)
+        const checkState = (await fetch(`${shell.url}/api/orchestrator/tasks`).then((r) => r.json())) as {
+          tasks: BoardTask[];
+        };
+        const persisted = checkState.tasks.find((t) => t.id === created.task.id);
+        assert.equal(persisted?.status, "queued");
+
+        // Replaying the consumed draft returns 404
+        const replayRes = await fetch(`${shell.url}/api/orchestrator/dispatch/confirm`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ draftId: previewJson.draft.draftId, confirmed: true }),
+        });
+        assert.equal(replayRes.status, 404);
+
+        // Protected path note blocked with 400
+        const blockedRes = await fetch(`${shell.url}/api/orchestrator/dispatch/preview`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ taskId: created.task.id, note: "F:\\新灵犀开发\\源码" }),
+        });
+        assert.equal(blockedRes.status, 400);
+        assert.equal((await blockedRes.json()).error, "PROTECTED_OR_SECRET_BLOCKED");
+      }
+
+      await new Promise((r) => setTimeout(r, 100));
+      assert.equal(sseEvents.filter((e) => e.event === "orchestrator_dispatch_draft").length, 3);
+      assert.equal(sseEvents.filter((e) => e.event === "orchestrator_dispatch_result").length, 3);
+    } finally {
+      controller.abort();
+      await sseReader;
+      await shell.close();
+      cleanup(TMP_HTTP_BOARD);
       cleanup(TMP_AUDIT);
     }
   });

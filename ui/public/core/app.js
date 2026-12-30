@@ -65,6 +65,7 @@ const bridge=createLingxiBridge({
   if(s.page==='progress'&&!bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'}))layers();
   bridge.patchProjectBoardSummaries(document);
  },
+ onDispatchResult:(r)=>{if(r?.message)notify(r.message,3200)},
  onVoiceStateChange:(v)=>{
   if(v.event==='ready'){
    s.listening=true;pulse=.8;
@@ -1237,6 +1238,9 @@ function act(a,v,ev){
  }
  case 'orchDelete':
    if(v)bridge.deleteOrchestratorTask(v).then(r=>{notify(r?.ok?'已删除编排卡片':bridge.formatOrchestratorError(r),1800)});
+   break;
+ case 'orchDispatch':
+   if(v)bridge.openOrchestratorDispatchPreview(v).then(r=>{if(!r?.ok)notify(bridge.formatOrchestratorError(r),3000)});
    break;
  case 'orchFilter':
    bridge.setOrchestratorFilter(v||'all');

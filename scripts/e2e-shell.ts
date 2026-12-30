@@ -378,9 +378,11 @@ async function main(): Promise<void> {
     sseAbort.abort();
     await sseTask;
     await shell.close();
+    fs.rmSync(AUDIT_LOG_PATH, { force: true });
     fs.rmSync(HABIT_STORE_PATH, { force: true });
     fs.rmSync(THEME_PREFS_PATH, { force: true });
     fs.rmSync(BOARD_STORE_PATH, { force: true });
+    fs.rmSync(OBSIDIAN_SANDBOX, { recursive: true, force: true });
     if (!targetProc.killed && targetProc.exitCode === null) {
       targetProc.kill("SIGKILL");
     }

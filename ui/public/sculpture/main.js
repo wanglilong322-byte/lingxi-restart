@@ -20,6 +20,7 @@ const bridge=createLingxiBridge({
   if(s.panel==='all'&&!bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'}))show('all');
   bridge.patchProjectBoardSummaries(document);
  },
+ onDispatchResult:(r)=>{if(r?.message)note(r.message)},
  onVoiceStateChange:(v)=>{
   if(v.event==='ready'){
    note('实时双工语音已连接 · 可随时打断');
@@ -364,6 +365,9 @@ function act(op,v){
  }
  case 'orch-delete':
   if(v)bridge.deleteOrchestratorTask(v).then(r=>{note(r?.ok?'已删除编排卡片':bridge.formatOrchestratorError(r))});
+  break;
+ case 'orch-dispatch':
+  if(v)bridge.openOrchestratorDispatchPreview(v).then(r=>{if(!r?.ok)note(bridge.formatOrchestratorError(r))});
   break;
  case 'orch-filter':
   bridge.setOrchestratorFilter(v||'all');

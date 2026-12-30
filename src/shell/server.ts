@@ -23,6 +23,7 @@ import { DuplexSlot, type FrameInput } from "../slots/duplex.ts";
 import { HabitMemorySlot, type HabitCategory } from "../slots/memory.ts";
 import { ResultToolRegistry, type ResultToolPlugin } from "../slots/tools.ts";
 import { AdapterRegistry, createDefaultAdapters } from "../orchestrator/adapters.ts";
+import { DispatchDraftManager } from "../orchestrator/dispatch.ts";
 import {
   isBoardTaskStatus,
   type AgentAdapter,
@@ -396,6 +397,13 @@ export async function createShellServer(
     onChange: () => broadcast("orchestrator_updated", buildOrchestratorState()),
   });
 
+  const dispatchManager = new DispatchDraftManager({
+    adapterRegistry,
+    boardStore,
+    onDraft: (draft) => broadcast("orchestrator_dispatch_draft", draft),
+    onResult: (result) => broadcast("orchestrator_dispatch_result", result),
+  });
+
   const registry = new ResultToolRegistry();
   for (const boardTool of createBoardResultTools({ boardStore, adapterRegistry })) {
     registry.register(boardTool);
@@ -698,6 +706,40 @@ export async function createShellServer(
         const id = decodeURIComponent(orchTaskMatch[1]);
         const removed = boardStore.remove(id);
         sendJson(res, removed ? 200 : 404, { ok: removed, id, counts: boardStore.counts() });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/orchestrator/dispatch/preview") {
+        const body = await readJsonBody(req);
+        const outcome = await dispatchManager.preview({
+          taskId: typeof body.taskId === "string" ? body.taskId : "",
+          ...(typeof body.adapterId === "string" ? { adapterId: body.adapterId } : {}),
+          ...(typeof body.note === "string" ? { note: body.note } : {}),
+        });
+        if (!outcome.ok) {
+          const status = outcome.error === "TASK_NOT_FOUND" ? 404 : 400;
+          sendJson(res, status, outcome);
+          return;
+        }
+        sendJson(res, 200, outcome);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/orchestrator/dispatch/confirm") {
+        const body = await readJsonBody(req);
+        const draftId = typeof body.draftId === "string" ? body.draftId : "";
+        const outcome = await dispatchManager.confirm(draftId, body.confirmed === true);
+        if (!outcome.ok) {
+          const status =
+            outcome.error === "DRAFT_NOT_FOUND"
+              ? 404
+              : outcome.error === "DRAFT_EXPIRED"
+                ? 410
+                : 400;
+          sendJson(res, status, outcome);
+          return;
+        }
+        sendJson(res, 200, outcome);
         return;
       }
 

@@ -1,4 +1,4 @@
-import {ico} from './icons.js';
+import {ico} from '/core/icons.js';
 export const html=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]);
 export const two=n=>String(n).padStart(2,'0');
 export const stamp=()=>new Date().toLocaleTimeString('zh-CN',{hour12:false,hour:'2-digit',minute:'2-digit'});
