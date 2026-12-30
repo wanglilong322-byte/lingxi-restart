@@ -11,6 +11,7 @@ const PROJECT_ROOT = "F:\\新灵犀-新起跑";
 const AUDIT_LOG_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-audit.jsonl");
 const HABIT_STORE_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-habits.json");
 const THEME_PREFS_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-theme-prefs.json");
+const BOARD_STORE_PATH = path.join(PROJECT_ROOT, "logs", "shell-e2e-board.json");
 const OBSIDIAN_SANDBOX = path.join(PROJECT_ROOT, "data", "obsidian-sandbox");
 const TARGET_SCRIPT = path.join(PROJECT_ROOT, "scripts", "harmless-target.ps1");
 const TARGET_TITLE = "LingxiGateTestTarget";
@@ -97,6 +98,7 @@ async function main(): Promise<void> {
   fs.writeFileSync(AUDIT_LOG_PATH, "", "utf8");
   fs.rmSync(HABIT_STORE_PATH, { force: true });
   fs.rmSync(THEME_PREFS_PATH, { force: true });
+  fs.rmSync(BOARD_STORE_PATH, { force: true });
 
   const client = new AgentDesktopClient();
   const exampleGate = new HardPermissionGate({
@@ -120,6 +122,7 @@ async function main(): Promise<void> {
     auditLogPath: AUDIT_LOG_PATH,
     habitStorePath: HABIT_STORE_PATH,
     themePrefsPath: THEME_PREFS_PATH,
+    boardStorePath: BOARD_STORE_PATH,
     approvalTimeoutMs: 10_000,
     runner: client,
     resultTools: [obsidianPlugin],
@@ -215,6 +218,9 @@ async function main(): Promise<void> {
     assert.deepEqual(statusJson.activeTools, [
       "desktop_observe",
       "desktop_act",
+      "board_list",
+      "board_create_task",
+      "board_update_task",
       "obsidian_write_note",
     ]);
     assert.equal("apiKey" in (statusJson.llm as Record<string, unknown>), false);
@@ -374,6 +380,7 @@ async function main(): Promise<void> {
     await shell.close();
     fs.rmSync(HABIT_STORE_PATH, { force: true });
     fs.rmSync(THEME_PREFS_PATH, { force: true });
+    fs.rmSync(BOARD_STORE_PATH, { force: true });
     if (!targetProc.killed && targetProc.exitCode === null) {
       targetProc.kill("SIGKILL");
     }

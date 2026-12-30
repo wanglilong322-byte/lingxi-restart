@@ -16,7 +16,7 @@ const bridge=createLingxiBridge({
   navigating=true;
   location.href='/?theme='+encodeURIComponent(themeId)+'&place='+encodeURIComponent(s.mode);
  },
- onOrchestratorChange:()=>{if(s.panel==='all')show('all')}
+ onOrchestratorChange:()=>{if(s.panel==='all'&&!bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'}))show('all')}
 });
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],root=document.body,web=window.lxShell;
 const lab=location.hash==='#lab',desktop=!!web,record=web?.role==='records';
@@ -315,13 +315,16 @@ function act(op,v){
  case 'setting':s[v]=!s[v];persist();showDrawer();sub();break;
  case 'separate':web?.detach();break;
  case 'orch-probe':
-  bridge.probeOrchestratorAdapters().then(()=>{if(s.panel==='all')show('all');note('已完成多代理只读探测')});
+  bridge.probeOrchestratorAdapters().then(()=>{if(s.panel==='all')bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'});note('已完成多代理只读探测')});
   break;
  case 'orch-advance':{
   const [taskId,nextStatus]=String(v||'').split('|');
-  if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus}).then(()=>{if(s.panel==='all')show('all')});
+  if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus});
   break;
  }
+ case 'orch-delete':
+  if(v)bridge.deleteOrchestratorTask(v).then(r=>{note(r?.ok?'已删除编排卡片':'删除失败')});
+  break;
  case 'fold':to('edge');break;
  case 'pull':to('island');break;
  case 'quit':web?.close();break;
@@ -586,7 +589,35 @@ root.addEventListener('click',e=>{
  if(op==='fold')openTime=performance.now();
  wake();act(op,v)
 });
-root.addEventListener('submit',e=>{e.preventDefault();if(e.target.matches('.prompt,#entry'))commit(e.target.querySelector('input,textarea').value)});
+root.addEventListener('submit',e=>{
+ e.preventDefault();
+ if(e.target.matches('.lx-orch-form')){
+  const form=e.target;
+  const titleEl=form.querySelector('[name="title"]');
+  const title=String(titleEl?.value||'').trim();
+  if(!title)return;
+  const assignee=String(form.querySelector('[name="assignee"]')?.value||'lingxi');
+  const projectId=String(form.querySelector('[name="projectId"]')?.value||'default');
+  bridge.createOrchestratorTask({title,assignee,projectId}).then(res=>{
+   if(res?.ok){if(titleEl)titleEl.value='';note('已新建编排任务')}
+   else note('建卡失败：'+(res?.error||'unknown'));
+  });
+  return;
+ }
+ if(e.target.matches('.prompt,#entry'))commit(e.target.querySelector('input,textarea').value)
+});
+root.addEventListener('change',e=>{
+ if(!e.target.matches?.('.lx-orch-status-select'))return;
+ const id=e.target.dataset.taskId;
+ const status=e.target.value;
+ if(!id||!status)return;
+ bridge.updateOrchestratorTask(id,{status}).then(res=>{
+  if(!res?.ok){
+   note('状态流转失败：'+(res?.error||'unknown'));
+   if(s.panel==='all')bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'});
+  }
+ });
+});
 root.addEventListener('input',e=>{if(e.target.matches('#line')||e.target.matches('#notes')&&s.panel==='create')s.draft=e.target.value});
 root.addEventListener('pointerenter',glide);
 root.addEventListener('pointerleave',leave);
@@ -605,7 +636,7 @@ window.addEventListener('keydown',e=>{
   if(s.mode==='edge'){to('island');return}
   return
  }
- if(e.target.closest?.('input,textarea,[contenteditable]')||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.target.closest?.('input,textarea,select,[contenteditable]')||e.ctrlKey||e.altKey||e.metaKey)return;
  if(s.mode!=='work'||s.panel)return;
  if(e.code==='Space'&&!e.target.matches('button:focus-visible')){
    e.preventDefault();if(!e.repeat&&!s.mic){s.space=true;beginTrial()}return

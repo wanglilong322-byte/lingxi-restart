@@ -60,7 +60,7 @@ const bridge=createLingxiBridge({
   if(idx===3){navigating=true;location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place);return}
   if(typeof idx==='number'&&idx!==s.skin){s.follow=false;applySkin(idx);try{history.replaceState(null,'','/?theme='+THEME_ID_BY_INDEX[idx]+'&place='+encodeURIComponent(s.place))}catch{}render();wake()}
  },
- onOrchestratorChange:()=>{if(s.page==='progress')layers()}
+ onOrchestratorChange:()=>{if(s.page==='progress'&&!bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'}))layers()}
 });
 const ctx={s,skins,thumbs,ico,esc,getTime,native:isNative,detached,bridge};
 const instructions={auto:'交代一件事，或说说你的想法',brief:'输入一句日常指令',make:'输入任务目标',new:'给新项目起个名字',change:'改成什么？',finish:'写下成果说明，完成后自动标记完成'};
@@ -1143,15 +1143,18 @@ function act(a,v,ev){
    break;
  case 'orchProbe':
    bridge.probeOrchestratorAdapters().then(()=>{
-     if(s.page==='progress')layers();
+     if(s.page==='progress')bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'});
      notify('已完成多代理只读探测',2000);
    });
    break;
  case 'orchAdvance':{
    const [taskId,nextStatus]=String(v||'').split('|');
-   if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus}).then(()=>{if(s.page==='progress')layers()});
+   if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus});
    break;
  }
+ case 'orchDelete':
+   if(v)bridge.deleteOrchestratorTask(v).then(r=>{notify(r?.ok?'已删除编排卡片':'删除失败',1800)});
+   break;
  case 'toggle':changePref(v);break;
  case 'filter':s.filter=v;layers();break;
  case 'setting':page('setting',v);break;
@@ -1226,6 +1229,32 @@ document.addEventListener('input',e=>{
   if(!dim()){pulse=.35;wake()}
  }
 });
+document.addEventListener('submit',e=>{
+ if(!e.target.matches?.('.lx-orch-form'))return;
+ e.preventDefault();
+ const form=e.target;
+ const titleEl=form.querySelector('[name="title"]');
+ const title=String(titleEl?.value||'').trim();
+ if(!title)return;
+ const assignee=String(form.querySelector('[name="assignee"]')?.value||'lingxi');
+ const projectId=String(form.querySelector('[name="projectId"]')?.value||'default');
+ bridge.createOrchestratorTask({title,assignee,projectId}).then(res=>{
+  if(res?.ok){if(titleEl)titleEl.value='';notify('已新建编排任务',1800)}
+  else notify('建卡失败：'+(res?.error||'unknown'),2600);
+ });
+});
+document.addEventListener('change',e=>{
+ if(!e.target.matches?.('.lx-orch-status-select'))return;
+ const id=e.target.dataset.taskId;
+ const status=e.target.value;
+ if(!id||!status)return;
+ bridge.updateOrchestratorTask(id,{status}).then(res=>{
+  if(!res?.ok){
+   notify('状态流转失败：'+(res?.error||'unknown'),2400);
+   if(s.page==='progress')bridge.patchOrchestratorPanel(over,{projects:s.queue,attr:'data-a'});
+  }
+ });
+});
 document.addEventListener('keydown',e=>{
  if(e.isComposing||e.keyCode===229)return;
  if(s.skin===2&&s.life&&!s.page&&!s.menu&&inWork()&&e.target.id!=='instruction'&&e.target.id!=='uxSeek'){
@@ -1247,7 +1276,7 @@ document.addEventListener('keydown',e=>{
   e.preventDefault();rotateSheet(e.key==='ArrowRight'?1:-1);return
  }
  if(e.key==='Tab'&&(s.page||s.menu)){
-  const all=$$('button:enabled,input,textarea,[tabindex="0"]',over).filter(x=>x.getClientRects().length);
+  const all=$$('button:enabled,input,textarea,select:enabled,[tabindex="0"]',over).filter(x=>x.getClientRects().length);
   let ix=all.indexOf(document.activeElement);
   if(all.length&&(ix<0||!e.shiftKey&&ix===all.length-1||e.shiftKey&&ix===0)){e.preventDefault();all[e.shiftKey?all.length-1:0].focus()}
  }

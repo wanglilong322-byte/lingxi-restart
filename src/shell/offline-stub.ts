@@ -162,6 +162,8 @@ export async function startOfflineStubServer(
   let wantsClick = false;
   let wantsHighRisk = false;
   let wantsObsidian = false;
+  let wantsBoard = false;
+  let createdTaskId = "";
   let wantsSlow = false;
   let windowId = "";
   let pingRef = "";
@@ -198,6 +200,8 @@ export async function startOfflineStubServer(
           wantsClick = /click|点击|HarmlessPing/i.test(promptText);
           wantsHighRisk = /close-app|高危/i.test(promptText);
           wantsObsidian = /obsidian|笔记|记一条/i.test(promptText);
+          wantsBoard = /board_tool_test|编排看板|看板任务/i.test(promptText);
+          createdTaskId = "";
           wantsSlow = /slow_turn_test/i.test(promptText);
         }
 
@@ -226,6 +230,41 @@ export async function startOfflineStubServer(
           sendTextStream(
             res,
             `[离线 Stub] 已写入 ${parsed.relativePath ?? "note"}，建链 ${parsed.wikilink ?? ""}。`,
+          );
+          return;
+        }
+
+        if (wantsBoard && !wantsClick && !wantsObsidian) {
+          if (stage === 1) {
+            sendToolCallStream(res, `stub-call-${Date.now()}-brd1`, "board_create_task", {
+              title: "Pi 主控编排测试卡",
+              projectId: "phase5",
+              assignee: "lingxi",
+              summary: "来自 Pi session.prompt() 自动建卡",
+            });
+            return;
+          }
+          if (stage === 2) {
+            const parsed = JSON.parse(lastToolText) as { task?: { id?: string } };
+            createdTaskId = parsed.task?.id ?? "";
+            sendToolCallStream(res, `stub-call-${Date.now()}-brd2`, "board_update_task", {
+              id: createdTaskId,
+              status: "running",
+              summary: "Pi 已推进至执行中",
+            });
+            return;
+          }
+          if (stage === 3) {
+            sendToolCallStream(res, `stub-call-${Date.now()}-brd3`, "board_list", {
+              projectId: "phase5",
+            });
+            return;
+          }
+          const parsed = JSON.parse(lastToolText) as { tasks?: unknown[] };
+          const count = Array.isArray(parsed.tasks) ? parsed.tasks.length : 0;
+          sendTextStream(
+            res,
+            `[离线 Stub] 看板闭环完成：taskId=${createdTaskId}, count=${count}。`,
           );
           return;
         }

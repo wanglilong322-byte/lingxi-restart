@@ -51,23 +51,12 @@ const editForm=(s,q)=>{
  return '<form id="entry"><label for="notes">'+(out?'完成了什么':word+'内容')+'</label><textarea id="notes" rows="6" maxlength="1200" aria-label="'+(out?'成果说明':'交代内容')+'" placeholder="'+(out?'留下成果说明，方便之后回看':'直接写下想做的事…')+'">'+html(make?s.draft:out?q.result||'':q.brief)+'</textarea>'+
  '<small class="helper">'+(out?'这会把本条标为本人确认完成。':'仅保留在本次样片窗口，可修改、暂停或标记完成。')+'</small><button type="submit" class="solid">'+(out?'确认完成':make?'放入声场':'保存修改')+ico('arrow-right',16)+'</button></form>'
 };
-const ORCH_STATUS_LABEL={queued:'待办',running:'执行中',blocked:'阻塞',done:'已完成'};
-const ORCH_NEXT_STATUS={queued:'running',running:'done',blocked:'running',done:'queued'};
-function orchestratorPanel(bridge){
- const st=bridge?.getOrchestratorState?.()||{tasks:[],counts:{queued:0,running:0,blocked:0,done:0},adapters:[]};
- const c=st.counts||{queued:0,running:0,blocked:0,done:0};
- const chips=(st.adapters||[]).map(a=>'<span class="lx-orch-chip" data-health="'+html(a.health||'standby')+'" title="'+html(a.detail||'')+'"><i class="lx-orch-dot" aria-hidden="true"></i><b>'+html(a.name||a.id)+'</b><em>'+(a.readOnly?'只读':'')+'</em></span>').join('');
- const rows=(st.tasks||[]).slice(0,6).map(t=>{
-  const next=ORCH_NEXT_STATUS[t.status]||'running';
-  return '<div class="lx-orch-task"><span class="lx-orch-status" data-status="'+html(t.status)+'">'+html(ORCH_STATUS_LABEL[t.status]||t.status)+'</span><span class="lx-orch-task-copy"><b>'+html(t.title)+'</b><small>'+html(t.assignee||'unassigned')+(t.summary?' · '+html(t.summary):'')+'</small></span><button type="button" class="lx-orch-step" data-do="orch-advance" data-v="'+html(t.id+'|'+next)+'">→ '+html(ORCH_STATUS_LABEL[next])+'</button></div>';
- }).join('');
- return '<section class="lx-orch-panel" aria-label="多代理编排看板"><div class="lx-orch-head"><strong>多代理编排</strong><span>'+c.queued+' 待办 · '+c.running+' 运行 · '+c.done+' 完成</span><button type="button" class="lx-orch-probe" data-do="orch-probe">探测</button></div><div class="lx-orch-adapters">'+(chips||'<p class="lx-orch-empty">等待 adapter 探测…</p>')+'</div>'+(rows?'<div class="lx-orch-tasks">'+rows+'</div>':'<p class="lx-orch-empty">暂无编排卡片（Codex / Antigravity / DSH 默认只读探测）</p>')+'</section>';
-}
 function body(s,q,items,bridge){
  if(['create','edit','finish'].includes(s.panel))return editForm(s,q);
  if(s.panel==='all'){
    const list=items.length?'<div class="queue">'+items.map((v,i)=>'<button data-do="jump" data-v="'+i+'"><small>'+html(v.kind)+' · '+states[v.phase]+'</small><b>'+html(v.name)+'</b>'+ico('arrow-up-right',18)+'</button>').join('')+'</div>':row('waves','当前声场','每朵花只呈现一个项目。轻点花蕾，花心查看总览，四周分别查看进展、要求、记录和成果。');
-   return '<div class="pair">'+button('add','新任务','plus','simple','0')+button('add','新项目','folder-plus','simple','1')+'</div>'+list+orchestratorPanel(bridge)
+   const orchHtml=bridge?.renderOrchestratorPanelHtml?.({projects:items,attr:'data-do'})||'';
+   return '<div class="pair">'+button('add','新任务','plus','simple','0')+button('add','新项目','folder-plus','simple','1')+'</div>'+list+orchHtml
  }
  if(s.panel==='sound')return row('audio-lines','声音互动','低音舒展轮廓，人声带出涟漪，高音扬起细小的光点。只在本机分析音量和频率，不保存或上传声音。')+
  row('keyboard','无声体验','也可以关上此栏，按住空格，松手后看余波散去。')+

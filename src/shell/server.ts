@@ -18,6 +18,7 @@ import {
   type BoardTaskStatus,
   type OrchestratorStateSnapshot,
 } from "../orchestrator/contract.ts";
+import { createBoardResultTools } from "../orchestrator/pi-board-tools.ts";
 import { KanbanBoardStore } from "../orchestrator/store.ts";
 import { startOfflineStubServer, type OfflineStubServer } from "./offline-stub.ts";
 
@@ -183,13 +184,6 @@ export async function createShellServer(
     ...(options.fallbackRunner ? { fallback: options.fallbackRunner } : {}),
   });
 
-  const registry = new ResultToolRegistry();
-  for (const plugin of options.resultTools ?? []) {
-    registry.register(plugin);
-  }
-  const resultTools = registry.toArray();
-  const resultToolNames = registry.listNames();
-
   const sseClients = new Set<http.ServerResponse>();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
   let stubServer: OfflineStubServer | undefined;
@@ -282,6 +276,16 @@ export async function createShellServer(
     onChange: () => broadcast("orchestrator_updated", buildOrchestratorState()),
   });
 
+  const registry = new ResultToolRegistry();
+  for (const boardTool of createBoardResultTools({ boardStore, adapterRegistry })) {
+    registry.register(boardTool);
+  }
+  for (const plugin of options.resultTools ?? []) {
+    registry.register(plugin);
+  }
+  const resultTools = registry.toArray();
+  const resultToolNames = registry.listNames();
+
   const primaryHarness = await createLingxiHarness({
     gate,
     runner: handRouter,
@@ -291,8 +295,9 @@ export async function createShellServer(
   });
 
   const systemPrompt = [
-    "You are Lingxi (灵犀就是 Pi), a real-time duplex desktop assistant.",
+    "You are Lingxi (灵犀就是 Pi), a real-time duplex desktop assistant and primary multi-agent orchestrator.",
     "Operate Windows UI ONLY via desktop_observe and desktop_act (all gated by HardPermissionGate).",
+    "Manage the shared Kanban board via board_list, board_create_task, and board_update_task. External adapters (Codex / Antigravity / DSH) remain read-only probes.",
     ...(resultToolNames.length > 0
       ? [`Available direct-to-result plugins: ${resultToolNames.join(", ")}.`]
       : []),

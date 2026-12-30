@@ -16,6 +16,103 @@ export const THEME_INDEX_BY_ID = {
 export const SHARED_PROJECTS_KEY = "lingxi.shared.projects.v1";
 export const SHARED_LOGS_KEY = "lingxi.shared.logs.v1";
 
+export const ORCH_STATUS_LABEL = {
+  queued: "待办",
+  running: "执行中",
+  blocked: "阻塞",
+  done: "已完成",
+};
+
+const ORCH_STATUS_LIST = ["queued", "running", "blocked", "done"];
+
+const ORCH_ALLOWED_NEXT = {
+  queued: ["queued", "running", "blocked", "done"],
+  running: ["running", "blocked", "done", "queued"],
+  blocked: ["blocked", "queued", "running", "done"],
+  done: ["done", "queued"],
+};
+
+export const ORCH_ASSIGNEE_OPTIONS = [
+  { id: "lingxi", label: "灵犀 (Pi)" },
+  { id: "codex", label: "Codex (只读)" },
+  { id: "antigravity", label: "Antigravity (只读)" },
+  { id: "dsh", label: "DSH (只读)" },
+];
+
+const ORCH_ASSIGNEE_NAME = {
+  lingxi: "灵犀 (Pi)",
+  codex: "Codex",
+  antigravity: "Antigravity",
+  dsh: "DSH",
+};
+
+function escHtml(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => (
+    { "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[ch]
+  ));
+}
+
+function resolveProjectList(projects) {
+  const fromArg = Array.isArray(projects)
+    ? projects.filter((p) => p && !p.idle && Number.isInteger(p.id) && p.id > 0 && String(p.name || "").trim())
+    : [];
+  const source = fromArg.length > 0 ? fromArg : loadSharedProjects();
+  return source
+    .filter((p) => p && Number.isInteger(p.id) && p.id > 0 && String(p.name || "").trim())
+    .map((p) => ({ id: p.id, name: String(p.name).trim() }));
+}
+
+function buildCountsText(counts) {
+  const c = counts || { queued: 0, running: 0, blocked: 0, done: 0 };
+  return `${c.queued || 0} 待办 · ${c.running || 0} 运行 · ${c.blocked || 0} 阻塞 · ${c.done || 0} 完成`;
+}
+
+function buildAdaptersHtml(adapters) {
+  const piChip =
+    '<span class="lx-orch-chip lx-orch-pi" data-health="ready" title="灵犀 Pi 主控：可读写并编排看板任务">' +
+    '<i class="lx-orch-dot" aria-hidden="true"></i><b>灵犀 Pi</b><em>主控</em></span>';
+  const rest = (Array.isArray(adapters) ? adapters : [])
+    .map((a) => (
+      '<span class="lx-orch-chip" data-health="' + escHtml(a.health || "standby") + '" title="' + escHtml(a.detail || "") + '">' +
+      '<i class="lx-orch-dot" aria-hidden="true"></i><b>' + escHtml(a.name || a.id) + '</b><em>' + (a.readOnly ? "只读" : "") + '</em></span>'
+    ))
+    .join("");
+  return piChip + rest;
+}
+
+function buildTasksHtml(tasks, projectMap, attr) {
+  const delAction = attr === "data-do" ? "orch-delete" : "orchDelete";
+  const list = Array.isArray(tasks) ? tasks.slice(0, 20) : [];
+  if (list.length === 0) {
+    return '<p class="lx-orch-empty">暂无编排卡片（灵犀 Pi 主控可建卡，Codex / Antigravity / DSH 默认只读探测）</p>';
+  }
+  const rows = list.map((t) => {
+    const status = ORCH_STATUS_LIST.includes(t.status) ? t.status : "queued";
+    const allowed = ORCH_ALLOWED_NEXT[status] || ORCH_STATUS_LIST;
+    const assigneeKey = String(t.assignee || "unassigned");
+    const assigneeDisplay = ORCH_ASSIGNEE_NAME[assigneeKey] || assigneeKey;
+    const projDisplay = t.projectId && t.projectId !== "default"
+      ? (projectMap.get(t.projectId) || t.projectId)
+      : "";
+    const metaParts = [assigneeDisplay, projDisplay, t.summary || ""].filter(Boolean);
+    const options = ORCH_STATUS_LIST.map((st) => {
+      const sel = st === status ? " selected" : "";
+      const dis = !allowed.includes(st) ? " disabled" : "";
+      return '<option value="' + st + '"' + sel + dis + '>' + escHtml(ORCH_STATUS_LABEL[st] || st) + '</option>';
+    }).join("");
+    return (
+      '<div class="lx-orch-task" data-task-id="' + escHtml(t.id) + '">' +
+      '<span class="lx-orch-status" data-status="' + escHtml(status) + '">' + escHtml(ORCH_STATUS_LABEL[status] || status) + '</span>' +
+      '<span class="lx-orch-task-copy"><b>' + escHtml(t.title) + '</b><small>' + escHtml(metaParts.join(" · ")) + '</small></span>' +
+      '<span class="lx-orch-task-actions">' +
+      '<select class="lx-orch-status-select" data-task-id="' + escHtml(t.id) + '" aria-label="流转状态">' + options + '</select>' +
+      '<button type="button" class="lx-orch-del" ' + attr + '="' + delAction + '" data-v="' + escHtml(t.id) + '" aria-label="删除卡片" title="删除测试卡片">×</button>' +
+      '</span></div>'
+    );
+  }).join("");
+  return '<div class="lx-orch-tasks">' + rows + '</div>';
+}
+
 function toCorePhase(phase) {
   if (phase === "noted" || phase === "run" || phase === "pause" || phase === "hold" || phase === "done") return phase;
   if (phase === 2) return "done";
@@ -283,6 +380,59 @@ export function createLingxiBridge(hooks = {}) {
     return data;
   }
 
+  async function deleteOrchestratorTask(id) {
+    const res = await fetch(`/api/orchestrator/tasks/${encodeURIComponent(id)}`, {
+      method: "DELETE",
+    });
+    const data = await res.json();
+    if (res.ok) await refreshOrchestrator();
+    return data;
+  }
+
+  function renderOrchestratorPanelHtml({ projects = [], attr = "data-a" } = {}) {
+    const probeAction = attr === "data-do" ? "orch-probe" : "orchProbe";
+    const resolvedProjects = resolveProjectList(projects);
+    const projectMap = new Map(resolvedProjects.map((p) => [`project-${p.id}`, p.name]));
+    const assigneeOpts = ORCH_ASSIGNEE_OPTIONS
+      .map((opt) => `<option value="${escHtml(opt.id)}">${escHtml(opt.label)}</option>`)
+      .join("");
+    const projectOpts = [
+      '<option value="default">项目：默认看板</option>',
+      ...resolvedProjects.map((p) => `<option value="project-${p.id}">项目：${escHtml(p.name)}</option>`),
+    ].join("");
+    return (
+      '<section class="lx-orch-panel" aria-label="多代理编排看板">' +
+      '<div class="lx-orch-head"><strong>多代理编排</strong>' +
+      `<span class="lx-orch-counts">${escHtml(buildCountsText(cachedOrchestrator.counts))}</span>` +
+      `<button type="button" class="lx-orch-probe" ${attr}="${probeAction}">探测</button></div>` +
+      `<div class="lx-orch-adapters">${buildAdaptersHtml(cachedOrchestrator.adapters)}</div>` +
+      '<form class="lx-orch-form">' +
+      '<div class="lx-orch-form-row">' +
+      '<input type="text" name="title" class="lx-orch-input" placeholder="新建编排任务标题…" maxlength="120" autocomplete="off" required aria-label="新建编排任务标题">' +
+      '<button type="submit" class="lx-orch-add">建卡</button></div>' +
+      '<div class="lx-orch-form-meta">' +
+      `<select name="assignee" class="lx-orch-select" aria-label="指派对象">${assigneeOpts}</select>` +
+      `<select name="projectId" class="lx-orch-select" aria-label="关联共享项目">${projectOpts}</select>` +
+      '</div></form>' +
+      `<div class="lx-orch-tasks-wrap">${buildTasksHtml(cachedOrchestrator.tasks, projectMap, attr)}</div>` +
+      '</section>'
+    );
+  }
+
+  function patchOrchestratorPanel(rootEl, { projects = [], attr = "data-a" } = {}) {
+    const panel = rootEl?.querySelector?.(".lx-orch-panel");
+    if (!panel) return false;
+    const resolvedProjects = resolveProjectList(projects);
+    const projectMap = new Map(resolvedProjects.map((p) => [`project-${p.id}`, p.name]));
+    const countsEl = panel.querySelector(".lx-orch-counts");
+    if (countsEl) countsEl.textContent = buildCountsText(cachedOrchestrator.counts);
+    const adaptersEl = panel.querySelector(".lx-orch-adapters");
+    if (adaptersEl) adaptersEl.innerHTML = buildAdaptersHtml(cachedOrchestrator.adapters);
+    const tasksWrap = panel.querySelector(".lx-orch-tasks-wrap");
+    if (tasksWrap) tasksWrap.innerHTML = buildTasksHtml(cachedOrchestrator.tasks, projectMap, attr);
+    return true;
+  }
+
   async function setTheme(themeId) {
     if (!THEME_ID_BY_INDEX.includes(themeId)) return { ok: false, theme: themeId };
     lastLocalTheme = themeId;
@@ -456,6 +606,9 @@ export function createLingxiBridge(hooks = {}) {
     probeOrchestratorAdapters,
     createOrchestratorTask,
     updateOrchestratorTask,
+    deleteOrchestratorTask,
+    renderOrchestratorPanelHtml,
+    patchOrchestratorPanel,
     setTheme,
     sendPrompt,
     interrupt,

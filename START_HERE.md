@@ -6,12 +6,13 @@
 - 全局规则与硬边界：`AGENTS.md`（≤50 行）
 - 立项方案与插槽设计：`CHARTER.md`
 ## 当前阶段
-**Phase 4 — 四套原版 WebGL 1:1 复刻（统一横向海豚 logo）+ 通用 `tools` 插槽**
+**Phase 5 — 灵犀（Pi）主控多代理编排看板闭环（`board_*` 工具 + 只读探测 adapter + 四套皮肤工作进展交互）**
 ## 双手策略（单一契约）
 - 统一经 `src/desktop/contract.ts`（`DesktopRunner` / `DesktopEnvelope`）：主力右手 `agent-desktop` v1.4.1（UIA 无头操控）；预留备用手插槽，不提前混入 MiniSkydive。
 ## 快速命令
 - `npm run shell`：启动浮窗壳（`http://127.0.0.1:18765`，零构建直载原生 ESM/WebGL）
 - `npm run test:gate`：硬权限闸门与 Pi 会话单测
 - `npm run test:slots`：双工打断/帧差去重、习惯记忆、通用 `tools` 插槽与手部路由单测
+- `npm run test:orchestrator`：多代理只读探测、Pi 看板工具契约与 SSE 实时看板测试
 - `npm run test:prompt-loop`：`session.prompt()` OpenAI SSE 实链协议测试
 - `npm run e2e:shell`：原版资源/四套外观/双工/记忆/闸门/桌面端到端实测

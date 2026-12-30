@@ -4,13 +4,18 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { AdapterRegistry, ReadOnlyProbeAdapter, createDefaultAdapters } from "../src/orchestrator/adapters.ts";
 import { canTransitionTaskStatus, type BoardTask } from "../src/orchestrator/contract.ts";
+import { BOARD_TOOL_NAMES, createBoardResultTools } from "../src/orchestrator/pi-board-tools.ts";
 import { KanbanBoardStore } from "../src/orchestrator/store.ts";
 import { createShellServer } from "../src/shell/server.ts";
+import { HardPermissionGate } from "../src/gate/hard-gate.ts";
+import { createLingxiHarness } from "../src/harness/pi-session.ts";
 import type { DesktopEnvelope, DesktopRunner } from "../src/desktop/contract.ts";
 
 const PROJECT_ROOT = "F:\\新灵犀-新起跑";
 const TMP_BOARD = path.join(PROJECT_ROOT, "logs", "test-orchestrator-board.json");
 const TMP_HTTP_BOARD = path.join(PROJECT_ROOT, "logs", "test-orchestrator-http-board.json");
+const TMP_PI_BOARD = path.join(PROJECT_ROOT, "logs", "test-orchestrator-pi-board.json");
+const TMP_PROMPT_BOARD = path.join(PROJECT_ROOT, "logs", "test-orchestrator-prompt-board.json");
 const TMP_AUDIT = path.join(PROJECT_ROOT, "logs", "test-orchestrator-audit.jsonl");
 
 function cleanup(filePath: string): void {
@@ -244,6 +249,216 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
       await sseReader;
       await shell.close();
       cleanup(TMP_HTTP_BOARD);
+      cleanup(TMP_AUDIT);
+    }
+  });
+
+  it("Test 5: Pi board_* tools respect Kanban contract, read-only adapters, and secret/path guards", async () => {
+    cleanup(TMP_PI_BOARD);
+    cleanup(TMP_AUDIT);
+    const boardStore = new KanbanBoardStore({ storePath: TMP_PI_BOARD });
+    const adapterRegistry = new AdapterRegistry(createDefaultAdapters({ PATH: "" }));
+    await adapterRegistry.probeAll();
+
+    const gate = new HardPermissionGate({
+      allowedApps: [],
+      allowedWindows: ["LingxiGateTestTarget"],
+      allowedTier1Actions: ["click"],
+      auditLogPath: TMP_AUDIT,
+    });
+    const mockRunner: DesktopRunner = {
+      handId: "mock-desktop",
+      capabilities: ["uia"],
+      async run(command): Promise<DesktopEnvelope> {
+        return { ok: true, command, data: [] };
+      },
+    };
+    const harness = await createLingxiHarness({
+      gate,
+      runner: mockRunner,
+      projectRoot: PROJECT_ROOT,
+      resultTools: createBoardResultTools({ boardStore, adapterRegistry }),
+    });
+
+    try {
+      for (const name of BOARD_TOOL_NAMES) {
+        assert.ok(harness.activeTools.includes(name), `Missing ${name} in activeTools`);
+      }
+
+      const createdRes = (await harness.invokeTool("board_create_task", {
+        title: "Pi 主控测试卡",
+        projectId: "project-1",
+        summary: "验证默认值与持久化",
+      })) as { details: { ok: boolean; task: BoardTask } };
+      assert.equal(createdRes.details.ok, true);
+      assert.equal(createdRes.details.task.assignee, "lingxi");
+      assert.equal(createdRes.details.task.status, "queued");
+      const taskId = createdRes.details.task.id;
+
+      const listRes = (await harness.invokeTool("board_list", {
+        assignee: "lingxi",
+        projectId: "project-1",
+      })) as { details: { ok: boolean; tasks: BoardTask[]; adapters: Array<{ readOnly: boolean }> } };
+      assert.equal(listRes.details.ok, true);
+      assert.equal(listRes.details.tasks.length, 1);
+      assert.equal(listRes.details.adapters.length, 3);
+      for (const a of listRes.details.adapters) {
+        assert.equal(a.readOnly, true);
+      }
+
+      const runRes = (await harness.invokeTool("board_update_task", {
+        id: taskId,
+        status: "running",
+      })) as { details: { ok: boolean; task: BoardTask } };
+      assert.equal(runRes.details.ok, true);
+      assert.equal(runRes.details.task.status, "running");
+
+      const blkRes = (await harness.invokeTool("board_update_task", {
+        id: taskId,
+        status: "blocked",
+      })) as { details: { ok: boolean; task: BoardTask } };
+      assert.equal(blkRes.details.task.status, "blocked");
+
+      const doneRes = (await harness.invokeTool("board_update_task", {
+        id: taskId,
+        status: "done",
+      })) as { details: { ok: boolean; task: BoardTask } };
+      assert.equal(doneRes.details.task.status, "done");
+
+      const badTrans = (await harness.invokeTool("board_update_task", {
+        id: taskId,
+        status: "running",
+      })) as { details: { ok: boolean; error: string } };
+      assert.equal(badTrans.details.ok, false);
+      assert.equal(badTrans.details.error, "INVALID_TRANSITION");
+
+      const reopenRes = (await harness.invokeTool("board_update_task", {
+        id: taskId,
+        status: "queued",
+      })) as { details: { ok: boolean; task: BoardTask } };
+      assert.equal(reopenRes.details.ok, true);
+      assert.equal(reopenRes.details.task.status, "queued");
+
+      const secretBlocked = (await harness.invokeTool("board_create_task", {
+        title: "leak sk-testsecretkey1234567890",
+      })) as { details: { ok: boolean; error: string } };
+      assert.equal(secretBlocked.details.ok, false);
+      assert.equal(secretBlocked.details.error, "PROTECTED_OR_SECRET_BLOCKED");
+
+      const pathBlocked = (await harness.invokeTool("board_create_task", {
+        title: "touch F:\\新灵犀开发\\源码",
+      })) as { details: { ok: boolean; error: string } };
+      assert.equal(pathBlocked.details.ok, false);
+      assert.equal(pathBlocked.details.error, "PROTECTED_OR_SECRET_BLOCKED");
+
+      assert.equal(boardStore.list().length, 1);
+    } finally {
+      await harness.dispose();
+      cleanup(TMP_PI_BOARD);
+      cleanup(TMP_AUDIT);
+    }
+  });
+
+  it("Test 6: Shell server Pi session.prompt() drives board_* tools and broadcasts SSE orchestrator_updated", async () => {
+    cleanup(TMP_PROMPT_BOARD);
+    cleanup(TMP_AUDIT);
+
+    const mockRunner: DesktopRunner = {
+      handId: "mock-desktop",
+      capabilities: ["uia"],
+      async run(command): Promise<DesktopEnvelope> {
+        return { ok: true, command, data: [] };
+      },
+    };
+
+    const shell = await createShellServer({
+      port: 0,
+      projectRoot: PROJECT_ROOT,
+      runner: mockRunner,
+      boardStorePath: TMP_PROMPT_BOARD,
+      auditLogPath: TMP_AUDIT,
+      adapters: createDefaultAdapters({ PATH: "" }),
+    });
+
+    const controller = new AbortController();
+    const sseEvents: Array<{ event: string; data: Record<string, unknown> }> = [];
+    const sseReader = (async () => {
+      const res = await fetch(`${shell.url}/api/events`, { signal: controller.signal });
+      const reader = res.body?.getReader();
+      if (!reader) return;
+      const decoder = new TextDecoder();
+      let buf = "";
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true });
+        const blocks = buf.split("\n\n");
+        buf = blocks.pop() ?? "";
+        for (const block of blocks) {
+          const evLine = block.split("\n").find((l) => l.startsWith("event: "));
+          const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
+          if (evLine && dataLine) {
+            sseEvents.push({
+              event: evLine.slice(7).trim(),
+              data: JSON.parse(dataLine.slice(6)) as Record<string, unknown>,
+            });
+          }
+        }
+      }
+    })().catch(() => undefined);
+
+    try {
+      for (const name of BOARD_TOOL_NAMES) {
+        assert.ok(shell.activeTools.includes(name), `Missing ${name} in shell.activeTools`);
+      }
+
+      await new Promise((r) => setTimeout(r, 80));
+
+      const promptRes = await fetch(`${shell.url}/api/session/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          mode: "stub",
+          prompt: "board_tool_test: 创建并推进一张灵犀编排看板任务",
+        }),
+      }).then((r) => r.json()) as {
+        ok: boolean;
+        toolEvents: Array<{ toolName: string }>;
+      };
+
+      assert.equal(promptRes.ok, true);
+      assert.deepEqual(
+        promptRes.toolEvents.map((e) => e.toolName),
+        ["board_create_task", "board_update_task", "board_list"],
+      );
+
+      const stateAfterPrompt = (await fetch(`${shell.url}/api/orchestrator/state`).then((r) => r.json())) as {
+        tasks: BoardTask[];
+      };
+      assert.equal(stateAfterPrompt.tasks.length, 1);
+      const task = stateAfterPrompt.tasks[0];
+      assert.equal(task.assignee, "lingxi");
+      assert.equal(task.status, "running");
+      assert.equal(task.projectId, "phase5");
+
+      const finishRes = (await fetch(`${shell.url}/api/tools/board_update_task`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: task.id, status: "done" }),
+      }).then((r) => r.json())) as { details: { ok: boolean; task: BoardTask } };
+      assert.equal(finishRes.details.ok, true);
+      assert.equal(finishRes.details.task.status, "done");
+
+      await new Promise((r) => setTimeout(r, 100));
+      const orchUpdates = sseEvents.filter((e) => e.event === "orchestrator_updated");
+      assert.ok(orchUpdates.length >= 3, `Expected >=3 orchestrator_updated SSE events, got ${orchUpdates.length}`);
+      const latestCounts = (orchUpdates[orchUpdates.length - 1]?.data?.counts ?? {}) as { done?: number };
+      assert.equal(latestCounts.done, 1);
+    } finally {
+      controller.abort();
+      await sseReader;
+      await shell.close();
+      cleanup(TMP_PROMPT_BOARD);
       cleanup(TMP_AUDIT);
     }
   });

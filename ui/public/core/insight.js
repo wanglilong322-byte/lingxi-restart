@@ -12,18 +12,6 @@ export function workNav({s,esc,btn,ico,stages}){
  const back=s.skin===2?exitControl(s,btn):btn('island',door+'<span class="gateName">返回</span>','返回','riseBack','','aria-keyshortcuts="Escape"');
  return '<nav class="workNav'+(s.skin===2?' commandKeys':'')+'" aria-label="工作概览">'+summary+'<i></i>'+back+'</nav>'
 }
-const ORCH_STATUS_LABEL={queued:'待办',running:'执行中',blocked:'阻塞',done:'已完成'};
-const ORCH_NEXT_STATUS={queued:'running',running:'done',blocked:'running',done:'queued'};
-function orchestratorPanel(bridge,esc){
- const st=bridge?.getOrchestratorState?.()||{tasks:[],counts:{queued:0,running:0,blocked:0,done:0},adapters:[]};
- const c=st.counts||{queued:0,running:0,blocked:0,done:0};
- const chips=(st.adapters||[]).map(a=>'<span class="lx-orch-chip" data-health="'+esc(a.health||'standby')+'" title="'+esc(a.detail||'')+'"><i class="lx-orch-dot" aria-hidden="true"></i><b>'+esc(a.name||a.id)+'</b><em>'+(a.readOnly?'只读':'')+'</em></span>').join('');
- const rows=(st.tasks||[]).slice(0,6).map(t=>{
-  const next=ORCH_NEXT_STATUS[t.status]||'running';
-  return '<div class="lx-orch-task"><span class="lx-orch-status" data-status="'+esc(t.status)+'">'+esc(ORCH_STATUS_LABEL[t.status]||t.status)+'</span><span class="lx-orch-task-copy"><b>'+esc(t.title)+'</b><small>'+esc(t.assignee||'unassigned')+(t.summary?' · '+esc(t.summary):'')+'</small></span><button type="button" class="lx-orch-step" data-a="orchAdvance" data-v="'+esc(t.id+'|'+next)+'">→ '+esc(ORCH_STATUS_LABEL[next])+'</button></div>';
- }).join('');
- return '<section class="lx-orch-panel" aria-label="多代理编排看板"><div class="lx-orch-head"><strong>多代理编排</strong><span>'+c.queued+' 待办 · '+c.running+' 运行 · '+c.done+' 完成</span><button type="button" class="lx-orch-probe" data-a="orchProbe">探测</button></div><div class="lx-orch-adapters">'+(chips||'<p class="lx-orch-empty">等待 adapter 探测…</p>')+'</div>'+(rows?'<div class="lx-orch-tasks">'+rows+'</div>':'<p class="lx-orch-empty">暂无编排卡片（Codex / Antigravity / DSH 默认只读探测）</p>')+'</section>';
-}
 export function progressView({s,esc,btn,ico,stages,bridge}){
  const list=s.queue;
  const rows=list.map((q,i)=>{
@@ -35,9 +23,10 @@ export function progressView({s,esc,btn,ico,stages,bridge}){
  }).join('');
  const empty='<div class="emptyLog"><p>还没有工作记录</p><span>添加一件事后，在这里看它的进展和每次变化。</span>'+
   btn('new',ico('plus',17)+'新任务','新任务','seedButton','make')+'</div>';
+ const orchHtml=bridge?.renderOrchestratorPanelHtml?.({projects:s.queue,attr:'data-a'})||'';
  return '<section class="flightLog" role="dialog" aria-modal="true" aria-label="工作进展">'+
   '<header><h1>工作进展</h1>'+btn('dismiss',ico('x',21),'关闭工作进展','iconbtn back')+'</header>'+
-  (list.length?'<div class="indexNotes paneScroll" data-for="progress" data-part="">'+rows+'</div><p class="sampleCap">状态来自本次记录和手动预览</p>':empty)+orchestratorPanel(bridge,esc)+'</section>'
+  (list.length?'<div class="indexNotes paneScroll" data-for="progress" data-part="">'+rows+'</div><p class="sampleCap">状态来自本次记录和手动预览</p>':empty)+orchHtml+'</section>'
 }
 export function changeEntries(q,k,{btn,esc,ico}){
  const show=q.events.map((e,i)=>({e,i})).filter(({e})=>k===0||e.title==='改口'||e.title==='记录原话'||e.title==='标记完成');
