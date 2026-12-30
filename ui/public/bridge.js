@@ -863,7 +863,186 @@ export function createLingxiBridge(hooks = {}) {
     src.start(startAt);
   }
 
+  // Realtime screen-share keyframe controller (getDisplayMedia -> 16x9 luma dedup -> /api/duplex/ws image).
+  let screenActive = false;
+  let screenStream = null;
+  let screenVideo = null;
+  let screenTimer = null;
+  let screenCaptureCanvas = null;
+  let screenSampleCanvas = null;
+  let screenLastSamples = null;
+  let screenLastSentTs = 0;
+  let screenPendingFirstFrame = false;
+  let screenStats = { accepted: 0, dropped: 0, lastDiffRatio: 0 };
+
+  function getScreenState() {
+    return {
+      active: screenActive,
+      accepted: screenStats.accepted,
+      dropped: screenStats.dropped,
+      lastDiffRatio: screenStats.lastDiffRatio,
+    };
+  }
+
+  function emitScreenState(extra = {}) {
+    hooks.onScreenStateChange?.({ ...getScreenState(), ...extra });
+  }
+
+  function computeSamplesAndDiff(video) {
+    if (!screenSampleCanvas) {
+      screenSampleCanvas = document.createElement("canvas");
+      screenSampleCanvas.width = 16;
+      screenSampleCanvas.height = 9;
+    }
+    const ctx = screenSampleCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return { samples: null, diffRatio: 1 };
+    ctx.drawImage(video, 0, 0, 16, 9);
+    const data = ctx.getImageData(0, 0, 16, 9).data;
+    const samples = new Array(144);
+    let totalDiff = 0;
+    for (let i = 0; i < 144; i += 1) {
+      const idx = i * 4;
+      const lum = Math.round(data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114);
+      samples[i] = lum;
+      if (screenLastSamples) {
+        totalDiff += Math.abs(lum - screenLastSamples[i]) / 255;
+      }
+    }
+    const diffRatio = screenLastSamples ? Number((totalDiff / 144).toFixed(4)) : 1;
+    return { samples, diffRatio };
+  }
+
+  function captureAndSendScreenFrame(force = false) {
+    if (!screenActive || !screenVideo) return false;
+    if (screenVideo.readyState < 2 || !screenVideo.videoWidth || !screenVideo.videoHeight) return false;
+    if (!voiceReady || !voiceWs || voiceWs.readyState !== WebSocket.OPEN) {
+      if (force) screenPendingFirstFrame = true;
+      return false;
+    }
+    const now = Date.now();
+    const { samples, diffRatio } = computeSamplesAndDiff(screenVideo);
+    const keepaliveDue = now - screenLastSentTs >= 10000;
+    if (!force && screenLastSamples && diffRatio < 0.06 && !keepaliveDue) {
+      screenStats.dropped += 1;
+      screenStats.lastDiffRatio = diffRatio;
+      emitScreenState({ event: "frame_dropped" });
+      return false;
+    }
+    const maxW = 1024;
+    const maxH = 640;
+    const scale = Math.min(1, maxW / screenVideo.videoWidth, maxH / screenVideo.videoHeight);
+    const w = Math.max(1, Math.round(screenVideo.videoWidth * scale));
+    const h = Math.max(1, Math.round(screenVideo.videoHeight * scale));
+    if (!screenCaptureCanvas) screenCaptureCanvas = document.createElement("canvas");
+    if (screenCaptureCanvas.width !== w || screenCaptureCanvas.height !== h) {
+      screenCaptureCanvas.width = w;
+      screenCaptureCanvas.height = h;
+    }
+    const ctx = screenCaptureCanvas.getContext("2d", { alpha: false });
+    if (!ctx) return false;
+    ctx.drawImage(screenVideo, 0, 0, w, h);
+    const dataUrl = screenCaptureCanvas.toDataURL("image/jpeg", 0.72);
+    const b64 = dataUrl.replace(/^data:image\/[^;]+;base64,/i, "");
+    screenLastSamples = samples;
+    screenLastSentTs = now;
+    screenPendingFirstFrame = false;
+    screenStats.lastDiffRatio = diffRatio;
+    voiceWs.send(
+      JSON.stringify({
+        type: "image",
+        data: b64,
+        ...(samples ? { samples } : {}),
+        width: w,
+        height: h,
+        timestampMs: now,
+        force: Boolean(force),
+        source: "browser_screen",
+      }),
+    );
+    return true;
+  }
+
+  function stopScreenShare(reason = "") {
+    const wasActive = screenActive;
+    screenActive = false;
+    screenPendingFirstFrame = false;
+    if (screenTimer) {
+      clearInterval(screenTimer);
+      screenTimer = null;
+    }
+    if (screenStream) {
+      for (const track of screenStream.getTracks()) {
+        track.onended = null;
+        track.stop();
+      }
+      screenStream = null;
+    }
+    if (screenVideo) {
+      screenVideo.pause();
+      screenVideo.srcObject = null;
+      screenVideo = null;
+    }
+    screenLastSamples = null;
+    screenLastSentTs = 0;
+    if (wasActive) {
+      emitScreenState({ event: "stopped", ...(reason ? { reason } : {}) });
+    }
+  }
+
+  async function startScreenShare(opts = {}) {
+    if (screenActive) return { ok: true, alreadyActive: true };
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      const msg = "当前环境不支持屏幕共享（getDisplayMedia）";
+      emitScreenState({ event: "error", message: msg });
+      return { ok: false, error: "UNSUPPORTED", message: msg };
+    }
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        audio: false,
+        video: { frameRate: { max: 4 }, width: { max: 1280 }, height: { max: 720 } },
+      });
+      screenStream = stream;
+      screenActive = true;
+      screenStats = { accepted: 0, dropped: 0, lastDiffRatio: 0 };
+      screenLastSamples = null;
+      screenLastSentTs = 0;
+
+      const video = document.createElement("video");
+      video.muted = true;
+      video.playsInline = true;
+      video.srcObject = stream;
+      screenVideo = video;
+      await video.play().catch(() => {});
+
+      const track = stream.getVideoTracks()[0];
+      if (track) {
+        track.onended = () => {
+          if (screenActive) stopScreenShare("track_ended");
+        };
+      }
+
+      if (!voiceActive) {
+        await startVoice({ skipMic: Boolean(opts.skipMic) });
+      }
+
+      screenPendingFirstFrame = true;
+      captureAndSendScreenFrame(true);
+      screenTimer = setInterval(() => {
+        if (screenActive) captureAndSendScreenFrame(screenPendingFirstFrame);
+      }, 800);
+
+      emitScreenState({ event: "started" });
+      return { ok: true };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      stopScreenShare("start_failed");
+      emitScreenState({ event: "error", message: msg });
+      return { ok: false, error: msg };
+    }
+  }
+
   function stopVoice(reason = "") {
+    if (screenActive) stopScreenShare("voice_stopped");
     voiceEpoch += 1;
     voiceActive = false;
     voiceReady = false;
@@ -903,7 +1082,7 @@ export function createLingxiBridge(hooks = {}) {
     emitVoiceState({ event: "stopped", ...(reason ? { reason } : {}) });
   }
 
-  async function startVoice() {
+  async function startVoice(opts = {}) {
     if (voiceActive) return { ok: true, alreadyActive: true };
     if (!cachedStatus) await refreshStatus();
     if (!cachedStatus?.realtime?.configured) {
@@ -920,11 +1099,6 @@ export function createLingxiBridge(hooks = {}) {
     emitVoiceState({ event: "connecting" });
 
     try {
-      const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${proto}//${location.host}/api/duplex/ws`);
-      ws.binaryType = "arraybuffer";
-      voiceWs = ws;
-
       const AudioCtx = window.AudioContext || window.webkitAudioContext;
       voicePlayCtx = new AudioCtx({ sampleRate: 24000, latencyHint: "interactive" });
       await voicePlayCtx.resume().catch(() => {});
@@ -932,6 +1106,11 @@ export function createLingxiBridge(hooks = {}) {
         stopVoice();
         return { ok: false, error: "CANCELLED" };
       }
+
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/api/duplex/ws`);
+      ws.binaryType = "arraybuffer";
+      voiceWs = ws;
 
       ws.addEventListener("message", (ev) => {
         if (epoch !== voiceEpoch) return;
@@ -950,6 +1129,26 @@ export function createLingxiBridge(hooks = {}) {
           }
           voicePreReadyQueue = [];
           emitVoiceState({ event: "ready", model: msg.model, voice: msg.voice });
+          if (screenActive) captureAndSendScreenFrame(true);
+        } else if (msg.type === "frame_decision") {
+          const d = msg.decision;
+          if (d) {
+            if (d.accepted) screenStats.accepted += 1;
+            else screenStats.dropped += 1;
+            if (typeof d.diffRatio === "number") screenStats.lastDiffRatio = d.diffRatio;
+            emitScreenState({ event: "frame_decision", decision: d });
+          }
+        } else if (msg.type === "tool_call_start") {
+          emitVoiceState({ event: "tool_call_start", name: msg.name, callId: msg.callId, args: msg.args });
+        } else if (msg.type === "tool_call_end") {
+          emitVoiceState({
+            event: "tool_call_end",
+            name: msg.name,
+            callId: msg.callId,
+            blocked: Boolean(msg.blocked),
+            isError: Boolean(msg.isError),
+            summary: msg.summary || "",
+          });
         } else if (msg.type === "barge_in" || msg.type === "interrupt") {
           if (typeof msg.generation === "number") voiceGeneration = msg.generation;
           else voiceGeneration += 1;
@@ -993,7 +1192,7 @@ export function createLingxiBridge(hooks = {}) {
         }
       });
 
-      if (navigator.mediaDevices?.getUserMedia) {
+      if (!opts.skipMic && navigator.mediaDevices?.getUserMedia) {
         const stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             channelCount: 1,
@@ -1086,6 +1285,10 @@ export function createLingxiBridge(hooks = {}) {
     stopVoice,
     interruptVoice,
     sendVoiceText,
+    isScreenActive: () => screenActive,
+    getScreenState,
+    startScreenShare,
+    stopScreenShare,
     refreshStatus,
     refreshOrchestrator,
     probeOrchestratorAdapters,

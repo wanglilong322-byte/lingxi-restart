@@ -6,7 +6,7 @@
 - 全局规则与硬边界：`AGENTS.md`（≤50 行）
 - 立项方案与插槽设计：`CHARTER.md`
 ## 当前阶段
-**Phase 7 — 已接入 `qwen3.8-omni-flash` 与 `qwen3.8-omni-flash-realtime` 实时双工语音流（`/api/duplex/ws`）**
+**Phase 7 — 已打通 `qwen3.8-omni-flash-realtime` 实时双工语音流、屏幕共享关键帧去重与桌面控制函数调用闭环（`/api/duplex/ws`）**
 ## 双手策略（单一契约）
 - 统一经 `src/desktop/contract.ts`（`DesktopRunner` / `DesktopEnvelope`）：主力右手 `agent-desktop` v1.4.1（UIA 无头操控）；预留备用手插槽，不提前混入 MiniSkydive。
 ## 快速命令

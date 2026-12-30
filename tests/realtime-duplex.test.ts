@@ -246,4 +246,190 @@ describe("Qwen3.8-Omni-Flash-Realtime full-duplex relay", () => {
       }
     }
   });
+
+  it("Test 6 & 7: auto-primes audio before first image and bridges realtime function calls through HardPermissionGate", async () => {
+    const upstreamEvents: Record<string, any>[] = [];
+    const mockUpstream = new WebSocketServer({ host: "127.0.0.1", port: 0 });
+    await new Promise<void>((resolve) => mockUpstream.once("listening", resolve));
+    const upstreamAddr = mockUpstream.address() as { port: number };
+    const upstreamUrl = `ws://127.0.0.1:${upstreamAddr.port}/realtime`;
+
+    let upstreamWs: WebSocket | null = null;
+    mockUpstream.on("connection", (ws) => {
+      upstreamWs = ws;
+      ws.send(JSON.stringify({ type: "session.created", session: { id: "sess_tools_1" } }));
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as Record<string, any>;
+        upstreamEvents.push(msg);
+        if (msg.type === "session.update") {
+          ws.send(JSON.stringify({ type: "session.updated", session: { id: "sess_tools_1" } }));
+        }
+      });
+    });
+
+    const runnerCalls: Array<{ command: string; args: string[] }> = [];
+    const mockRunner = {
+      async run(command: string, args: string[] = []) {
+        runnerCalls.push({ command, args });
+        if (command === "list-windows") {
+          return { ok: true, command, data: { windows: [{ id: "w-99", title: "LingxiGateTestTarget" }] } };
+        }
+        return { ok: true, command, data: { clicked: true, args } };
+      },
+    };
+
+    const tmpAudit = path.join(PROJECT_ROOT, "logs", "test-realtime-tools-audit.jsonl");
+    const tmpBoard = path.join(PROJECT_ROOT, "logs", "test-realtime-tools-board.json");
+    const server = await createShellServer({
+      port: 0,
+      runner: mockRunner,
+      allowedWindows: ["LingxiGateTestTarget"],
+      allowedTier1Actions: ["click"],
+      approvalTimeoutMs: 200,
+      auditLogPath: tmpAudit,
+      boardStorePath: tmpBoard,
+      realtimeConfigOverride: {
+        model: "qwen3.8-omni-flash-realtime",
+        wsUrl: upstreamUrl,
+        voice: "Tina",
+        apiKey: "local-no-key",
+        source: "env",
+      },
+    });
+
+    try {
+      const statusJson = (await (await fetch(`${server.url}/api/status`)).json()) as any;
+      assert.deepEqual(statusJson.realtime.tools, [
+        "desktop_observe",
+        "desktop_act",
+        "board_list",
+        "board_create_task",
+        "board_update_task",
+      ]);
+
+      const clientWs = new WebSocket(`${server.url.replace("http://", "ws://")}/api/duplex/ws`);
+      const clientEvents: Record<string, any>[] = [];
+      clientWs.on("message", (raw) => clientEvents.push(JSON.parse(raw.toString())));
+      await new Promise<void>((resolve, reject) => {
+        clientWs.once("open", resolve);
+        clientWs.once("error", reject);
+      });
+
+      await waitForEvent(clientEvents, (e) => e.type === "ready");
+      const updateEvt = upstreamEvents.find((e) => e.type === "session.update");
+      assert.ok(updateEvt);
+      assert.equal(updateEvt.session.tool_choice, "auto");
+      const toolNames = (updateEvt.session.tools || []).map((t: any) => t.name);
+      assert.deepEqual(toolNames, [
+        "desktop_observe",
+        "desktop_act",
+        "board_list",
+        "board_create_task",
+        "board_update_task",
+      ]);
+
+      // Test 6: Send image BEFORE any audio frame -> backend must prime audio first!
+      clientWs.send(
+        JSON.stringify({
+          type: "image",
+          data: "data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+          samples: [10, 20, 30, 40],
+          timestampMs: 2000,
+        }),
+      );
+      await waitForEvent(clientEvents, (e) => e.type === "frame_decision");
+      const firstAudioIdx = upstreamEvents.findIndex((e) => e.type === "input_audio_buffer.append");
+      const firstImageIdx = upstreamEvents.findIndex((e) => e.type === "input_image_buffer.append");
+      assert.ok(firstAudioIdx >= 0, "Expected auto-primed input_audio_buffer.append");
+      assert.ok(firstImageIdx > firstAudioIdx, "input_image_buffer.append must follow input_audio_buffer.append");
+      assert.equal(upstreamEvents[firstImageIdx].image, "/9j/4AAQSkZJRg==");
+
+      // Test 7a: desktop_observe(list-windows) allowed
+      upstreamWs!.send(
+        JSON.stringify({
+          type: "response.done",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_obs_1",
+                name: "desktop_observe",
+                arguments: JSON.stringify({ command: "list-windows" }),
+              },
+            ],
+          },
+        }),
+      );
+      await waitForEvent(clientEvents, (e) => e.type === "tool_call_start" && e.callId === "call_obs_1");
+      const obsEnd = await waitForEvent(clientEvents, (e) => e.type === "tool_call_end" && e.callId === "call_obs_1");
+      assert.equal(obsEnd.blocked, false);
+      const obsOut = await waitForEvent(
+        upstreamEvents,
+        (e) => e.type === "conversation.item.create" && e.item?.call_id === "call_obs_1",
+      );
+      assert.ok(String(obsOut.item.output).includes("LingxiGateTestTarget"));
+      await waitForEvent(upstreamEvents, (e) => e.type === "response.create");
+
+      // Test 7b: whitelisted Tier 1 desktop_act(click) allowed
+      upstreamWs!.send(
+        JSON.stringify({
+          type: "response.done",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_click_1",
+                name: "desktop_act",
+                arguments: JSON.stringify({
+                  command: "click",
+                  args: ["@e1"],
+                  targetWindow: "LingxiGateTestTarget",
+                  targetRef: "@e1",
+                }),
+              },
+            ],
+          },
+        }),
+      );
+      const clickEnd = await waitForEvent(clientEvents, (e) => e.type === "tool_call_end" && e.callId === "call_click_1");
+      assert.equal(clickEnd.blocked, false);
+      assert.equal(runnerCalls.some((c) => c.command === "click"), true);
+
+      // Test 7c: Tier 2 close-app blocked by HardPermissionGate (approval timeout -> denied)
+      upstreamWs!.send(
+        JSON.stringify({
+          type: "response.done",
+          response: {
+            status: "completed",
+            output: [
+              {
+                type: "function_call",
+                call_id: "call_close_1",
+                name: "desktop_act",
+                arguments: JSON.stringify({
+                  command: "close-app",
+                  args: ["LingxiGateTestTarget"],
+                  targetWindow: "LingxiGateTestTarget",
+                }),
+              },
+            ],
+          },
+        }),
+      );
+      const closeEnd = await waitForEvent(clientEvents, (e) => e.type === "tool_call_end" && e.callId === "call_close_1");
+      assert.equal(closeEnd.blocked, true);
+      assert.equal(runnerCalls.some((c) => c.command === "close-app"), false);
+
+      clientWs.close();
+      await new Promise((r) => setTimeout(r, 80));
+    } finally {
+      await server.close();
+      await new Promise<void>((resolve) => mockUpstream.close(() => resolve()));
+      for (const f of [tmpAudit, tmpBoard]) {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      }
+    }
+  });
 });

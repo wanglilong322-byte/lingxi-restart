@@ -27,11 +27,23 @@ const bridge=createLingxiBridge({
    logs.unshift({when:stamp(),role:'user',msg:v.text});syncShared();
   }else if(v.event==='assistant_transcript_done'&&v.text){
    logs.unshift({when:stamp(),role:'friend',msg:v.text});syncShared();note(v.text);
+  }else if(v.event==='tool_call_start'){
+   note('正在调用 '+String(v.name||'')+'…');
+  }else if(v.event==='tool_call_end'){
+   note(v.blocked?'硬闸门已拦截：'+String(v.name||''):'已完成：'+String(v.name||''));
   }else if(v.event==='interrupt'){
    note('已打断播报');
   }else if(v.event==='error'&&v.message){
    note('语音通道：'+v.message);
   }
+ },
+ onScreenStateChange:(st)=>{
+  s.screen=Boolean(st.active);
+  if(st.event==='started')note('已开启屏幕共享（关键帧去重）');
+  else if(st.event==='stopped')note('已停止屏幕共享');
+  else if(st.event==='error'&&st.message)note('屏幕共享：'+st.message);
+  if(s.mode==='work')bar();
+  else if(s.mode==='island')showDrawer();
  }
 });
 const $=s=>document.querySelector(s),$$=s=>[...document.querySelectorAll(s)],root=document.body,web=window.lxShell;
@@ -72,7 +84,7 @@ function syncShared(){
  bridge.saveSharedLogs(logs.map(r=>({when:r.when,role:r.role,msg:r.msg,id:0})));
 }
 hydrateShared();
-const s={mode:record?'records':'work',page:'',open:false,active:false,index:0,group:0,sub:0,panel:'',clean:false,waiting:false,paused:false,mic:false,space:false,addKind:0,draft:'',stay:false,quiet:true,reduce:prefs.matches,finish:0};
+const s={mode:record?'records':'work',page:'',open:false,active:false,index:0,group:0,sub:0,panel:'',clean:false,waiting:false,paused:false,mic:false,screen:false,space:false,addKind:0,draft:'',stay:false,quiet:true,reduce:prefs.matches,finish:0};
 const P={t:24.69,clock:0,bloom:0,focus:0,index:s.index,begin:0,history:soundTrail(),slide:0,near:[0,0,0,0,0],gesture:{x:0,z:0,a:0},volume:0,offsetX:0,offsetY:0,zoom:0,finish:0};
 // One object. The centre and four inner sites are only available once the
 // first camera move resolves. Their signatures are different under the lens.
@@ -123,7 +135,7 @@ const mic=localSound((a,warn)=>{
  }
  if(s.mode==='work')bar()
 });
-function stopSound(){mic.stop();if(bridge.isVoiceActive())bridge.stopVoice();s.space=false;pressedTry=false;P.volume=0;trial=0;root.classList.remove('testing')}
+function stopSound(){mic.stop();if(bridge.isScreenActive())bridge.stopScreenShare('stop_sound');if(bridge.isVoiceActive())bridge.stopVoice();s.space=false;pressedTry=false;P.volume=0;trial=0;root.classList.remove('testing')}
 function sub(){float.innerHTML=s.page?subPage(s,logs,desktop,{thumbs,bridge}):''}
 function getPrefs(){
  try{let values=JSON.parse(localStorage.getItem('lxSculpture-076')||'{}');
@@ -316,6 +328,7 @@ function act(op,v){
  case 'sound':if(s.mic)stopSound();else if(s.panel==='sound')dismiss();else show('sound');break;
  case 'listen':show('sound');break;
  case 'mic':if(s.mic||mic.pending)stopSound();else mic.start();break;
+ case 'screen':if(bridge.isScreenActive())bridge.stopScreenShare('user');else bridge.startScreenShare();break;
  case 'try':if(!pressedTry&&performance.now()-bodyClick>265)trial=.26;break;
  case 'echo':dismiss();trial=.48;s.paused=false;bar();break;
  case 'splash':dismiss();impulse(sites[s.index][0],sites[s.index][1],1);break;

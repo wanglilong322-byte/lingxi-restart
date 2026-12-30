@@ -5,7 +5,11 @@ import path from "node:path";
 import { WebSocketServer } from "ws";
 import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
-import { QwenOmniRealtimeSession, type WebSocketLike } from "../duplex/realtime-bridge.ts";
+import {
+  QwenOmniRealtimeSession,
+  type RealtimeToolSchema,
+  type WebSocketLike,
+} from "../duplex/realtime-bridge.ts";
 import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard-gate.ts";
 import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
 import {
@@ -167,6 +171,104 @@ function saveTheme(themePrefsPath: string, theme: ThemeId): void {
     `${JSON.stringify({ theme, updatedAt: new Date().toISOString() }, null, 2)}\n`,
     "utf8",
   );
+}
+
+const REALTIME_TOOLS: RealtimeToolSchema[] = [
+  {
+    type: "function",
+    name: "desktop_observe",
+    description:
+      "Read-only Windows desktop observation through HardPermissionGate. Examples: command='list-windows' args=[]; command='snapshot' args=['--window-id','w-123','-i'] targetWindow='Title'.",
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "list-windows, snapshot, status, find, get" },
+        args: { type: "array", items: { type: "string" } },
+        targetApp: { type: "string" },
+        targetWindow: { type: "string" },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    type: "function",
+    name: "desktop_act",
+    description:
+      "Gated Windows desktop action through HardPermissionGate. Tier 1 actions (e.g. click) require targetWindow matching policy allowlist. High-risk actions (e.g. close-app) require local confirmation and may be blocked.",
+    parameters: {
+      type: "object",
+      properties: {
+        command: { type: "string", description: "click, set-value, focus, scroll, close-app, etc." },
+        args: { type: "array", items: { type: "string" } },
+        targetApp: { type: "string" },
+        targetWindow: { type: "string" },
+        targetRef: { type: "string" },
+        text: { type: "string" },
+        confirmReason: { type: "string" },
+      },
+      required: ["command"],
+    },
+  },
+  {
+    type: "function",
+    name: "board_list",
+    description: "List multi-agent Kanban tasks and read-only adapter states.",
+    parameters: {
+      type: "object",
+      properties: {
+        assignee: { type: "string" },
+        status: { type: "string" },
+        projectId: { type: "string" },
+      },
+    },
+  },
+  {
+    type: "function",
+    name: "board_create_task",
+    description: "Create a Kanban task card on the shared orchestrator board.",
+    parameters: {
+      type: "object",
+      properties: {
+        title: { type: "string" },
+        projectId: { type: "string" },
+        assignee: { type: "string" },
+        summary: { type: "string" },
+      },
+      required: ["title"],
+    },
+  },
+  {
+    type: "function",
+    name: "board_update_task",
+    description: "Update status or summary of an existing Kanban task.",
+    parameters: {
+      type: "object",
+      properties: {
+        id: { type: "string" },
+        status: { type: "string", description: "queued, running, blocked, or done" },
+        assignee: { type: "string" },
+        summary: { type: "string" },
+      },
+      required: ["id"],
+    },
+  },
+];
+
+function extractHarnessToolText(result: unknown): { output: string; blocked: boolean } {
+  const details = (result as { details?: { blocked?: unknown } } | undefined)?.details;
+  const blocked = Boolean(details?.blocked);
+  const content = (result as { content?: unknown } | undefined)?.content;
+  if (Array.isArray(content)) {
+    const parts: string[] = [];
+    for (const part of content) {
+      if (part && typeof part === "object" && (part as { type?: unknown }).type === "text") {
+        const text = (part as { text?: unknown }).text;
+        if (typeof text === "string") parts.push(text);
+      }
+    }
+    if (parts.length > 0) return { output: parts.join("\n"), blocked };
+  }
+  return { output: JSON.stringify(result ?? { ok: false }), blocked };
 }
 
 function findBoardPayloadViolation(body: Record<string, unknown>): string | null {
@@ -414,6 +516,7 @@ export async function createShellServer(
             model: rtState.config?.model ?? null,
             voice: rtState.config?.voice ?? null,
             wsPath: "/api/duplex/ws",
+            tools: REALTIME_TOOLS.map((t) => t.name),
             activeConnections: activeRealtimeSessions.size,
           },
           memory: {
@@ -772,7 +875,10 @@ export async function createShellServer(
 
       const habitPrompt = memorySlot.formatForSystemPrompt();
       const rtInstructions = [
-        "你是灵犀（Lingxi），运行在桌面灵动岛上的实时双工语音助手。回答简洁自然、直达结果。",
+        "你是灵犀（Lingxi），运行在桌面灵动岛上的实时双工语音与视觉助手。回答简洁自然、直达结果。",
+        "操控 Windows 界面必须先调用 desktop_observe（如 list-windows -> snapshot --window-id <id> -i 并传 targetWindow）拿到元素 ref_id，再调用 desktop_act（click 等）。",
+        "所有桌面动作都经过 HardPermissionGate 硬权限闸门；高危命令（如 close-app）需本地弹窗确认，若返回 blocked=true 如实说明已拦截。",
+        "可使用 board_list / board_create_task / board_update_task 管理多代理编排看板。",
         habitPrompt,
       ]
         .filter(Boolean)
@@ -782,6 +888,12 @@ export async function createShellServer(
         config: rtConfig,
         duplexSlot,
         instructions: rtInstructions,
+        tools: REALTIME_TOOLS,
+        onToolCall: async (call) => {
+          const outcome = await primaryHarness.invokeTool(call.name, call.args);
+          const { output, blocked } = extractHarnessToolText(outcome);
+          return { output, blocked, isError: false };
+        },
         ...(options.createRealtimeWebSocket
           ? { createWebSocket: options.createRealtimeWebSocket }
           : {}),

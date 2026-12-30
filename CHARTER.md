@@ -37,5 +37,5 @@
 - **Phase 4（已完成）**：1:1 复刻灵犀数字生命四套原版 WebGL 设计（统一横向海豚 logo、`1 主核 + 4 副核` 跨皮肤共享项目模型、深海回响/浮游之庭 3D 环绕）并桥接后端与通用 `tools` 插槽。
 - **Phase 5（已完成）**：轻量化多代理编排底座（`src/orchestrator/` + `data/board.json` + REST/SSE）、灵犀 Pi 主控 `board_*` 工具、`Codex`/`Antigravity`/`DSH` 只读探测 adapter（含非敏感 `lastProbedAt` 与摘要）、「项目 ↔ 看板」实时联动、assignee 筛选与行内拦截回显，全部 4 套皮肤验收通过。
 - **Phase 6（已完成）**：`.env.local` 接入阿里云百炼 DashScope `qwen3.8-omni-flash`（补齐 `compat` 参数与带点号 `sk-ws-` 密钥闸门），跑通 `npm run e2e:llm`（`Clicks: 0 -> 1` + Tier 2 拦截）与 `18765` `/api/session/prompt`（`mode: "live"` 实调 `board_list`）。
-- **Phase 7（已完成）**：接入 `qwen3.8-omni-flash-realtime` 实时双工语音流（`src/duplex/realtime-bridge.ts` + `/api/duplex/ws` 后端中继 + `ui/public/duplex-mic-worklet.js` 16kHz 采集 + 24kHz PCM 流式播报与打断清空 + 关键帧去重），零密钥暴露前端，全部 4 套皮肤接通，`npm run e2e:realtime` 实测通过。
+- **Phase 7（已完成）**：打通 `qwen3.8-omni-flash-realtime` 实时双工语音流（`src/duplex/realtime-bridge.ts` + `/api/duplex/ws` + `duplex-mic-worklet.js` 16kHz/24kHz 与打断清空）、浏览器屏幕共享关键帧去重（`getDisplayMedia` → 16×9 帧差去重 → 自动音频预热 `input_image_buffer.append`），以及 `desktop_observe`/`desktop_act`/`board_*` 经 `HardPermissionGate` 的实时函数调用闭环；`npm run e2e:realtime` 实测通过（`LIVE_REALTIME_DESKTOP_VERIFIED`）。
 - **验收铁律**：硬边界零越界、本机实测全绿、4 套原版 WebGL 场景实机渲染通过且零报错、零孤儿进程；未实测项诚实标注 `未验证`。

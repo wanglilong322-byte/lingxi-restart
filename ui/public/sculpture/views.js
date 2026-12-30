@@ -33,12 +33,13 @@ export function foot(s,q,total){
  const intro='<div class="now"><div><i></i><b>'+html(name)+'</b></div><small>'+detail+'</small></div>';
  const meters='<span class="meters" aria-hidden="true">'+Array.from({length:7},()=>'<i></i>').join('')+'</span>';
  const sound='<button type="button" data-do="mic" class="startMic '+(mic?'on':'')+'" aria-label="'+(mic?'停止拾音':s.waiting?'取消启用':'开启麦克风')+'">'+(mic?meters:ico('mic',18))+'<span>'+(mic?'停止拾音':s.waiting?'取消启用':'开启麦克风')+'</span></button>';
+ const screen=tool('screen',s.screen?'停止看屏':'共享看屏',s.screen?'screen-share-off':'screen-share','startScreen'+(s.screen?' on':''));
  if(s.clean)return (mic?'<nav class="low capsule startOnly">'+sound+'</nav>':'')+tool('clean','恢复界面','scan-line','restore');
  const pages=total>1&&!active?'<div class="pages capsule">'+tool('prev-set','上一项','chevron-left')+two(group+1)+' / '+two(total)+tool('next-set','下一项','chevron-right')+'</div>':'';
  const nav=active?tool('previous','上一处','chevron-left')+hair+tool('next','下一处','chevron-right'):tool('reset','恢复视角','focus');
  const demo='<button type="button" class="testSound" data-do="try" aria-label="按住模拟声波" data-hint="按住鼠标或空格，不会发声">'+ico('audio-lines',18)+'<span>按住体验</span><kbd>空格</kbd></button>';
  const options=nav+tool('freeze',paused?'恢复呼吸':'定格呼吸',paused?'play':'pause')+tool('clean','沉浸观赏','scan-line');
- return intro+pages+'<nav class="low capsule">'+sound+(mic?'':hair+demo)+'</nav><nav class="end capsule">'+options+hair+tool('add','新任务','plus','',0)+tool('add','新项目','folder-plus','',1)+'</nav>'
+ return intro+pages+'<nav class="low capsule">'+sound+hair+screen+(mic?'':hair+demo)+'</nav><nav class="end capsule">'+options+hair+tool('add','新任务','plus','',0)+tool('add','新项目','folder-plus','',1)+'</nav>'
 }
 const row=(glyph,caption,value)=>'<div class="reading">'+ico(glyph,17)+'<div><small>'+html(caption)+'</small><p>'+html(value)+'</p></div></div>';
 const cta=(op,n,g='',v='')=>button(op,n,g,'solid',v);
@@ -100,7 +101,7 @@ export function drawer(s,logs,desktop){
  return '<section id="drawer"><div class="dhead"><div class="stamp"><button data-do="enter" aria-label="进入指挥中心" class="signholder"></button><small>v0.7.6</small></div><div class="type"><b>灵犀</b><small><i></i>'+ (s.mic?'声音互动':s.paused?'已定格':'待命中')+'</small></div><div class="opt">'+options+'</div></div>'+
  '<div class="sea"><canvas id="pool"></canvas><div>'+chat+'</div></div>'+
  '<form class="prompt"><button type="button" data-do="select-kind" aria-label="切换到'+(s.addKind?'任务':'项目')+'" data-hint="切换类型">'+ico(s.addKind?'folder-plus':'plus',19)+'<span>'+(s.addKind?'项目':'任务')+'</span></button><input id="line" autocomplete="off" maxlength="1200" aria-label="交代内容" placeholder="写下想交代的事…" value="'+html(s.draft)+'"><button type="submit" id="send" aria-label="提交">'+ico('arrow-up',21)+'</button></form>'+
- '<div class="dbase">'+button('mode',s.quiet?'静音执行':'陪聊模式',s.quiet?'volume-x':'messages-square','quietMode',0,17)+button('enter','灵犀指挥中心','arrow-up-right','centerLink','',16)+'</div></section>'
+ '<div class="dbase">'+button('mode',s.quiet?'静音执行':'陪聊模式',s.quiet?'volume-x':'messages-square','quietMode',0,17)+tool('screen',s.screen?'停止看屏':'共享看屏',s.screen?'screen-share-off':'screen-share','startScreen'+(s.screen?' on':''),'',17)+button('enter','灵犀指挥中心','arrow-up-right','centerLink','',16)+'</div></section>'
 }
 export function subPage(s,logs,desktop,extra={}){
  let {page:p}=s;

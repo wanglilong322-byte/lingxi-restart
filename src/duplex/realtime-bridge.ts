@@ -12,6 +12,25 @@ export interface WebSocketLike {
   on(event: "error", listener: (err: Error) => void): unknown;
 }
 
+export interface RealtimeToolSchema {
+  type: "function";
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export interface RealtimeToolCallRequest {
+  callId: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface RealtimeToolCallResult {
+  output: string;
+  blocked?: boolean;
+  isError?: boolean;
+}
+
 export type RealtimeClientOutboundEvent =
   | {
       type: "ready";
@@ -54,9 +73,26 @@ export type RealtimeClientOutboundEvent =
       generation: number;
     }
   | {
+      type: "tool_call_start";
+      callId: string;
+      name: string;
+      args: Record<string, unknown>;
+      generation: number;
+    }
+  | {
+      type: "tool_call_end";
+      callId: string;
+      name: string;
+      blocked: boolean;
+      isError: boolean;
+      summary: string;
+      generation: number;
+    }
+  | {
       type: "response_done";
       status: string;
       generation: number;
+      hasToolCalls?: boolean;
     }
   | {
       type: "error";
@@ -68,6 +104,8 @@ export interface QwenOmniRealtimeSessionOptions {
   config: RealtimeVoiceConfig;
   duplexSlot: DuplexSlot;
   instructions: string;
+  tools?: RealtimeToolSchema[];
+  onToolCall?: (call: RealtimeToolCallRequest) => Promise<RealtimeToolCallResult>;
   onClientEvent: (event: RealtimeClientOutboundEvent) => void;
   onClose?: (code: number, reason: string) => void;
   createWebSocket?: (url: string, options: { headers: Record<string, string> }) => WebSocketLike;
@@ -89,9 +127,12 @@ export function sanitizeRealtimeMessage(text: string): string {
  * deduplication through `DuplexSlot`.
  */
 export class QwenOmniRealtimeSession {
+  private static readonly PRIME_SILENCE_B64 = Buffer.alloc(1280, 0).toString("base64");
   private readonly config: RealtimeVoiceConfig;
   private readonly duplexSlot: DuplexSlot;
   private readonly instructions: string;
+  private readonly tools: RealtimeToolSchema[];
+  private readonly onToolCall?: (call: RealtimeToolCallRequest) => Promise<RealtimeToolCallResult>;
   private readonly onClientEvent: (event: RealtimeClientOutboundEvent) => void;
   private readonly onClose?: (code: number, reason: string) => void;
   private readonly createWebSocket: (
@@ -102,6 +143,9 @@ export class QwenOmniRealtimeSession {
   private ws: WebSocketLike | null = null;
   private ready = false;
   private closed = false;
+  private hasAppendedAudio = false;
+  private interruptedSeq = 0;
+  private handledCallIds = new Set<string>();
   private pendingQueue: string[] = [];
   private activeResponse = false;
   private responseGeneration = 0;
@@ -112,6 +156,8 @@ export class QwenOmniRealtimeSession {
     this.config = options.config;
     this.duplexSlot = options.duplexSlot;
     this.instructions = options.instructions;
+    this.tools = options.tools ?? [];
+    this.onToolCall = options.onToolCall;
     this.onClientEvent = options.onClientEvent;
     this.onClose = options.onClose;
     this.createWebSocket =
@@ -214,6 +260,9 @@ export class QwenOmniRealtimeSession {
               input_audio_format: "pcm16",
               output_audio_format: "pcm24",
               instructions: this.instructions,
+              ...(this.tools.length > 0
+                ? { tools: this.tools, tool_choice: "auto" }
+                : {}),
               turn_detection: {
                 type: "server_vad",
                 threshold: 0.5,
@@ -244,6 +293,7 @@ export class QwenOmniRealtimeSession {
         return;
       }
       case "input_audio_buffer.speech_started": {
+        this.interruptedSeq += 1;
         const res = await this.duplexSlot.interrupt("server_vad_barge_in");
         this.assistantTranscriptBuf = "";
         this.onClientEvent({
@@ -336,11 +386,23 @@ export class QwenOmniRealtimeSession {
           this.duplexSlot.stopSpeaking(this.speechTicket);
           this.speechTicket = undefined;
         }
+        const rawOutput = Array.isArray(msg.response?.output) ? msg.response.output : [];
+        const fnCalls = rawOutput.filter(
+          (o: Record<string, any>) =>
+            o?.type === "function_call" &&
+            typeof o.call_id === "string" &&
+            typeof o.name === "string" &&
+            !this.handledCallIds.has(o.call_id),
+        );
         this.onClientEvent({
           type: "response_done",
           status: String(msg.response?.status ?? "completed"),
           generation: this.duplexSlot.getGeneration(),
+          ...(fnCalls.length > 0 ? { hasToolCalls: true } : {}),
         });
+        if (fnCalls.length > 0 && this.onToolCall) {
+          void this.executeToolCalls(fnCalls);
+        }
         return;
       }
       case "error": {
@@ -356,8 +418,90 @@ export class QwenOmniRealtimeSession {
     }
   }
 
+  private async executeToolCalls(fnCalls: Array<Record<string, any>>): Promise<void> {
+    if (!this.onToolCall) return;
+    const seqBefore = this.interruptedSeq;
+    for (const fn of fnCalls) {
+      if (this.closed) return;
+      const callId = String(fn.call_id);
+      const name = String(fn.name);
+      this.handledCallIds.add(callId);
+      let args: Record<string, unknown> = {};
+      if (typeof fn.arguments === "string" && fn.arguments.trim()) {
+        try {
+          const parsed = JSON.parse(fn.arguments);
+          if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+            args = parsed as Record<string, unknown>;
+          }
+        } catch {
+          args = {};
+        }
+      } else if (fn.arguments && typeof fn.arguments === "object" && !Array.isArray(fn.arguments)) {
+        args = fn.arguments as Record<string, unknown>;
+      }
+
+      this.duplexSlot.setPhase("thinking", `tool:${name}`);
+      this.onClientEvent({
+        type: "tool_call_start",
+        callId,
+        name,
+        args,
+        generation: this.duplexSlot.getGeneration(),
+      });
+
+      let output = "";
+      let blocked = false;
+      let isError = false;
+      try {
+        const res = await this.onToolCall({ callId, name, args });
+        output = sanitizeRealtimeMessage(res.output ?? "");
+        blocked = Boolean(res.blocked);
+        isError = Boolean(res.isError);
+      } catch (err) {
+        isError = true;
+        output = JSON.stringify({
+          ok: false,
+          error: sanitizeRealtimeMessage(err instanceof Error ? err.message : String(err)),
+        });
+      }
+
+      if (output.length > 12_000) {
+        output = `${output.slice(0, 12_000)}... [truncated]`;
+      }
+
+      const summary = output.replace(/\s+/g, " ").trim().slice(0, 180);
+      this.onClientEvent({
+        type: "tool_call_end",
+        callId,
+        name,
+        blocked,
+        isError,
+        summary,
+        generation: this.duplexSlot.getGeneration(),
+      });
+
+      if (this.closed) return;
+      this.sendRaw(
+        {
+          type: "conversation.item.create",
+          item: {
+            type: "function_call_output",
+            call_id: callId,
+            output,
+          },
+        },
+        true,
+      );
+    }
+
+    if (!this.closed && this.interruptedSeq === seqBefore) {
+      this.sendRaw({ type: "response.create" }, true);
+    }
+  }
+
   appendAudioBase64(base64Pcm16: string): void {
     if (!base64Pcm16) return;
+    this.hasAppendedAudio = true;
     this.sendRaw({ type: "input_audio_buffer.append", audio: base64Pcm16 });
   }
 
@@ -367,9 +511,14 @@ export class QwenOmniRealtimeSession {
   }
 
   appendImageFrame(input: FrameInput & { imageBase64: string }): FrameDecision {
+    const cleanBase64 = String(input.imageBase64 || "").replace(/^data:image\/[^;]+;base64,/i, "");
     const decision = this.duplexSlot.ingestFrame(input);
-    if (decision.accepted && input.imageBase64) {
-      this.sendRaw({ type: "input_image_buffer.append", image: input.imageBase64 });
+    if (decision.accepted && cleanBase64) {
+      // DashScope rejects `input_image_buffer.append` if no audio chunk was appended yet.
+      if (!this.hasAppendedAudio) {
+        this.appendAudioBase64(QwenOmniRealtimeSession.PRIME_SILENCE_B64);
+      }
+      this.sendRaw({ type: "input_image_buffer.append", image: cleanBase64 });
     }
     return decision;
   }
@@ -393,6 +542,7 @@ export class QwenOmniRealtimeSession {
   }
 
   async interrupt(reason = "user_barge_in"): Promise<number> {
+    this.interruptedSeq += 1;
     const res = await this.duplexSlot.interrupt(reason);
     this.sendRaw({ type: "input_audio_buffer.clear" }, true);
     this.assistantTranscriptBuf = "";
