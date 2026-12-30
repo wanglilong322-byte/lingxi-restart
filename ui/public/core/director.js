@@ -4,8 +4,8 @@ import {metre,numFor} from './district.js';
 CameraControls.install({THREE:T});
 const V=T.Vector3,clamp=(a,l=0,h=1)=>Math.min(h,Math.max(l,a)),ease=t=>(t=clamp(t),t*t*(3-2*t)),mix=(a,b,t)=>a+(b-a)*t;
 // Poses are in metres: eye xyz, aim xyz, vertical fov and optical bank (degrees).
-// 76.7° below the horizon. The same pose opens the workspace and ends every return.
-export const HOME=[-565,2940,-813,-353,38,-162,47,0];
+// 0.6.0 low-angle oblique Huangpu River panorama. The same pose opens the workspace and ends every return.
+export const HOME=[-2280,1190,-1390,-261,104,-154,40,0];
 export const LANDS=[
  [-980,255,-743,-308,231,-543,44,0],
  [-466,503,-713,248,314,132,41,0],
@@ -31,7 +31,7 @@ export const TOUR=[
  [22.92,1136,774,801,-44,209,12,45,0.3],
  [25,236,1155,1452,-120,112,-224,47,-2.71],
  [27.83,-1458,1365,753,-198,160,-157,45,-1.52],
- [30.04,-1360,2371,-514,-344,67,-181,46.5,0.37],
+ [30.5,-2228,1219,-907,-255,118,-150,40.5,0.23],
  [32,...HOME]
 ];
 export const TOUR_LENGTH=TOUR.at(-1)[0];
@@ -109,10 +109,11 @@ export function cameraRig(w){
  let fromAbove=home.slice(),customAbove=false,restoring=false;
  let portal=0,passage=0;
  const neutral=()=>{reset=true};
- ctrl.mouseButtons.left=CameraControls.ACTION.ROTATE;ctrl.mouseButtons.right=CameraControls.ACTION.NONE;
- ctrl.mouseButtons.middle=CameraControls.ACTION.NONE;
+ const preventContext=(e)=>e.preventDefault();
+ ctrl.mouseButtons.left=CameraControls.ACTION.ROTATE;ctrl.mouseButtons.right=CameraControls.ACTION.TRUCK;
+ ctrl.mouseButtons.middle=CameraControls.ACTION.TRUCK;
  ctrl.mouseButtons.wheel=CameraControls.ACTION.DOLLY;
- ctrl.azimuthRotateSpeed=.42;ctrl.polarRotateSpeed=.36;ctrl.dollySpeed=.41;
+ ctrl.azimuthRotateSpeed=.42;ctrl.polarRotateSpeed=.36;ctrl.dollySpeed=.41;ctrl.truckSpeed=1.8;
  ctrl.smoothTime=.275;ctrl.draggingSmoothTime=.111;
  ctrl.addEventListener('controlstart',()=>{driving=true;manualOrbit=true});
  ctrl.addEventListener('controlend',()=>{driving=false});
@@ -136,8 +137,8 @@ export function cameraRig(w){
   const fast=isPreview||still;
   const lens=document.querySelector('.cityLens');
   if(lens!==bound){
-   if(bound)ctrl.disconnect();bound=lens;
-   if(bound)ctrl.connect(bound);
+   if(bound){bound.removeEventListener('contextmenu',preventContext);ctrl.disconnect()}bound=lens;
+   if(bound){bound.addEventListener('contextmenu',preventContext);ctrl.connect(bound)}
   }
   const coast=reel!==touring;
   if((coast&&reel)||requestStart){
@@ -159,7 +160,7 @@ export function cameraRig(w){
    else if(tripBack&&prevMode==='dive'){
     // Retrace only the distance already flown if Esc arrived mid-dive.
     mode='up';offset=prevProgress;duration=Math.max(.24,REJOIN_TIME*offset)
-   }else if(id<0){mode='reset';duration=wasFree||reset?1.08:REJOIN_TIME}
+   }else if(id<0||reset){mode='reset';duration=wasFree||reset?0.95:REJOIN_TIME}
    else if(old<0&&!coast&&source[1]>LANDS[id][1]+325){mode='dive';duration=DIVE_TIME}
    else{mode='hop';duration=1.84}
    f=duration===0?1:0;manualOrbit=false;reset=false;touring=false;
@@ -199,7 +200,7 @@ export function cameraRig(w){
   const gateMix=portal===1?1-soft(passage):portal===-1?soft(passage):0;
   const docked=portal===-1&&passage>=1;
   if(passage>=1)portal=0;
-  const free=!isPreview&&!reel&&f===1&&id<0&&!s.page&&!s.menu&&!s.composing&&!still&&!portal;
+  const free=!isPreview&&!reel&&f===1&&s.branch<0&&!s.page&&!s.menu&&!s.composing&&!still&&!portal;
   ctrl.enabled=free;
   const aspect=cam.aspect,form=fit(cur,aspect),r=Math.max(0,Math.min(1,(aspect-.74)/.46));
   if(gateMix>0){
@@ -219,12 +220,13 @@ export function cameraRig(w){
    ctrl.setLookAt(...form.slice(0,6).map(v=>v*metre),false);
    ctrl.update(0)
   }else{
-   ctrl.minPolarAngle=.19;ctrl.maxPolarAngle=1.475;
-   ctrl.minDistance=18.5;ctrl.maxDistance=69*(1+clamp((1.4-aspect)/.85)*.51);
+   const close=id>=0,baseFov=close?LANDS[id][6]:HOME[6];
+   const m=1+clamp((1.4-aspect)/.85)*.51;
+   ctrl.minPolarAngle=close?.14:.19;ctrl.maxPolarAngle=close?1.54:1.475;
+   ctrl.minDistance=close?1.8:10.5;ctrl.maxDistance=(close?42:76)*m;
    ctrl.update(Math.max(.00001,dt));
    const a=cam.position,b=ctrl.getTarget(new V());
-   const m=1+clamp((1.4-aspect)/.85)*.51;
-   cur=[(b.x+(a.x-b.x)/m)/metre,(b.y+(a.y-b.y)/m)/metre,(b.z+(a.z-b.z)/m)/metre,b.x/metre,b.y/metre,b.z/metre,HOME[6],0]
+   cur=[(b.x+(a.x-b.x)/m)/metre,(b.y+(a.y-b.y)/m)/metre,(b.z+(a.z-b.z)/m)/metre,b.x/metre,b.y/metre,b.z/metre,baseFov,0]
   }
   if(form[7])cam.rotateZ(form[7]*Math.PI/180);
   cam.fov=form[6];cam.updateProjectionMatrix();cam.updateMatrixWorld();
@@ -238,5 +240,5 @@ export function cameraRig(w){
   const returnSite=id<0&&old>=0&&f<1&&!reel?old:-1;
   return {lock,rush,mode,returnSite,portal,gateMix,docked,progress:pct,flight:f,slide,point:id,touring:reel,clock,halt,manualOrbit,ended:finished,camera:cam.position.toArray(),target:ctrl.getTarget(new V()).toArray(),fov:cam.fov,angle:form[7]}
  }
- return {tick,move,state,dispose(){ctrl.dispose()}}
+ return {tick,move,state,dispose(){if(bound){bound.removeEventListener('contextmenu',preventContext);bound=null}ctrl.dispose()}}
 }

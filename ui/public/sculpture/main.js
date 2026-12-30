@@ -307,11 +307,15 @@ function act(op,v){
  case 'coat':s.finish=+v;persist();sub();break;
  case 'switch-theme':{
   const idx=+v;
-  if(idx!==3&&THEME_ID_BY_INDEX[idx]){
+  if(idx===3){
+   s.page='';sub();to('work');
+   break;
+  }
+  if(THEME_ID_BY_INDEX[idx]){
    if(navigating)break;
    navigating=true;
    const nextId=THEME_ID_BY_INDEX[idx];
-   bridge.setTheme(nextId).finally(()=>{location.href='/?theme='+encodeURIComponent(nextId)+'&place='+encodeURIComponent(s.mode)});
+   bridge.setTheme(nextId).finally(()=>{location.href='/?theme='+encodeURIComponent(nextId)+'&place=work'});
   }
   break;
  }

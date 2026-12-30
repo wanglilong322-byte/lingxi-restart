@@ -10,7 +10,7 @@ const turnIcon='<svg viewBox="0 0 28 23" width="23" height="20" fill="none" stro
 const lensIcon='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.3" stroke-linecap="round"><path d="M12 2v5M12 17v5M2 12h5m10 0h5"/><circle cx="12" cy="12" r="7"/></svg>';
 const marker='<span class="litCore"><svg viewBox="0 0 44 44" fill="none" stroke="currentColor"><path d="M9 15v-5h6m14 0h6v5m0 14v5h-6m-14 0H9v-5" stroke-width="1.55"/><circle cx="22" cy="22" r="8.2" stroke-width=".93" opacity=".78"/></svg><i></i></span>';
 export function cityControls(q,catalogue,{s,btn,ico,I},dim){
- const back=btn('overview',ico('arrow-left',17)+'回到总览','回到总览','uxPlain');
+ const back=btn('overview',ico('arrow-left',17)+'浦江全景','回到浦江全景','uxPlain');
  const add='<div class="uxTicket">'+btn('new',ico('plus',17)+'新任务','新任务','uxPlain','make')+'<i></i>'+btn('new',ico('folder-plus',17)+'新项目','新项目','uxPlain','new')+'</div>';
  const arrows=catalogue.length>1;
  if(s.composing)return '';
@@ -18,11 +18,12 @@ export function cityControls(q,catalogue,{s,btn,ico,I},dim){
  if(!s.scope)return '<div class="uxTicket">'+btn('scope',ico('arrow-left',17)+'返回指挥中心','返回指挥中心','uxPlain')+'</div>';
  if(q){
   if(s.branch>=0)return '';
-  return '<div class="uxTicket">'+(arrows?I('sibling','chevron-left','上一个地标','uxPlain','-1')+'<i></i>':'')+back+(arrows?'<i></i>'+I('sibling','chevron-right','下一个地标','uxPlain','1'):'')+(q.idle?'<i></i>'+btn('new',ico('plus',16)+'在此新建','在此新建项目','uxPlain','new'):'')+'</div>'
+  return '<div class="uxTicket">'+(arrows?I('sibling','chevron-left','上一个地标','uxPlain','-1')+'<i></i>':'')+back+(arrows?'<i></i>'+I('sibling','chevron-right','下一个地标','uxPlain','1'):'')+(q.idle?'<i></i>'+btn('new',ico('plus',16)+'在此新建','在此新建项目','uxPlain','new'):'')+'</div>'+
+   '<div class="uxView restoreWrap" hidden>'+btn('resetCity',ico('focus',16)+'恢复视角','恢复视角','uxPlain restoreCity','','hidden')+'</div>'
  }
  const pages=Math.ceil(catalogue.length/3);
  const paging=pages<=1?'':'<div class="uxPages">'+I('pageGroup','chevron-left','上一组地标','uxPlain','-1')+(s.group+1)+' / '+pages+I('pageGroup','chevron-right','下一组地标','uxPlain','1')+'</div>';
- return '<div class="uxLocation"><div><i></i><span>上海</span>黄浦江</div><small>'+(s.queue.length?'拖动环绕城市 · 点击查看项目':'拖动环绕城市 · 点击俯冲项目')+'</small></div>'+paging+add+
+ return '<div class="uxLocation"><div><i></i><span>上海</span>黄浦江</div><small>左键旋转 · 右键平移 · 点击地标俯冲</small></div>'+paging+add+
   '<div class="uxView">'+btn('resetCity',ico('focus',16)+'恢复视角','恢复视角','uxPlain restoreCity')+btn('scope',ico('scan-line',16)+'沉浸观赏','沉浸观赏','uxPlain uxHide')+
   btn('startTour',turnIcon+'浦江巡航','浦江巡航 · 32 秒','uxPlain tourStart')+'</div>'
 }
@@ -32,10 +33,10 @@ export function cityDeck(list,q,ctx,focused){
  if(s.life)return credit+'<div class="headingMark"><span>上海</span><i></i><span id="uxShot">黄浦江</span></div>';
  const empty='<div class="cityLens" aria-hidden="true"></div>';
  if(!s.scope)return credit+empty;
- if(q)return credit+focused;
+ if(q)return credit+empty+focused;
  const marks=list.map((entry,i)=>{
-  const point=numFor(entry,i),label=entry.idle?('项目 '+String(i+1).padStart(2,'0')):entry.name;
-  let desc=entry.idle?'空闲 · 可新建项目':entry.belongs+' / '+stages[entry.phase],time=entry.events[0]?.when||'';
+  const point=numFor(entry,i),label=entry.idle?names[point]:entry.name;
+  let desc=entry.idle?'点击俯冲 · 空闲可建项目':entry.belongs+' / '+stages[entry.phase],time=entry.events[0]?.when||'';
   const sign='<span class="uxLeader"></span><span class="cityInfo"><small><i></i>'+names[point]+'<time>'+esc(time||'0'+(point+1))+'</time></small><b>'+esc(short(label,18))+'</b><span>'+esc(desc)+ctx.ico('arrow-up-right',13)+'</span></span>';
   return btn('open',marker+sign,label+' · '+desc,'cityHot pt'+i,entry.id,'data-num="'+i+'" data-site="'+point+'"')
  }).join('');
@@ -86,6 +87,7 @@ export function updateCity(o,st,cam,timeDots){
  const {s,list,index,preview}=o,W=innerWidth,H=innerHeight,small=W<760||W<H;
  const ready=st.flight>.995||st.manualOrbit,live=!(s.composing||s.page||s.menu);
  const restore=$('.restoreCity');if(restore)restore.hidden=!st.manualOrbit;
+ const restoreWrap=$('.restoreWrap');if(restoreWrap)restoreWrap.hidden=!st.manualOrbit;
  if(st.touring){
   const seek=$('#uxSeek'),time=$('#uxElapsed'),label=$('#uxShot');
   if(seek){

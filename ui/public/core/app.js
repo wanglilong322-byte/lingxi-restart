@@ -1,5 +1,6 @@
 import {syncExit,backStep} from './city-return.js';
 import {cityInput,deferReturn} from './city-input.js';
+import {numFor} from './district.js';
 import {cityControls,cityClose,cityDeck,citySheet} from './urban-ui.js';
 import {cityStage,streetVeil} from './city.js';
 import {prepareStreet,restStreet} from './masonry.js';
@@ -72,8 +73,16 @@ const stages={noted:'已记录',run:'进行中',pause:'已暂停',hold:'我在�
 // No invented briefs. Empty stars are navigable without creating tasks, logs or results.
 const slots=Array.from({length:3},(_,i)=>({name:'',original:'',id:-i-1,idle:true,belongs:'',phase:'noted',events:[]}));
 const catalogue=()=>s.queue.length?s.queue:slots;
-const currentList=()=>catalogue().slice(s.group*3,s.group*3+3);
-const selected=()=>s.selected?catalogue().find(v=>v.id===s.selected):null;
+const currentList=()=>{
+ const page=catalogue().slice(s.group*3,s.group*3+3);
+ if(s.skin===2&&s.group===0&&s.queue.length>0&&page.length<3){
+  const used=new Set(page.map((entry,i)=>numFor(entry,i)));
+  const pad=slots.filter((_,i)=>!used.has(i));
+  return page.concat(pad).slice(0,3);
+ }
+ return page;
+};
+const selected=()=>s.selected?(catalogue().find(v=>v.id===s.selected)||(s.skin===2?slots.find(v=>v.id===s.selected):null)):null;
 const orbiting=()=>inWork()&&s.scope&&!s.life;
 const placeRole=t=>t.belongs;
 const commandName='灵犀指挥中心';
@@ -465,9 +474,11 @@ function centerOn(id){
  if(s.skin)ui.classList.remove("aimReady");
  openAfterArrival=0;s.moment=-1;
  if(s.skin===2){climbing=false;root.classList.remove('climbing')}
- const list=catalogue(),idx=list.findIndex(a=>a.id===id);if(idx<0)return;
+ const list=catalogue(),idx=list.findIndex(a=>a.id===id);
+ const slotHit=s.skin===2&&idx<0?slots.find(a=>a.id===id):null;
+ if(idx<0&&!slotHit)return;
  stopDwell();s.page='';s.back=[];s.menu='';s.composing=false;
- s.life=false;s.scope=true;s.focusId=id;s.group=Math.floor(idx/3);
+ s.life=false;s.scope=true;s.focusId=id;s.group=slotHit?0:Math.floor(idx/3);
  s.selected=id;s.branch=-1;map?.selectLink(-1);pulse=.156;render();
 }
 function outOfOrbit(){
@@ -482,7 +493,7 @@ function outOfOrbit(){
  }
 }
 function selectSibling(dir){
- const list=catalogue();if(list.length<2)return;
+ const list=s.skin===2?currentList():catalogue();if(list.length<2)return;
  const index=list.findIndex(x=>x.id===s.selected);
  centerOn(list[(index+dir+list.length)%list.length].id)
 }
@@ -597,7 +608,7 @@ function paintStars(){
  return (list.length?list.map((entry,i)=>starLink(entry,i,list.length)).join(''):'<div class="emptySky">从一件事开始</div>');
 }
 function stationTools(){
- if(s.skin===2)return cityControls(selected(),catalogue(),ctx,dim());
+ if(s.skin===2)return cityControls(selected(),s.queue.length>3?catalogue():currentList(),ctx,dim());
  const q=selected();let list=catalogue();
  const arrows=list.length>1;
  if(q?.idle){
@@ -877,6 +888,7 @@ document.addEventListener('wheel',ev=>{
  }
 },{passive:false});
 document.addEventListener('dblclick',ev=>{
+ if(s.skin===2&&inWork()&&stats?.manualOrbit&&ev.target.closest?.('.cityLens')){map?.move('reset');wake();return}
  if(s.skin!==2&&canRotate(ev)&&map?.hasCustomView?.()){map.resetView();wake();}
 });
 
@@ -1123,12 +1135,13 @@ function act(a,v,ev){
    if(next===3){
      if(navigating)break;
      navigating=true;
-     bridge.setTheme('sound-sculpture').finally(()=>{location.href='/?theme=sound-sculpture&place='+encodeURIComponent(s.place)});
+     bridge.setTheme('sound-sculpture').finally(()=>{location.href='/?theme=sound-sculpture&place=work'});
      break;
    }
    s.follow=false;applySkin(next);bridge.setTheme(THEME_ID_BY_INDEX[next]);
-   try{history.replaceState(null,'','/?theme='+THEME_ID_BY_INDEX[next]+'&place='+encodeURIComponent(s.place))}catch{}
-   render();wake();break;
+   try{history.replaceState(null,'','/?theme='+THEME_ID_BY_INDEX[next]+'&place=work')}catch{}
+   if(s.place!=='work')go('work',true);else{render();wake()}
+   break;
  }
  case 'bridgeObserve':
    bridge.observe('list-windows',[]).then(r=>{
