@@ -1,5 +1,5 @@
 // Read-only views of the user's own entries. There is no timer-based progress or sample workload.
-import {exitControl} from './city-return.js';
+import {exitControl,door} from './city-return.js';
 const graph='<svg class="thread" width="48" height="28" viewBox="0 0 48 28" fill="none" aria-hidden="true"><path d="M1 21 C10 21 10 14 18 14 S28 19 34 12 Q39 6 47 6" stroke="currentColor" stroke-width="1.1"/><path d="M4 22 C12 21 17 19 21 13 S30 5 34 6 Q41 7 46 4" stroke="currentColor" stroke-opacity=".32" stroke-width=".8"/><g fill="currentColor"><circle cx="6" cy="20" r="1.85"/><circle cx="18" cy="14" r="2.1"/><circle cx="34" cy="12" r="2.1"/><circle cx="45" cy="6" r="1.7"/></g></svg>';
 const contents=(q,n=0)=>q.events.slice(n).find(o=>o.title==='改口'||o.title==='记录原话')?.msg||q.original;
 export function workNav({s,esc,btn,ico,stages}){
@@ -9,7 +9,7 @@ export function workNav({s,esc,btn,ico,stages}){
  const caption=hint?'<em>'+esc(hint)+'</em>':'';
  const trend='<svg aria-hidden="true" viewBox="0 0 28 26" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3.5v19h22" stroke-width="1.6" opacity=".78"/><path class="progressMark" d="M7 16.3l5.5-6 4 3.1L24 5.5M18.4 5.5H24V11" stroke-width="2.1"/></svg>';
  const summary=btn('page',(s.skin===2?trend:graph)+'<span>工作进展</span>'+caption,'工作进展','signalAccess','progress','aria-haspopup="dialog"');
- const back=s.skin===2?exitControl(s,btn):btn('island',ico('chevrons-up',21),'返回助理抽屉','riseBack');
+ const back=s.skin===2?exitControl(s,btn):btn('island',door+'<span class="gateName">返回</span>','返回','riseBack','','aria-keyshortcuts="Escape"');
  return '<nav class="workNav'+(s.skin===2?' commandKeys':'')+'" aria-label="工作概览">'+summary+'<i></i>'+back+'</nav>'
 }
 export function progressView({s,esc,btn,ico,stages}){

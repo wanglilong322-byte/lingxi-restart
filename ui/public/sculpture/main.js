@@ -546,7 +546,16 @@ window.addEventListener('blur',()=>{clearHand();P.lock=null});
 window.addEventListener('keydown',e=>{
  if(e.isComposing)return;
  wake();
- if(e.key==='Escape'){e.preventDefault();if(bridge.isPromptActive())bridge.interrupt('ui_escape');if(!e.repeat){openTime=performance.now();back()}return}
+ if(e.key==='Escape'){
+  e.preventDefault();
+  if(e.repeat)return;
+  if(bridge.isPromptActive())bridge.interrupt('ui_escape');
+  openTime=performance.now();
+  if(s.mode==='work'){to('island');return}
+  if(s.page){s.page='';sub();return}
+  if(s.mode==='edge'){to('island');return}
+  return
+ }
  if(e.target.closest?.('input,textarea,[contenteditable]')||e.ctrlKey||e.altKey||e.metaKey)return;
  if(s.mode!=='work'||s.panel)return;
  if(e.code==='Space'&&!e.target.matches('button:focus-visible')){

@@ -1117,12 +1117,13 @@ document.addEventListener('keydown',e=>{
  }
  if(e.key==='Escape'){
   e.preventDefault();
+  if(e.repeat)return;
   if(bridge.isPromptActive())bridge.interrupt('ui_escape');
-  if(s.skin===2&&inWork()&&e.repeat)return;
-  if(s.skin===2&&inWork()&&!s.page&&!s.menu&&!s.listening){cityReturn();return}
-  if(s.listening&&!s.page&&!s.menu){s.listening=false;clearTimeout(listenTimer);render();return}
-  if(!s.composing&&s.intent!=='auto'&&!s.page&&!s.menu){if(s.revising)s.draft='';changeIntent('auto');return}
-  closeLayer();return
+  if(s.place==='work'){go('island',true);return}
+  if(s.menu||s.page){closePages();return}
+  if(s.listening){s.listening=false;clearTimeout(listenTimer);render();return}
+  if(s.place==='edge'){go('island',true);return}
+  return
  }
  if(s.skin===2&&inWork()&&s.selected&&s.branch>=0&&!s.page&&!s.menu&&!s.composing&&!e.ctrlKey&&!e.altKey&&!e.metaKey&&!e.shiftKey&&['ArrowLeft','ArrowRight'].includes(e.key)&&!e.target.closest('input,textarea,[contenteditable]')){
   if(!window.getSelection()?.isCollapsed)return;

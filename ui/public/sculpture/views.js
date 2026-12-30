@@ -16,10 +16,11 @@ export const tool=(op,name,glyph,cls='',val='',size=18)=>'<button type="button"'
 export const states=['已记录','已暂停','已完成'];
 export const title=q=>q?.idle?q.lead:states[q?.phase||0];
 const hair='<i class="hair" aria-hidden="true"></i>';
+const door='<svg aria-hidden="true" viewBox="0 0 28 26" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><path d="M11 6.2V3.5H24v19H11v-2.7" stroke-width="1.6" opacity=".78"/><path class="leaveMark" d="M17.8 13H2.9m5.9-5.7L2.8 13l6 5.7" stroke-width="2.1"/></svg>';
 export const emblem='<button id="emblem" type="button" data-do="reset" data-hint="复位视角" aria-label="复位视角"><span class="signholder"></span></button>';
 const homePoint=(q,k)=>'<button type="button" class="point launch" data-do="land" data-v="'+k+'" data-name="'+html(q.name)+'" data-sub="'+html(q.sub)+'" data-kind="'+html(q.kind)+'" aria-label="'+html(q.name)+'"></button>';
 export function header(){
- return '<header class="top"><div class="mark">'+emblem+'<div class="type"><b>灵犀</b><small>Lingxdive</small></div><i></i><h1>指挥中心</h1></div><nav class="upper">'+button('work','工作进展','panels-top-left','',0,19)+hair+button('back','返回','corner-up-right','back','',20)+'</nav></header>';
+ return '<header class="top"><div class="mark">'+emblem+'<div class="type"><b>灵犀</b><small>Lingxdive</small></div><i></i><h1>指挥中心</h1></div><nav class="upper">'+button('work','工作进展','panels-top-left','',0,19)+hair+'<button type="button" data-do="back" aria-label="返回" aria-keyshortcuts="Escape" class="back" data-v="">'+door+'<span>返回</span></button></nav></header>';
 }
 export function mainView(items){
  return header()+'<div class="haze"></div><div id="points">'+items.map(homePoint).join('')+'</div><div id="halo" role="group" aria-label="核心内层">'+

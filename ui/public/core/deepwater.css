@@ -36,9 +36,9 @@
 .signalAccess .thread circle:nth-child(2){animation-delay:-1.3s}
 .signalAccess .thread circle:nth-child(3){animation-delay:-2.6s}
 .signalAccess em{color:var(--station);font-size:.91em;letter-spacing:.03em;font-variant-numeric:tabular-nums}
-.riseBack{width:42px;margin-right:-9px;color:var(--sub);border-radius:50%}
+.riseBack{width:auto;gap:8px;padding:0 10px;margin-right:-6px;color:var(--sub);border-radius:22px}
 .riseBack:hover{background:rgba(var(--fg),.063)}
-.riseBack svg{stroke-width:1.52}
+.riseBack svg{width:20px;height:20px;flex:none;stroke-width:1.52}
 .quiet .signalAccess,.quiet .workNav>i,.entering .workNav{visibility:hidden;pointer-events:none}
 :root[data-place=work].reading #deck .starCopy,:root[data-place=work].reading #deck .leader{opacity:0}
 :root[data-place=work].reading #deck .marker{transition:filter .3s}
@@ -130,7 +130,7 @@
  :root[data-place=work] #bar .stationTitle{font-size:12.5px;top:28px;letter-spacing:.105em}
  :root[data-place=work] #bar .stationTitle:before{display:none}
  .workNav{gap:8px;font-size:12.5px;letter-spacing:.03em}
- .workNav .riseBack{margin:0;width:34px}
+ .workNav .riseBack{margin:0;padding:0 6px;gap:5px}
  .trace{gap:7px}
 }
 @media(max-width:383px){.signalAccess .thread{display:none}.workNav{gap:6px}}

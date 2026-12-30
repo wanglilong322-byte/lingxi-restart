@@ -39,7 +39,7 @@ h1{color:transparent;font-size:clamp(21px,1.6vw,33px);letter-spacing:.13em;line-
 .upper::before{content:"";position:absolute;inset:1px;background:linear-gradient(120deg,#172428,#0a141a 56%,#202423);clip-path:var(--cut);z-index:-1}
 .upper button{height:clamp(46px,5vh,60px);padding:0 1.29em;font-size:1.04rem;letter-spacing:.1em}
 .upper button:hover,.capsule>button:hover{background:#b7d7dc11;color:#eafaff}
-.upper button.back{color:#f9d8af}.upper button.back svg{transform:scaleX(-1)}
+.upper button.back{color:#f9d8af}
 .upper button:focus-visible,.capsule button:focus-visible{outline-offset:-4px}
 .capsule{border-radius:44px;border:1px solid #b5dede30;background:linear-gradient(132deg,#1c2d33ab,#081219c7 56%,#1f2c3299);box-shadow:0 3px 26px #0003,inset 0 1px #bfe9ee13;backdrop-filter:blur(17px);display:flex;align-items:center;padding:2px 8px;min-height:48px}
 .capsule>button:not(.solo){height:42px;padding:0 14px;border-radius:32px}
