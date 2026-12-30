@@ -1,41 +1,60 @@
-# 灵犀-新起跑 — 项目立项方案（CHARTER.md）
+# 灵犀 — 项目立项方案（CHARTER.md）
 
-## 1. 产品北极星
-**灵犀就是 Pi，Pi 就是灵犀**。本项目在 `F:\新灵犀-新起跑\` 独立演进，彻底与老仓及历史赛马解耦：
-- **桌面交互**：1:1 复刻 `灵犀数字生命-20261228` 原版 Three.js/WebGL 四套设计（深海回响 / 浮游之庭 / 城市脉络 0.6.5 / 声音雕塑 0.7.6），摒弃繁琐表单与僵硬一问一答。
-- **核心通道**：**实时双工流** — 语音可随时打断（联动 `session.abort()` 与播报停顿），看屏经帧差去重只传关键帧。
+## 1. 产品宗旨
+**灵犀（Lingxi）** 是一个基于开源 Agent 运行时与桌面无障碍底座进行独立二次开发的实时双工桌面数字生命助手：
+- **桌面交互**：深海回响 / 浮游之庭 / 城市脉络 0.6.5 / 声音雕塑 0.7.6 四套 Three.js/WebGL 数字生命界面，摒弃繁琐表单与僵硬一问一答。
+- **核心通道**：**实时双工流** — 音视频并发输入、可随时打断，关键帧去重看屏；正在推进对标 Skydive 的「静默工作模式 + 指令气泡」。
 - **任务目标**：**一句话直接拿结果** — 批量/文件等任务走通用 `tools` 插件扩展提速；界面操控与结果核验走桌面底座。
 
-## 2. 双底座与单一契约双手策略
-- **Agent Harness**：`Pi`（`earendil-works/pi`，`@earendil-works/pi-coding-agent@1.12.0`，MIT）。负责会话、工具调度、压缩（compaction）与 `AGENTS.md` 注入，模型端经 `src/harness/llm-config.ts` 支持 `.env.local` 即插即用及离线 stub 回放。
+## 2. 技术架构与开源基座
+> 上游开源组件、作者地址与许可证（MIT / Apache-2.0 / ODbL 1.0）统一声明于 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。
+
+- **Agent 运行时基座**：基于 MIT 开源 `@earendil-works/pi-coding-agent@1.12.0` 二次开发，负责会话、工具调度与上下文压缩；模型端经 `src/harness/llm-config.ts` 支持 `.env.local` 即插即用及离线 stub 回放。
 - **桌面控制单一契约**：`src/desktop/contract.ts` 统一定义 `DesktopRunner`、`DesktopEnvelope` 与 `DesktopHandRouter`：
-  - **主力右手**：`vercel-labs/agent-desktop` v1.4.1（Rust，Apache-2.0），通过 Windows UIA `snapshot ref` 无头操控，默认不抢鼠标与焦点。
-  - **预留备用手插槽**：`DesktopHandRouter.fallback` 留空预留，不提前混入 MiniSkydive；未来遇自绘界面/纯像素场景时按需补位。
-- **UI 壳（原版 WebGL 1:1 复刻 + 统一横向海豚 logo）**：
-  - `ui/public/core/`：原版 `城市脉络/俯冲版-0.6.5/设计源文件/`（包含 `deep-echo` 深海回响、`floating-garden` 浮游之庭、`city-pulse` 城市脉络，以及精简浦江数据 `pujiang.json`）。
-  - `ui/public/sculpture/`：原版 `声音雕塑/回响版-0.7.6/设计源文件/`（含全部 GLSL 着色器与 `thumb.jpg`）。
-  - `ui/public/vendor/lib/`：原版自带 Three.js、`camera-controls`、`city-tour` 及 MIT 许可证文件（零新增 npm 依赖）。
-  - **logo 统一**：四套设计全部采用横向右跃海豚 `crest.js`（禁用立姿 `city-mark.js`）。
-  - **后端桥接**：`ui/public/bridge.js` + `bridge.css` 非侵入接入 `/api/status`、`/api/events`、`/api/session/prompt`、`/api/duplex/interrupt`、`/api/desktop/*`、`/api/ui/theme`、`/api/orchestrator/*` 与 `#approval-modal`。
+  - **主力右手**：`agent-desktop` v1.4.1（Rust，Apache-2.0），通过 Windows UIA `snapshot ref` 无头操控；遇 `APP_NOT_FOUND` 时由 `src/desktop/win-app-launch.ts` 兜底解析 `.lnk` 快捷方式、中文别名与托盘进程。
+  - **预留备用手插槽**：`DesktopHandRouter.fallback` 留空预留，未来遇自绘界面/纯像素场景时按需补位（如 QQNT 等 `AMBIGUOUS_TARGET` 场景的坐标点击兜底）。
+- **UI 壳（四套 WebGL 界面 + 统一横向海豚 logo）**：
+  - `ui/public/core/`：深海回响、浮游之庭、城市脉络 0.6.5 及单源 `icons.js`。
+  - `ui/public/sculpture/`：声音雕塑 0.7.6（GLSL 着色器与 `thumb.jpg`，复用 `/core/icons.js`）。
+  - `ui/public/vendor/lib/`：Three.js、`camera-controls`、`city-tour` 及原有 MIT 许可证文件（零新增 npm 依赖）。
+  - **logo 统一**：四套界面全部采用横向右跃海豚 `crest.js`。
+  - **后端桥接**：`ui/public/bridge.js` + `bridge.css` 接入 REST/SSE、实时双工浮条 `#lx-duplex-hud`、多代理派单预览 `#dispatch-preview-modal` 与确认弹窗 `#approval-modal`。
 
-## 3. Harness 外层三插槽（`src/slots/`）
+## 3. 外层三插槽（`src/slots/`）
 1. **`duplex`（实时双工流）**：维护单调递增 `generation` 票据；`interrupt()` 一键停播并触发 `session.abort()`；`ingestFrame()` 做归一化 L1 帧差去重与保活节奏控制，只放行关键帧。
-2. **`memory`（习惯记忆）**：在 Pi 原生 `AGENTS.md` + `compaction` 之外补轻量跨会话习惯存储（`data/habits.json`）；采用「提案 → 轻确认 → 落盘」流程，避免错误习惯固化。
-3. **`tools`（通用直达结果工具插件）**：`src/slots/tools.ts` 定义与具体软件解耦的 `ResultToolPlugin` / `ResultToolRegistry` 契约；原 `obsidian-tool.ts` 已移至 `examples/obsidian-tool.ts` 仅作可选示例，核心不绑定任何笔记应用。
+2. **`memory`（习惯记忆）**：在原生 `AGENTS.md` + `compaction` 之外补轻量跨会话习惯存储（`data/habits.json`）；采用「提案 → 轻确认 → 落盘」流程，避免错误习惯固化。
+3. **`tools`（通用直达结果工具插件）**：`src/slots/tools.ts` 定义与具体软件解耦的 `ResultToolPlugin` / `ResultToolRegistry` 契约；`examples/obsidian-tool.ts` 仅作可选示例，核心不绑定任何笔记应用。
 
-## 4. 精简硬权限闸门（Hard Permission Gate）
-由于 `Pi` 扩展在进程内运行且无沙箱隔离，所有 `Harness → DesktopRunner` 调用必过 `src/gate/hard-gate.ts`：
-- **Tier 0 只读放行**：`snapshot`、`list-windows`、`status`、`find`、`get` 等默认放行。
-- **Tier 1 白名单 + 审计日志**：常规 UI 动作需同时命中 `allowedTier1Actions` 与 `allowedApps`/`allowedWindows`，并实时写入 JSONL 审计日志与 SSE。
-- **Tier 2 高危本地硬确认**：关应用、系统级表面、剪贴板写入、`--headed`、危险按键及所有未识别命令默认拦截，须经浮窗本地确认弹窗显式放行。
-- **硬底线精简原则**：仅拦截真实密钥正则（`sk-...` / `AIza...` / `ghp_...` / 私钥头）与受保护路径（`.env.local`、`lingxi-agi`、`新灵犀开发\源码`），不堆砌泛化敏感词拦截。
+## 4. 桌面总控授权与精简硬底线（`src/gate/hard-gate.ts`）
+- **桌面总控制授权（`fullDesktopControl`，默认全开，类 macOS 单开关）**：在设置页「桌面总控制授权」开启时（持久化于 `data/desktop-permissions.json`），任意窗口的常规桌面操控、打开应用（含 `launch-app`/`open-app` 别名）、**关闭应用/窗口（`close-app`/`close`/`Alt+F4`/`Cmd+Q`）** 与物理键鼠（`--headed`、`drag`、`mouse-click`、`clipboard-set` 等）全部直接放行并写入审计日志，免逐项加白名单。
+- **严格白名单模式（关闭总开关后恢复）**：Tier 0 只读放行；Tier 1 常规动作需命中白名单（`launch` 默认放行）；Tier 2（含 `close-app`）需本地弹窗确认。
+- **始终保留的核心安全底线**：
+  - **无条件拦截**：真实密钥正则（`sk-...` / `sk-ws-...` / `AIza...` / `ghp_...` / 私钥头）与受保护路径（`.env.local`、`lingxi-agi`、`新灵犀开发\源码`）。
+  - **二次确认**：删除文档键（`Delete` / `Shift+Delete`）、系统中断键（`Ctrl+Alt+Delete` / `Win+R`）与危险系统命令启动（`cmd` / `powershell` / `pwsh` / `regedit` / `shutdown` / `format` 等）。
 
-## 5. 里程碑与验收口径
-- **Phase 1（已完成）**：双底座验证 + 硬权限闸门 + 端到端无头 `snapshot ref → click → verify` 闭环。
-- **Phase 2（已完成）**：零构建灵犀 UI 壳 + 本地确认弹窗 + 离线 OpenAI SSE 回放通道。
-- **Phase 3（已完成）**：立项对齐、`DesktopRunner` 契约收口、三插槽可运行骨架。
-- **Phase 4（已完成）**：1:1 复刻灵犀数字生命四套原版 WebGL 设计（统一横向海豚 logo、`1 主核 + 4 副核` 跨皮肤共享项目模型、深海回响/浮游之庭 3D 环绕）并桥接后端与通用 `tools` 插槽。
-- **Phase 5（已完成）**：轻量化多代理编排底座（`src/orchestrator/` + `data/board.json` + REST/SSE）、灵犀 Pi 主控 `board_*` 工具、`Codex`/`Antigravity`/`DSH` 只读探测 adapter（含非敏感 `lastProbedAt` 与摘要）、「项目 ↔ 看板」实时联动、assignee 筛选与行内拦截回显，全部 4 套皮肤验收通过。
-- **Phase 6（已完成）**：`.env.local` 接入阿里云百炼 DashScope `qwen3.8-omni-flash`（补齐 `compat` 参数与带点号 `sk-ws-` 密钥闸门），跑通 `npm run e2e:llm`（`Clicks: 0 -> 1` + Tier 2 拦截）与 `18765` `/api/session/prompt`（`mode: "live"` 实调 `board_list`）。
-- **Phase 7（已完成）**：打通 `qwen3.8-omni-flash-realtime` 实时双工语音流（`src/duplex/realtime-bridge.ts` + `/api/duplex/ws` + `duplex-mic-worklet.js` 16kHz/24kHz 与打断清空）、浏览器屏幕共享关键帧去重（`getDisplayMedia` → 16×9 帧差去重 → 自动音频预热 `input_image_buffer.append`），以及 `desktop_observe`/`desktop_act`/`board_*` 经 `HardPermissionGate` 的实时函数调用闭环；`npm run e2e:realtime` 实测通过（`LIVE_REALTIME_DESKTOP_VERIFIED`）。
-- **验收铁律**：硬边界零越界、本机实测全绿、4 套原版 WebGL 场景实机渲染通过且零报错、零孤儿进程；未实测项诚实标注 `未验证`。
+## 5. 立项进度清单（已完成划横线 / 待办清晰标注）
+
+### 已完成
+- [x] ~~**Phase 1**：双底座验证 + 硬权限闸门 + 无头 `snapshot ref → click → verify` 闭环~~
+- [x] ~~**Phase 2**：零构建 UI 壳 + 本地高危确认弹窗 + 离线 OpenAI SSE 回放通道~~
+- [x] ~~**Phase 3**：立项对齐、统一 `DesktopRunner` 单一契约、外层三插槽（`duplex`/`memory`/`tools`）可运行骨架~~
+- [x] ~~**Phase 4**：整合灵犀四套 WebGL 界面（统一横向海豚 logo、`1 主核 + 4 副核` 共享项目、3D 环绕、城市脉络 8 项属性测试 `test:ui-invariants`）~~
+- [x] ~~**Phase 5**：多代理编排底座（`src/orchestrator/` + `data/board.json` + 灵犀主控 `board_*` 工具 + `Codex`/`Antigravity`/`DSH` 只读探测 + 「派单草案与原文预览确认」`dry-run / 待授权` 弹窗）~~
+- [x] ~~**Phase 6**：接入 DashScope `qwen3.8-omni-flash`（`.env.local` 不入库 + 带点号 `sk-ws-` 密钥闸门加固，`e2e:llm` 通过）~~
+- [x] ~~**Phase 7**：接入 `qwen3.8-omni-flash-realtime` 实时双工语音、屏幕共享关键帧去重、桌面操控函数调用闭环、Windows 快捷方式/托盘唤醒兜底（`win-app-launch.ts`）、顶部实时双工 HUD `#lx-duplex-hud`、类 macOS「桌面总控制授权」（默认全开、关闭应用直接放行、仅拦密钥与删除）~~
+- [x] ~~**工程治理与远端建仓**：安全瘦身（回收 ~2.02 MB、合并单源 `/core/icons.js`、测试日志自清理）、开源致谢 `THIRD_PARTY_NOTICES.md` 与 GitHub 私有远端建仓~~
+
+- [x] ~~**Phase 8A — 对标 Skydive 的「静默工作模式（Silent Operator）」**：协议层分离「工作模式（`modalities: ["text"]` + `create_response: false`，默认）」与「陪聊模式（`chat`）」；上线悬浮指令气泡 `#lx-command-bubble`（只录转写、换气不抢话、**手动点「执行」/ 按 `Enter` 触发**）、顶部 HUD 模式切换 `#lx-hud-mode` 与双击 `Esc` 急停~~
+- [x] ~~**Phase 8B — 坐标点击与中文剪贴板粘贴兜底（代码与单测完成；QQ 实机未登录，发送闭环待登录后复测）**：`click`/`type` 遇 `AMBIGUOUS_TARGET` 等自动降级 `mouse-click --headed --xy` / `clipboard-set` + `ctrl+v`；`HardPermissionGate.execute()` 自动补全 `targetRef`/`text`~~
+- [x] ~~**Phase 9A — 看板规范化与诚实约束**：`store.ts` 自动将 `Codex`/`Antigravity`/`DSH`/`Lingxi` 归一化小写；系统提示词与工具描述明确禁止模型谎称外部 `dry-run` 代理已在后台运行~~
+
+### 未完成 / 下一阶段待办
+- [ ] **Phase 8B 实机复测**：当前本机 QQ 处于未登录/后台托盘态（无可见会话列表）；请在登录并显示 QQ 主窗口后，直接用悬浮指令气泡复测「在 QQ 点我的手机输入『这是一条测试』并发送」。
+- [ ] **Phase 8C — 桌面原生浮窗封装**：将 `18765` WebGL 外壳封装为贴边悬浮无边框 Windows 透明灵动岛窗口 + 全局快捷键呼出/收起（不抢焦点）。
+- [ ] **Phase 8D — 视觉引导覆盖层与即时接管**：执行桌面动作时叠加轻量高亮/动作气泡，支持物理移动鼠标即时接管。
+- [ ] **Phase 9B — 单通道受控真派单（按需）**：在现有「原文预览 + 人工确认」安全底座上，仅在用户显式授权后为单个外部适配器开放真派单通道。
+- [ ] **远端同步**：按用户指示将本地脱敏后的最新提交推送至 `origin/main`。
+
+## 6. 文档入口与验收口径
+- **文档分类引导**：见 `docs/INDEX.md`（区分默认必读文档与 `docs/memory/` 仅本地分存记忆）。
+- **验收铁律**：硬边界零越界、本机实测全绿、4 套 WebGL 场景实机渲染通过且零报错、零孤儿进程；未实测项诚实标注 `未验证`。

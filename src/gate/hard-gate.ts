@@ -1,5 +1,9 @@
 import { appendFileSync, mkdirSync } from "node:fs";
 import path from "node:path";
+import {
+  applyApprovedDeliveryFlags,
+  normalizeDesktopIntent,
+} from "../desktop/action-compiler.ts";
 import type {
   ActionTier,
   AuditLogEntry,
@@ -56,11 +60,11 @@ export const TIER1_COMMANDS: ReadonlySet<string> = new Set([
   "restore",
   "screenshot",
   "clipboard-get",
+  "launch",
 ]);
 
 export const TIER2_COMMANDS: ReadonlySet<string> = new Set([
   "close-app",
-  "launch",
   "open-system-surface",
   "dismiss-notification",
   "dismiss-all-notifications",
@@ -80,6 +84,76 @@ export const TIER2_COMMANDS: ReadonlySet<string> = new Set([
   "session",
   "trace",
   "cursor-overlay",
+]);
+
+export const COMMAND_ALIASES: Readonly<Record<string, string>> = {
+  "launch-app": "launch",
+  "open-app": "launch",
+  close: "close-app",
+  "quit-app": "close-app",
+  "close-window": "close-app",
+};
+
+export const DANGEROUS_LAUNCH_TARGETS: ReadonlySet<string> = new Set([
+  "cmd",
+  "powershell",
+  "pwsh",
+  "wscript",
+  "cscript",
+  "mshta",
+  "regedit",
+  "reg",
+  "taskkill",
+  "shutdown",
+  "format",
+  "diskpart",
+  "bcdedit",
+  "sc",
+  "net",
+  "netsh",
+  "runas",
+]);
+
+const LAUNCH_FLAGS_WITH_VALUE: ReadonlySet<string> = new Set([
+  "--timeout",
+  "--arg",
+  "--env",
+  "--cwd",
+  "--session",
+  "--agent-id",
+  "--screenshot",
+  "--trace",
+  "--cdp",
+  "--wait-for",
+  "--wait-for-gone",
+  "--wait-timeout",
+  "-w",
+]);
+
+export const FULL_CONTROL_EXTRA_COMMANDS: ReadonlySet<string> = new Set([
+  "close-app",
+  "open-system-surface",
+  "dismiss-all-notifications",
+  "drag",
+  "mouse-move",
+  "mouse-click",
+  "mouse-wheel",
+  "key-down",
+  "key-up",
+  "mouse-down",
+  "mouse-up",
+  "clipboard-set",
+  "clipboard-clear",
+  "dismiss-notification",
+  "notification-action",
+  "batch",
+]);
+
+export const DESTRUCTIVE_KEYS: ReadonlySet<string> = new Set([
+  "delete",
+  "shift+delete",
+  "ctrl+alt+delete",
+  "win+r",
 ]);
 
 export const DANGEROUS_KEYS: ReadonlySet<string> = new Set([
@@ -111,7 +185,7 @@ export function findSecretOrProtectedViolation(input: string): string | undefine
       return `secret_pattern:${regex.source}`;
     }
   }
-  const lowered = input.toLowerCase();
+  const lowered = input.replace(/\\\\/g, "\\").toLowerCase();
   for (const pattern of PROTECTED_PATH_PATTERNS) {
     if (lowered.includes(pattern.toLowerCase())) {
       return pattern;
@@ -124,6 +198,54 @@ export const findHardRedline = findSecretOrProtectedViolation;
 
 function normalizeCommand(command: string): string {
   return command.trim().toLowerCase();
+}
+
+function canonicalizeCommand(command: string): string {
+  const norm = normalizeCommand(command);
+  return COMMAND_ALIASES[norm] ?? norm;
+}
+
+function extractLaunchTargets(req: DesktopActionRequest): string[] {
+  const targets: string[] = [];
+  if (req.targetApp?.trim()) {
+    targets.push(req.targetApp.trim());
+  }
+  const args = req.args ?? [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = String(args[i] ?? "").trim();
+    if (!arg) continue;
+    if (arg === "--app" && i + 1 < args.length) {
+      const val = String(args[i + 1] ?? "").trim();
+      if (val) targets.push(val);
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("--app=")) {
+      const val = arg.slice("--app=".length).trim();
+      if (val) targets.push(val);
+      continue;
+    }
+    if (LAUNCH_FLAGS_WITH_VALUE.has(arg.toLowerCase())) {
+      i += 1;
+      continue;
+    }
+    if (arg.startsWith("-")) {
+      continue;
+    }
+    targets.push(arg);
+  }
+  return targets;
+}
+
+function findDangerousLaunchTarget(req: DesktopActionRequest): string | undefined {
+  for (const raw of extractLaunchTargets(req)) {
+    const base = path.win32.basename(raw).trim().toLowerCase();
+    const stem = base.replace(/\.(exe|cmd|bat|com|ps1)$/i, "");
+    if (DANGEROUS_LAUNCH_TARGETS.has(stem)) {
+      return raw;
+    }
+  }
+  return undefined;
 }
 
 function matchesAllowlist(value: string | undefined, allowlist: string[]): boolean {
@@ -167,6 +289,7 @@ export class HardPermissionGate {
   private readonly policy: GatePolicy;
   private readonly auditLogPath: string;
   private readonly allowedTier1Actions: Set<string>;
+  private fullDesktopControl: boolean;
 
   constructor(policy: GatePolicy) {
     this.policy = policy;
@@ -174,15 +297,28 @@ export class HardPermissionGate {
     this.allowedTier1Actions = new Set(
       policy.allowedTier1Actions.map((cmd) => normalizeCommand(cmd)),
     );
+    this.fullDesktopControl = Boolean(policy.fullDesktopControl);
+  }
+
+  isFullDesktopControlEnabled(): boolean {
+    return this.fullDesktopControl;
+  }
+
+  setFullDesktopControl(enabled: boolean): void {
+    this.fullDesktopControl = Boolean(enabled);
   }
 
   classify(req: DesktopActionRequest): ClassificationResult {
-    const cmd = normalizeCommand(req.command);
-    const args = req.args ?? [];
+    const normalized = normalizeDesktopIntent(req, COMMAND_ALIASES);
+    const cmd = normalized.command;
+    const args = normalized.args;
     const combined = [
       req.command,
+      normalized.command,
       ...args,
       req.text ?? "",
+      req.key ?? "",
+      req.windowId ?? "",
       req.targetWindow ?? "",
       req.targetApp ?? "",
     ].join(" ");
@@ -196,7 +332,7 @@ export class HardPermissionGate {
       };
     }
 
-    const allowHeaded = this.policy.allowHeaded ?? false;
+    const allowHeaded = (this.policy.allowHeaded ?? false) || this.fullDesktopControl;
     if (!allowHeaded && args.some((arg) => arg.trim().toLowerCase() === "--headed")) {
       return {
         tier: "tier2_high_risk",
@@ -205,9 +341,10 @@ export class HardPermissionGate {
     }
 
     if (cmd === "press") {
+      const blockedKeys = this.fullDesktopControl ? DESTRUCTIVE_KEYS : DANGEROUS_KEYS;
       for (const arg of args) {
         const normalizedArg = arg.trim().toLowerCase();
-        if (DANGEROUS_KEYS.has(normalizedArg)) {
+        if (blockedKeys.has(normalizedArg)) {
           return {
             tier: "tier2_high_risk",
             escalationReason: `Dangerous key press '${arg}' escalated to tier2_high_risk`,
@@ -216,11 +353,32 @@ export class HardPermissionGate {
       }
     }
 
+    if (cmd === "launch") {
+      const dangerousTarget = findDangerousLaunchTarget({ ...req, command: cmd, args });
+      if (dangerousTarget) {
+        return {
+          tier: "tier2_high_risk",
+          escalationReason: `Dangerous launch target '${dangerousTarget}' escalated to tier2_high_risk`,
+        };
+      }
+      if (this.policy.allowLaunchByDefault === false) {
+        return {
+          tier: "tier2_high_risk",
+          escalationReason: "Command 'launch' requires confirmation (allowLaunchByDefault=false)",
+        };
+      }
+      return { tier: "tier1_standard" };
+    }
+
     if (TIER0_COMMANDS.has(cmd)) {
       return { tier: "tier0_readonly" };
     }
 
     if (TIER1_COMMANDS.has(cmd)) {
+      return { tier: "tier1_standard" };
+    }
+
+    if (this.fullDesktopControl && FULL_CONTROL_EXTRA_COMMANDS.has(cmd)) {
       return { tier: "tier1_standard" };
     }
 
@@ -266,7 +424,8 @@ export class HardPermissionGate {
   }
 
   async evaluate(req: DesktopActionRequest): Promise<GateDecision> {
-    const cmd = normalizeCommand(req.command);
+    const normalized = normalizeDesktopIntent(req, COMMAND_ALIASES);
+    const cmd = normalized.command;
     const classification = this.classify(req);
 
     // Unconditional redline block — even if confirmHandler returns true
@@ -296,6 +455,31 @@ export class HardPermissionGate {
     }
 
     if (classification.tier === "tier1_standard") {
+      if (this.fullDesktopControl) {
+        const targetLabel = req.targetWindow || req.targetApp || "*";
+        const reason = `Full desktop control granted: Tier 1 command '${cmd}' allowed on target '${targetLabel}'`;
+        const auditEntry = this.buildBaseEntry(req, classification.tier, true, reason);
+        return {
+          allowed: true,
+          tier: classification.tier,
+          reason,
+          requiresConfirmation: false,
+          auditEntry,
+        };
+      }
+
+      if (cmd === "launch" && this.policy.allowLaunchByDefault !== false) {
+        const reason = "Tier 1 command 'launch' allowed by default for desktop app launch";
+        const auditEntry = this.buildBaseEntry(req, classification.tier, true, reason);
+        return {
+          allowed: true,
+          tier: classification.tier,
+          reason,
+          requiresConfirmation: false,
+          auditEntry,
+        };
+      }
+
       if (!this.allowedTier1Actions.has(cmd)) {
         const reason = `Tier 1 command '${cmd}' is not in allowedTier1Actions`;
         const auditEntry = this.buildBaseEntry(req, classification.tier, false, reason);
@@ -381,8 +565,23 @@ export class HardPermissionGate {
     }
 
     const start = Date.now();
+    const normalized = normalizeDesktopIntent(req, COMMAND_ALIASES);
+    const compiled = applyApprovedDeliveryFlags(normalized, {
+      fullDesktopControl: this.fullDesktopControl,
+      confirmed: decision.confirmed,
+    });
+    decision.auditEntry.command = compiled.command;
+    decision.auditEntry.args = [...compiled.args];
+
+    const runOpts: { stdin?: string; targetWindow?: string } = {};
+    if (compiled.stdin !== undefined) runOpts.stdin = compiled.stdin;
+    if (req.targetWindow) runOpts.targetWindow = req.targetWindow;
     try {
-      const result = await runner.run(req.command, req.args ?? []);
+      const result = await runner.run(
+        compiled.command,
+        compiled.args,
+        Object.keys(runOpts).length > 0 ? runOpts : undefined,
+      );
       const durationMs = Date.now() - start;
       decision.auditEntry.executed = true;
       decision.auditEntry.ok = result.ok;

@@ -129,8 +129,8 @@ const mic=localSound((a,warn)=>{
  if(a){
   if(s.panel==='sound')dismiss();
   if(s.paused)s.paused=false;
-  if(bridge.isRealtimeConfigured()&&!bridge.isVoiceActive()){
-   note('正在连接实时双工语音…');
+  if(bridge.isVoiceAvailable()&&!bridge.isVoiceActive()){
+   note(bridge.isLocalAsrAvailable()?'正在开启本机离线语音…':'正在连接实时双工语音…');
    bridge.startVoice().catch(()=>{});
   }else note('正在拾音　·　仅在本机分析，不保存声音');
  }
@@ -288,7 +288,7 @@ function commit(content){
   tasks.unshift(q);
   s.draft='';if(s.mode==='island')to('work');
   s.group=0;amend(q,'已记录'+kind,val);if(s.panel)dismiss();
-  unfurl(false);note('已交给灵犀 Pi 执行…');
+  unfurl(false);note('已交给灵犀执行…');
   bridge.sendPrompt(val).then(res=>{
    const reply=res?.ok?(res.assistantText||'执行完成'):('调用失败：'+(res?.error||'unknown'));
    amend(q,res?.ok?'灵犀回复':'执行异常',reply);
@@ -334,7 +334,7 @@ function act(op,v){
  case 'echo':dismiss();trial=.48;s.paused=false;bar();break;
  case 'splash':dismiss();impulse(sites[s.index][0],sites[s.index][1],1);break;
  case 'enter':to('work');break;
- case 'mode':s.quiet=!s.quiet;persist();showDrawer();break;
+ case 'mode':s.quiet=!s.quiet;bridge.setVoiceMode(s.quiet?'work':'chat');persist();showDrawer();note(s.quiet?'静默工作模式':'陪聊模式');break;
  case 'select-kind':s.addKind=+!s.addKind;showDrawer();$('#line').focus();break;
  case 'close-page':s.page='';sub();break;
  case 'page':s.page=v;sub();break;
@@ -353,16 +353,29 @@ function act(op,v){
   }
   break;
  }
+ case 'desktop-control':{
+  const next=!bridge.isDesktopControlEnabled();
+  bridge.setDesktopControl(next).then(r=>{
+   if(r?.ok){note(r.fullDesktopControl?'已开启桌面总控制授权':'已关闭桌面总控制授权');sub()}
+   else note('切换授权失败');
+  });
+  break;
+ }
+ case 'cycle-model':{
+  const list=['auto/deepseek-v4.1-flash','workbuddy/hy4.1-flash','auto/glm-5.3-flash','trae-cn/glm-5.3-flash-max'];
+  const cur=bridge.getStatus()?.llm?.model||list[0];
+  const next=list[(list.indexOf(cur)+1)%list.length];
+  bridge.setLlmModel(next).then(r=>{
+   if(r?.ok){note('主力模型：'+r.model);sub()}
+   else note('切换模型失败');
+  });
+  break;
+ }
  case 'setting':s[v]=!s[v];persist();showDrawer();sub();break;
  case 'separate':web?.detach();break;
  case 'orch-probe':
   bridge.probeOrchestratorAdapters().then(()=>{if(s.panel==='all')bridge.patchOrchestratorPanel($('#aside'),{projects:tasks,attr:'data-do'});note('已完成多代理只读探测')});
   break;
- case 'orch-advance':{
-  const [taskId,nextStatus]=String(v||'').split('|');
-  if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus});
-  break;
- }
  case 'orch-delete':
   if(v)bridge.deleteOrchestratorTask(v).then(r=>{note(r?.ok?'已删除编排卡片':bridge.formatOrchestratorError(r))});
   break;

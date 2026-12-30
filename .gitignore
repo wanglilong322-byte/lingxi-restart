@@ -3,5 +3,8 @@ node_modules/
 .pi-runtime/
 logs/
 data/
+models/
 vendor/agent-desktop/*.tar.gz
 vendor/agent-desktop/*.exe
+docs/memory/*.md
+!docs/memory/README.md

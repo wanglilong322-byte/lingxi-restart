@@ -39,6 +39,15 @@ interface PersistedBoardFile {
   tasks: BoardTask[];
 }
 
+const KNOWN_ASSIGNEES = new Set(["lingxi", "codex", "antigravity", "dsh"]);
+
+export function normalizeAssignee(raw: unknown): string {
+  const trimmed = typeof raw === "string" ? raw.trim() : "";
+  if (!trimmed) return "unassigned";
+  const lowered = trimmed.toLowerCase();
+  return KNOWN_ASSIGNEES.has(lowered) ? lowered : trimmed;
+}
+
 function cloneTask(task: BoardTask): BoardTask {
   return { ...task };
 }
@@ -58,7 +67,7 @@ function sanitizeLoadedTask(raw: unknown): BoardTask | null {
     id,
     title,
     projectId: typeof obj.projectId === "string" && obj.projectId.trim() ? obj.projectId.trim() : "default",
-    assignee: typeof obj.assignee === "string" && obj.assignee.trim() ? obj.assignee.trim() : "unassigned",
+    assignee: normalizeAssignee(obj.assignee),
     status,
     summary: typeof obj.summary === "string" ? obj.summary : "",
     updatedAt: typeof obj.updatedAt === "string" && obj.updatedAt.trim() ? obj.updatedAt : new Date(0).toISOString(),
@@ -116,11 +125,12 @@ export class KanbanBoardStore {
   }
 
   list(filter: BoardTaskFilter = {}): BoardTask[] {
+    const normalizedFilterAssignee = filter.assignee ? normalizeAssignee(filter.assignee) : undefined;
     return this.tasks
       .filter((t) => {
         if (filter.status && t.status !== filter.status) return false;
         if (filter.projectId && t.projectId !== filter.projectId) return false;
-        if (filter.assignee && t.assignee !== filter.assignee) return false;
+        if (normalizedFilterAssignee && normalizeAssignee(t.assignee) !== normalizedFilterAssignee) return false;
         return true;
       })
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
@@ -146,7 +156,7 @@ export class KanbanBoardStore {
       id: crypto.randomUUID(),
       title,
       projectId: input.projectId?.trim() || "default",
-      assignee: input.assignee?.trim() || "unassigned",
+      assignee: normalizeAssignee(input.assignee),
       status,
       summary: input.summary?.trim() || "",
       updatedAt: now,
@@ -185,7 +195,7 @@ export class KanbanBoardStore {
       ...current,
       title: nextTitle,
       projectId: patch.projectId !== undefined ? patch.projectId.trim() || "default" : current.projectId,
-      assignee: patch.assignee !== undefined ? patch.assignee.trim() || "unassigned" : current.assignee,
+      assignee: patch.assignee !== undefined ? normalizeAssignee(patch.assignee) : current.assignee,
       status: nextStatus,
       summary: patch.summary !== undefined ? patch.summary.trim() : current.summary,
       updatedAt: new Date().toISOString(),

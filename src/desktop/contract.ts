@@ -4,6 +4,7 @@ export interface DesktopRunOptions {
   env?: Record<string, string>;
   stdin?: string;
   signal?: AbortSignal;
+  targetWindow?: string;
 }
 
 export interface DesktopEnvelopeError {

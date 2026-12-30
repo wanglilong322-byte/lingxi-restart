@@ -4,19 +4,21 @@
   "type": "module",
   "scripts": {
     "test:gate": "node --test tests/hard-gate.test.ts",
+    "test:desktop": "node --test tests/desktop-coverage.test.ts",
+    "test:visual": "node --test tests/visual-grounding.test.ts",
+    "test:asr": "node --test tests/local-asr.test.ts",
     "test:slots": "node --test tests/slots.test.ts",
     "test:orchestrator": "node --test tests/orchestrator.test.ts",
     "test:ui-invariants": "node --test tests/city-pulse-invariants.test.ts",
     "test:realtime": "node --test tests/realtime-duplex.test.ts",
     "test:prompt-loop": "node --test tests/llm-prompt-loop.test.ts",
-    "e2e": "node scripts/e2e-closed-loop.ts",
-    "e2e:llm": "node scripts/e2e-llm-prompt.ts",
     "e2e:realtime": "node scripts/e2e-realtime.ts",
     "shell": "node src/shell/start.ts",
     "e2e:shell": "node scripts/e2e-shell.ts"
   },
   "dependencies": {
     "@earendil-works/pi-coding-agent": "1.12.0",
+    "sherpa-onnx-node": "^2.0.4",
     "typebox": "1.3.27"
   }
 }

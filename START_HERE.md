@@ -1,20 +1,17 @@
-# 灵犀-新起跑（START_HERE）
-独立项目目录：`F:\新灵犀-新起跑\`（不碰老仓、老赛马与日常安装版）。
-## 北极星
-**灵犀就是 Pi，Pi 就是灵犀**：1:1 复刻 `灵犀数字生命-20261228` 原版 Three.js/WebGL 四套设计（深海回响 / 浮游之庭 / 城市脉络 0.6.5 / 声音雕塑 0.7.6，全部统一为横向右跃海豚 `crest.js`），以**实时双工流**实现**一句话直接拿结果**。
-## 必读入口
+# 灵犀（START_HERE）
+独立项目目录：`F:\新灵犀-新起跑\`（不碰老仓、历史赛马与日常安装版）。
+## 宗旨
+**灵犀（Lingxi）**：以四套 WebGL 数字生命界面（深海回响 / 浮游之庭 / 城市脉络 / 声音雕塑，统一横向右跃海豚）承载实时双工流，实现**一句话直接拿结果**。
+## 必读入口（分类见 `docs/INDEX.md`）
 - 全局规则与硬边界：`AGENTS.md`（≤50 行）
-- 立项方案与插槽设计：`CHARTER.md`
+- AI 交接精简摘要：`docs/AI_SUMMARY.md`（≤100 行，默认读取）
+- 立项方案与进度清单：`CHARTER.md`（已完成~~划横线~~ / 待办 `[ ]`）
+- 开源基座与许可证致谢：`THIRD_PARTY_NOTICES.md`
+- 分存记忆目录：`docs/memory/`（仅本地留存，**禁止默认全量读取**，按需检索）
 ## 当前阶段
-**Phase 7 — 已打通 `qwen3.8-omni-flash-realtime` 实时双工语音流、屏幕共享关键帧去重与桌面控制函数调用闭环（`/api/duplex/ws`）**
-## 双手策略（单一契约）
-- 统一经 `src/desktop/contract.ts`（`DesktopRunner` / `DesktopEnvelope`）：主力右手 `agent-desktop` v1.4.1（UIA 无头操控）；预留备用手插槽，不提前混入 MiniSkydive。
+**极简静默版已上线：默认高速快脑 `auto/deepseek-v4.1-flash` + 热会话 + `desktop_batch` + 按键自动聚焦 + 原生「灵犀 AI」光标 + 2 秒静默自动执行纯文字气泡（零按钮/已移除 HUD）+ 本地离线语音 SenseVoice-Small (int8)**
 ## 快速命令
-- `npm run shell`：启动浮窗壳（`http://127.0.0.1:18765`，零构建直载原生 ESM/WebGL）
-- `npm run test:gate`：硬权限闸门与 Pi 会话单测
-- `npm run test:slots`：双工打断/帧差去重、习惯记忆、通用 `tools` 插槽与手部路由单测
-- `npm run test:orchestrator`：多代理只读探测、Pi 看板工具契约与 SSE 实时看板测试
-- `npm run test:ui-invariants`：城市脉络视角/无滚转/3 地标/右键返回与一键换肤属性测试
-- `npm run test:realtime` / `e2e:realtime`：DashScope `qwen3.8-omni-flash-realtime` 实时双工语音测试
-- `npm run test:prompt-loop`：`session.prompt()` OpenAI SSE 实链协议测试
-- `npm run e2e:shell`：原版资源/四套外观/双工/记忆/闸门/桌面端到端实测
+- `npm run shell`：启动预览壳（`http://127.0.0.1:18765`）
+- `npm run test:gate`：硬闸门、总控开关与启动兜底单测（12/12）
+- `npm run test:visual` / `test:asr` / `test:slots` / `test:orchestrator` / `test:realtime` / `test:ui-invariants`
+- `npm run test:prompt-loop` / `e2e:shell` / `e2e:realtime`（UIA 测试需顺序执行）

@@ -31,14 +31,26 @@ export interface RealtimeToolCallResult {
   isError?: boolean;
 }
 
+export type RealtimeSessionMode = "work" | "chat";
+
 export type RealtimeClientOutboundEvent =
   | {
       type: "ready";
       sessionId?: string;
       model: string;
       voice: string;
+      mode: RealtimeSessionMode;
       inputSampleRate: 16000;
       outputSampleRate: 24000;
+      generation: number;
+    }
+  | {
+      type: "speech_started";
+      generation: number;
+    }
+  | {
+      type: "mode_changed";
+      mode: RealtimeSessionMode;
       generation: number;
     }
   | {
@@ -104,6 +116,7 @@ export interface QwenOmniRealtimeSessionOptions {
   config: RealtimeVoiceConfig;
   duplexSlot: DuplexSlot;
   instructions: string;
+  mode?: RealtimeSessionMode;
   tools?: RealtimeToolSchema[];
   onToolCall?: (call: RealtimeToolCallRequest) => Promise<RealtimeToolCallResult>;
   onClientEvent: (event: RealtimeClientOutboundEvent) => void;
@@ -141,6 +154,7 @@ export class QwenOmniRealtimeSession {
   ) => WebSocketLike;
 
   private ws: WebSocketLike | null = null;
+  private mode: RealtimeSessionMode;
   private ready = false;
   private closed = false;
   private hasAppendedAudio = false;
@@ -156,6 +170,7 @@ export class QwenOmniRealtimeSession {
     this.config = options.config;
     this.duplexSlot = options.duplexSlot;
     this.instructions = options.instructions;
+    this.mode = options.mode === "chat" ? "chat" : "work";
     this.tools = options.tools ?? [];
     this.onToolCall = options.onToolCall;
     this.onClientEvent = options.onClientEvent;
@@ -247,6 +262,42 @@ export class QwenOmniRealtimeSession {
     }
   }
 
+  private buildSessionConfig(): Record<string, unknown> {
+    const toolsBlock = this.tools.length > 0 ? { tools: this.tools, tool_choice: "auto" } : {};
+    if (this.mode === "chat") {
+      return {
+        modalities: ["text", "audio"],
+        voice: this.config.voice,
+        input_audio_format: "pcm16",
+        output_audio_format: "pcm24",
+        instructions: this.instructions,
+        ...toolsBlock,
+        turn_detection: {
+          type: "server_vad",
+          threshold: 0.42,
+          prefix_padding_ms: 300,
+          silence_duration_ms: 650,
+          create_response: true,
+          interrupt_response: true,
+        },
+      };
+    }
+    return {
+      modalities: ["text"],
+      input_audio_format: "pcm16",
+      instructions: this.instructions,
+      ...toolsBlock,
+      turn_detection: {
+        type: "server_vad",
+        threshold: 0.45,
+        prefix_padding_ms: 300,
+        silence_duration_ms: 1400,
+        create_response: false,
+        interrupt_response: true,
+      },
+    };
+  }
+
   private async handleUpstreamMessage(msg: Record<string, any>): Promise<void> {
     const type = String(msg.type || "");
     switch (type) {
@@ -254,24 +305,7 @@ export class QwenOmniRealtimeSession {
         this.sendRaw(
           {
             type: "session.update",
-            session: {
-              modalities: ["text", "audio"],
-              voice: this.config.voice,
-              input_audio_format: "pcm16",
-              output_audio_format: "pcm24",
-              instructions: this.instructions,
-              ...(this.tools.length > 0
-                ? { tools: this.tools, tool_choice: "auto" }
-                : {}),
-              turn_detection: {
-                type: "server_vad",
-                threshold: 0.5,
-                prefix_padding_ms: 300,
-                silence_duration_ms: 800,
-                create_response: true,
-                interrupt_response: true,
-              },
-            },
+            session: this.buildSessionConfig(),
           },
           true,
         );
@@ -286,6 +320,7 @@ export class QwenOmniRealtimeSession {
           ...(typeof msg.session?.id === "string" ? { sessionId: msg.session.id } : {}),
           model: this.config.model,
           voice: this.config.voice,
+          mode: this.mode,
           inputSampleRate: 16000,
           outputSampleRate: 24000,
           generation: this.duplexSlot.getGeneration(),
@@ -293,6 +328,13 @@ export class QwenOmniRealtimeSession {
         return;
       }
       case "input_audio_buffer.speech_started": {
+        if (this.mode === "work") {
+          this.onClientEvent({
+            type: "speech_started",
+            generation: this.duplexSlot.getGeneration(),
+          });
+          return;
+        }
         this.interruptedSeq += 1;
         const res = await this.duplexSlot.interrupt("server_vad_barge_in");
         this.assistantTranscriptBuf = "";
@@ -495,7 +537,12 @@ export class QwenOmniRealtimeSession {
     }
 
     if (!this.closed && this.interruptedSeq === seqBefore) {
-      this.sendRaw({ type: "response.create" }, true);
+      this.sendRaw(
+        this.mode === "work"
+          ? { type: "response.create", response: { modalities: ["text"] } }
+          : { type: "response.create" },
+        true,
+      );
     }
   }
 
@@ -523,6 +570,44 @@ export class QwenOmniRealtimeSession {
     return decision;
   }
 
+  getMode(): RealtimeSessionMode {
+    return this.mode;
+  }
+
+  setMode(nextMode: RealtimeSessionMode): void {
+    const normalized: RealtimeSessionMode = nextMode === "chat" ? "chat" : "work";
+    this.mode = normalized;
+    if (this.ready) {
+      this.sendRaw({ type: "session.update", session: this.buildSessionConfig() }, true);
+    }
+    this.onClientEvent({
+      type: "mode_changed",
+      mode: this.mode,
+      generation: this.duplexSlot.getGeneration(),
+    });
+  }
+
+  executeCommand(text: string): void {
+    const trimmed = String(text || "").trim();
+    if (!trimmed) return;
+    this.sendRaw({ type: "input_audio_buffer.clear" }, true);
+    this.cancelResponseOnly();
+    this.duplexSlot.setPhase("thinking", "execute_command");
+    this.sendRaw({
+      type: "conversation.item.create",
+      item: {
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: trimmed }],
+      },
+    });
+    this.sendRaw(
+      this.mode === "work"
+        ? { type: "response.create", response: { modalities: ["text"] } }
+        : { type: "response.create" },
+    );
+  }
+
   sendTextTurn(text: string): void {
     const trimmed = String(text || "").trim();
     if (!trimmed) return;
@@ -534,7 +619,11 @@ export class QwenOmniRealtimeSession {
         content: [{ type: "input_text", text: trimmed }],
       },
     });
-    this.sendRaw({ type: "response.create" });
+    this.sendRaw(
+      this.mode === "work"
+        ? { type: "response.create", response: { modalities: ["text"] } }
+        : { type: "response.create" },
+    );
   }
 
   commitAudio(): void {

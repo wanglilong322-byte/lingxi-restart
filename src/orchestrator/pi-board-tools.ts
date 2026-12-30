@@ -112,7 +112,7 @@ export function createBoardResultTools(options: BoardToolsOptions): ResultToolPl
     name: "board_create_task",
     label: "Board Create Task",
     description:
-      "Create a task card on the shared Lingxi Kanban board (persisted to data/board.json and broadcast via SSE). Defaults assignee to 'lingxi'. Does not dispatch active external agent sessions.",
+      "Create a task card on the shared Lingxi Kanban board (persisted to data/board.json and broadcast via SSE). Defaults assignee to 'lingxi'. External adapters (codex/antigravity/dsh) are strictly dry-run / awaiting manual authorization: creating a card NEVER dispatches or starts an external agent, so NEVER tell the user it is already running.",
     parameters: BoardCreateTaskParams,
     async execute(params) {
       const violation = checkTextViolation([

@@ -1,4 +1,4 @@
-// Shared non-intrusive bridge between the 1:1 original Digital Life UIs and Lingxi Pi/Gate backend.
+// Shared non-intrusive bridge between the Lingxi Digital Life UIs and backend.
 export const THEME_ID_BY_INDEX = [
   "deep-echo",
   "floating-garden",
@@ -33,7 +33,7 @@ const ORCH_ALLOWED_NEXT = {
 };
 
 export const ORCH_ASSIGNEE_OPTIONS = [
-  { id: "lingxi", label: "灵犀 (Pi)" },
+  { id: "lingxi", label: "灵犀" },
   { id: "codex", label: "Codex (只读)" },
   { id: "antigravity", label: "Antigravity (只读)" },
   { id: "dsh", label: "DSH (只读)" },
@@ -48,7 +48,7 @@ export const ORCH_FILTER_OPTIONS = [
 ];
 
 const ORCH_ASSIGNEE_NAME = {
-  lingxi: "灵犀 (Pi)",
+  lingxi: "灵犀",
   codex: "Codex",
   antigravity: "Antigravity",
   dsh: "DSH",
@@ -79,7 +79,7 @@ export function formatOrchestratorError(res) {
     return "未找到对应任务卡片";
   }
   if (code === "ADAPTER_NOT_FOUND") {
-    return "仅 Codex / Antigravity / DSH 卡片支持外部派单预览（灵犀 Pi 任务为本地执行）";
+    return "仅 Codex / Antigravity / DSH 卡片支持外部派单预览（灵犀任务为本地执行）";
   }
   if (code === "DRAFT_NOT_FOUND") {
     return "派单草案不存在或已消费，请重新发起预览";
@@ -134,8 +134,8 @@ function buildCountsText(counts) {
 
 function buildAdaptersHtml(adapters) {
   const piChip =
-    '<span class="lx-orch-chip lx-orch-pi" data-health="ready" title="灵犀 Pi 主控：可读写并编排看板任务">' +
-    '<i class="lx-orch-dot" aria-hidden="true"></i><b>灵犀 Pi</b><em>主控</em></span>';
+    '<span class="lx-orch-chip lx-orch-pi" data-health="ready" title="灵犀主控：可读写并编排看板任务">' +
+    '<i class="lx-orch-dot" aria-hidden="true"></i><b>灵犀</b><em>主控</em></span>';
   const rest = (Array.isArray(adapters) ? adapters : [])
     .map((a) => {
       const time = formatProbeTime(a.lastProbedAt || a.lastProbeAt);
@@ -157,7 +157,7 @@ function buildTasksHtml(tasks, projectMap, attr, activeFilter = "all") {
   const dispatchAction = attr === "data-do" ? "orch-dispatch" : "orchDispatch";
   const allTasks = Array.isArray(tasks) ? tasks : [];
   if (allTasks.length === 0) {
-    return '<p class="lx-orch-empty">暂无编排卡片（灵犀 Pi 主控可建卡，Codex / Antigravity / DSH 默认只读探测）</p>';
+    return '<p class="lx-orch-empty">暂无编排卡片（灵犀主控可建卡，Codex / Antigravity / DSH 默认只读探测）</p>';
   }
   const filtered = activeFilter && activeFilter !== "all"
     ? allTasks.filter((t) => String(t.assignee || "") === activeFilter)
@@ -823,6 +823,9 @@ export function createLingxiBridge(hooks = {}) {
     if (!cachedStatus) await refreshStatus();
     const mode = cachedStatus?.llm?.configured ? "live" : "stub";
     activePromptCount += 1;
+    hudPhase = "thinking";
+    setHudCaption(`正在执行：${text}`, "tool");
+    if (bubbleOpen) setBubbleStatus(`正在执行：${text}`, "tool");
     try {
       const res = await fetch("/api/session/prompt", {
         method: "POST",
@@ -831,11 +834,20 @@ export function createLingxiBridge(hooks = {}) {
       });
       const data = await res.json();
       await refreshStatus();
+      const reply = data?.ok ? (data.assistantText || "执行完成") : `执行失败：${data?.error || "unknown"}`;
+      hudPhase = "idle";
+      setHudCaption(data?.ok ? `灵犀：${reply}` : reply, data?.ok ? "assistant" : "warn");
+      if (bubbleOpen) setBubbleStatus(reply, data?.ok ? "done" : "warn");
       return { ...data, mode };
     } catch (err) {
-      return { ok: false, mode, error: err instanceof Error ? err.message : String(err) };
+      const errMsg = err instanceof Error ? err.message : String(err);
+      hudPhase = "idle";
+      setHudCaption(`执行失败：${errMsg}`, "warn");
+      if (bubbleOpen) setBubbleStatus(`执行失败：${errMsg}`, "warn");
+      return { ok: false, mode, error: errMsg };
     } finally {
       activePromptCount = Math.max(0, activePromptCount - 1);
+      updateDuplexHud();
     }
   }
 
@@ -865,47 +877,241 @@ export function createLingxiBridge(hooks = {}) {
     return await res.json();
   }
 
-  async function act(command, args = [], targetWindow, targetRef) {
-    const res = await fetch("/api/desktop/act", {
+  async function setDesktopControl(enabled) {
+    const res = await fetch("/api/permissions/desktop-control", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        command,
-        args,
-        ...(targetWindow ? { targetWindow } : {}),
-        ...(targetRef ? { targetRef } : {}),
-      }),
+      body: JSON.stringify({ enabled: Boolean(enabled) }),
     });
-    return await res.json();
-  }
-
-  async function proposeHabit(key, summary, category = "interaction") {
-    const res = await fetch("/api/memory/propose", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ key, summary, category }),
-    });
-    return await res.json();
-  }
-
-  async function confirmHabit(id, approved) {
-    const res = await fetch(`/api/memory/${encodeURIComponent(id)}/confirm`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ approved: Boolean(approved) }),
-    });
-    return await res.json();
-  }
-
-  async function deleteHabit(key) {
-    const res = await fetch(`/api/memory/${encodeURIComponent(key)}`, {
-      method: "DELETE",
-    });
-    return await res.json();
+    const data = await res.json();
+    if (res.ok && data?.ok) {
+      if (cachedStatus) {
+        cachedStatus.policy = data.policy || {
+          ...(cachedStatus.policy || {}),
+          fullDesktopControl: Boolean(data.fullDesktopControl),
+          allowHeaded: Boolean(data.fullDesktopControl),
+        };
+      }
+      hooks.onStatusChange?.(cachedStatus);
+    }
+    return data;
   }
 
   // Ensure modal exists quietly and connect SSE
   ensureApprovalModal(resolveApproval);
+
+  let voiceActive = false;
+  let voiceMode = "work";
+  let voiceTransport = "none"; // "none" | "local_asr" | "realtime" | "browser_speech"
+  let browserSpeechRec = null;
+  let browserSpeechActive = false;
+  let screenActive = false;
+  let screenStats = { accepted: 0, dropped: 0, lastDiffRatio: 0 };
+
+  // Ultra-minimal pure-text floating command bubble (2.0s silence auto-execute, zero buttons).
+  const AUTO_EXEC_DELAY_MS = 2000;
+  let bubbleOpen = false;
+  let bubbleDraft = "";
+  let bubbleInterim = "";
+  let bubbleRunning = false;
+  let bubbleLastEscAt = 0;
+  let bubbleAutoTimer = null;
+  let bubbleFadeTimer = null;
+  let bubbleTimerKey = 0;
+  let hudPhase = "idle";
+
+  function clearBubbleAutoTimer() {
+    if (bubbleAutoTimer) {
+      clearTimeout(bubbleAutoTimer);
+      bubbleAutoTimer = null;
+    }
+  }
+
+  function clearBubbleFadeTimer() {
+    if (bubbleFadeTimer) {
+      clearTimeout(bubbleFadeTimer);
+      bubbleFadeTimer = null;
+    }
+  }
+
+  function syncBubbleView() {
+    const bubble = document.getElementById("lx-command-bubble");
+    if (!bubble) return;
+    bubble.hidden = !bubbleOpen;
+    bubble.dataset.running = bubbleRunning ? "true" : "false";
+    const textEl = document.getElementById("lx-bubble-text");
+    if (textEl) {
+      const combined = [bubbleDraft, bubbleInterim].filter(Boolean).join(bubbleDraft && bubbleInterim ? " " : "");
+      textEl.textContent = combined;
+    }
+    const timerBar = document.getElementById("lx-bubble-timer");
+    if (timerBar) {
+      timerBar.hidden = bubbleRunning || !bubbleAutoTimer;
+    }
+  }
+
+  function restartBubbleCountdown() {
+    const timerBar = document.getElementById("lx-bubble-timer");
+    const fill = timerBar?.querySelector("i");
+    if (fill) {
+      fill.style.animation = "none";
+      void fill.offsetWidth;
+      fill.style.animation = `lx-bubble-drain ${AUTO_EXEC_DELAY_MS}ms linear forwards`;
+    }
+    bubbleTimerKey += 1;
+  }
+
+  function scheduleBubbleAutoExec() {
+    clearBubbleAutoTimer();
+    clearBubbleFadeTimer();
+    bubbleAutoTimer = setTimeout(() => {
+      bubbleAutoTimer = null;
+      const combined = [bubbleDraft, bubbleInterim].filter(Boolean).join(bubbleDraft && bubbleInterim ? " " : "").trim();
+      if (combined) {
+        executeVoiceCommand(combined);
+      } else {
+        bubbleOpen = false;
+        syncBubbleView();
+      }
+    }, AUTO_EXEC_DELAY_MS);
+    syncBubbleView();
+    restartBubbleCountdown();
+  }
+
+  function fadeOutBubbleSoon(delayMs = 550) {
+    clearBubbleFadeTimer();
+    bubbleFadeTimer = setTimeout(() => {
+      bubbleFadeTimer = null;
+      if (!bubbleAutoTimer && !bubbleDraft && !bubbleInterim) {
+        bubbleOpen = false;
+        bubbleRunning = false;
+        syncBubbleView();
+      }
+    }, delayMs);
+  }
+
+  function setBubbleStatus(_text, _kind = "info") {
+    // Minimal UI: keep execution feedback silent in background; bubble shows spoken text only.
+    syncBubbleView();
+  }
+
+  function appendTranscriptToBubble(text, isFinal) {
+    const clean = String(text || "").trim();
+    if (!clean) return;
+    bubbleOpen = true;
+    bubbleRunning = false;
+    if (isFinal) {
+      bubbleDraft = bubbleDraft ? `${bubbleDraft.trim()} ${clean}` : clean;
+      bubbleInterim = "";
+    } else {
+      bubbleInterim = clean;
+    }
+    scheduleBubbleAutoExec();
+  }
+
+  function updateDuplexHud() {
+    // Minimal UI: top HUD bar intentionally removed.
+    syncBubbleView();
+  }
+
+  function setHudCaption(_text, _kind = "info") {
+    // Minimal UI: silent background execution without top caption bar.
+    syncBubbleView();
+  }
+
+  function setVoiceMode(nextMode) {
+    const normalized = nextMode === "chat" ? "chat" : "work";
+    voiceMode = normalized;
+    if (voiceWs && voiceWs.readyState === WebSocket.OPEN) {
+      voiceWs.send(JSON.stringify({ type: "set_mode", mode: normalized }));
+    }
+    if (normalized === "work") {
+      flushVoicePlayback();
+    }
+    syncBubbleView();
+    return normalized;
+  }
+
+  function executeVoiceCommand(rawText) {
+    clearBubbleAutoTimer();
+    clearBubbleFadeTimer();
+    const text = String(rawText ?? [bubbleDraft, bubbleInterim].filter(Boolean).join(" ")).trim();
+    if (!text) return Promise.resolve({ ok: false, error: "EMPTY_COMMAND" });
+    bubbleDraft = text;
+    bubbleInterim = "";
+    bubbleOpen = true;
+    bubbleRunning = true;
+    syncBubbleView();
+
+    if (voiceTransport === "realtime" && voiceReady && voiceWs && voiceWs.readyState === WebSocket.OPEN) {
+      voiceWs.send(JSON.stringify({ type: "execute_command", text }));
+      bubbleDraft = "";
+      fadeOutBubbleSoon(600);
+      return Promise.resolve({ ok: true, via: "realtime" });
+    }
+    return sendPrompt(text).then((res) => {
+      bubbleDraft = "";
+      bubbleInterim = "";
+      bubbleRunning = false;
+      fadeOutBubbleSoon(450);
+      return res;
+    });
+  }
+
+  function ensureCommandBubble() {
+    let bubble = document.getElementById("lx-command-bubble");
+    if (bubble) return bubble;
+    bubble = document.createElement("div");
+    bubble.id = "lx-command-bubble";
+    bubble.className = "lx-command-bubble";
+    bubble.hidden = true;
+    bubble.setAttribute("role", "status");
+    bubble.setAttribute("aria-live", "polite");
+    bubble.innerHTML =
+      '<div id="lx-bubble-text" class="lx-bubble-text"></div>' +
+      '<div id="lx-bubble-timer" class="lx-bubble-timer" hidden><i></i></div>';
+    document.body.append(bubble);
+    return bubble;
+  }
+
+  async function startDuplexAll() {
+    if (!voiceActive) await startVoice();
+    if (!screenActive) await startScreenShare({ skipMic: true });
+    syncBubbleView();
+  }
+
+  function stopDuplexAll(reason = "esc_stop") {
+    clearBubbleAutoTimer();
+    clearBubbleFadeTimer();
+    if (screenActive) stopScreenShare(reason);
+    if (voiceActive) stopVoice(reason);
+    bubbleDraft = "";
+    bubbleInterim = "";
+    bubbleRunning = false;
+    bubbleOpen = false;
+    hudPhase = "idle";
+    syncBubbleView();
+  }
+
+  function initMinimalRuntime() {
+    ensureCommandBubble();
+    // Hidden double-Esc emergency stop (zero on-screen buttons).
+    document.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || e.repeat) return;
+      const now = Date.now();
+      const active = voiceActive || screenActive || bubbleRunning || activePromptCount > 0 || bubbleOpen;
+      if (active && now - bubbleLastEscAt <= 1000) {
+        bubbleLastEscAt = 0;
+        e.preventDefault();
+        stopDuplexAll("double_esc_stop");
+        return;
+      }
+      bubbleLastEscAt = now;
+    }, true);
+    syncBubbleView();
+  }
+
+  initMinimalRuntime();
   try {
     const es = new EventSource("/api/events");
     es.addEventListener("approval_required", (e) => showApprovalModal(JSON.parse(e.data)));
@@ -913,17 +1119,39 @@ export function createLingxiBridge(hooks = {}) {
       if (pendingApprovalId === JSON.parse(e.data).id) hideApprovalModal();
     });
     es.addEventListener("audit_entry", (e) => {
+      const entry = JSON.parse(e.data);
       if (cachedStatus) {
-        const entry = JSON.parse(e.data);
         const list = Array.isArray(cachedStatus.recentAudit) ? cachedStatus.recentAudit : [];
         cachedStatus.recentAudit = [...list.slice(-49), entry];
         hooks.onStatusChange?.(cachedStatus);
       }
+      // Minimal UI: keep audit entries silent in background (no on-screen log clutter).
+      hooks.onAuditEntry?.(entry);
     });
     es.addEventListener("memory_updated", (e) => {
       if (cachedStatus) {
         cachedStatus.memory = JSON.parse(e.data);
         hooks.onStatusChange?.(cachedStatus);
+      }
+    });
+    es.addEventListener("permissions_updated", (e) => {
+      if (cachedStatus) {
+        const payload = JSON.parse(e.data);
+        if (payload?.policy) cachedStatus.policy = payload.policy;
+        hooks.onStatusChange?.(cachedStatus);
+      }
+    });
+    es.addEventListener("llm_updated", (e) => {
+      if (cachedStatus) {
+        const payload = JSON.parse(e.data);
+        if (payload?.model) {
+          cachedStatus.llm = {
+            ...(cachedStatus.llm || {}),
+            model: payload.model,
+            configured: true,
+          };
+          hooks.onStatusChange?.(cachedStatus);
+        }
       }
     });
     es.addEventListener("duplex_event", (e) => {
@@ -959,7 +1187,6 @@ export function createLingxiBridge(hooks = {}) {
   // Realtime duplex voice controller (qwen3.8-omni-flash-realtime via backend /api/duplex/ws relay).
   let voiceWs = null;
   let voiceReady = false;
-  let voiceActive = false;
   let voicePhase = "idle";
   let voiceGeneration = 0;
   let voiceLevel = 0;
@@ -978,16 +1205,178 @@ export function createLingxiBridge(hooks = {}) {
     return {
       active: voiceActive,
       ready: voiceReady,
+      mode: voiceMode,
       phase: voicePhase,
       generation: voiceGeneration,
       level: voiceLevel,
+      browserSpeech: browserSpeechActive,
       configured: Boolean(cachedStatus?.realtime?.configured),
       model: cachedStatus?.realtime?.model || null,
       voice: cachedStatus?.realtime?.voice || null,
     };
   }
 
+  function hasBrowserSpeech() {
+    return typeof window !== "undefined" && Boolean(window.SpeechRecognition || window.webkitSpeechRecognition);
+  }
+
+  function stopBrowserSpeech() {
+    browserSpeechActive = false;
+    if (browserSpeechRec) {
+      const rec = browserSpeechRec;
+      browserSpeechRec = null;
+      rec.onresult = null;
+      rec.onerror = null;
+      rec.onend = null;
+      try {
+        rec.stop();
+      } catch {
+        // ignore stopped recognizer
+      }
+    }
+  }
+
+  function startBrowserSpeech() {
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      const msg = "当前浏览器不支持原生语音转写，请直接在指令气泡打字并按 Enter 执行";
+      bubbleOpen = true;
+      setBubbleStatus(msg, "warn");
+      setHudCaption(msg, "warn");
+      return { ok: false, error: "SPEECH_UNSUPPORTED", message: msg };
+    }
+    stopBrowserSpeech();
+    voiceActive = true;
+    voiceReady = false;
+    voicePhase = "listening";
+    voiceTransport = "browser_speech";
+    browserSpeechActive = true;
+    bubbleOpen = true;
+
+    const rec = new SpeechRec();
+    rec.lang = "zh-CN";
+    rec.continuous = true;
+    rec.interimResults = true;
+    browserSpeechRec = rec;
+
+    rec.onresult = (event) => {
+      if (!voiceActive || !browserSpeechActive) return;
+      let interim = "";
+      for (let i = event.resultIndex; i < event.results.length; i += 1) {
+        const res = event.results[i];
+        const transcript = String(res?.[0]?.transcript || "").trim();
+        if (!transcript) continue;
+        if (res.isFinal) {
+          appendTranscriptToBubble(transcript, true);
+          setHudCaption(`我：${transcript}`, "user");
+        } else {
+          interim = interim ? `${interim} ${transcript}` : transcript;
+        }
+      }
+      if (interim) {
+        appendTranscriptToBubble(interim, false);
+        setHudCaption(`正在收音：${interim}`, "voice");
+      }
+    };
+
+    rec.onerror = (event) => {
+      const errCode = String(event?.error || "speech_error");
+      if (errCode === "no-speech" || errCode === "aborted") return;
+      if (errCode === "not-allowed" || errCode === "service-not-allowed") {
+        setBubbleStatus("麦克风权限未开启，可直接打字按 Enter 执行", "warn");
+        stopVoice("mic_denied");
+        return;
+      }
+      setHudCaption(`语音转写提示：${errCode}`, "warn");
+    };
+
+    rec.onend = () => {
+      if (voiceActive && browserSpeechActive && browserSpeechRec === rec) {
+        try {
+          rec.start();
+        } catch {
+          // ignore rapid restart collision
+        }
+      }
+    };
+
+    try {
+      rec.start();
+      setHudCaption("静默工作 · 免费本地语音转写中（说进气泡，点执行/回车）", "voice");
+      setBubbleStatus("免费语音转写已开启，说完后点「执行」或按 Enter", "info");
+      updateDuplexHud();
+      return { ok: true, via: "browser_speech" };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      stopVoice("speech_start_failed");
+      setBubbleStatus(`语音启动失败：${msg}`, "warn");
+      return { ok: false, error: msg };
+    }
+  }
+
+  async function setLlmModel(model) {
+    const res = await fetch("/api/llm/model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: String(model || "").trim() }),
+    });
+    const data = await res.json();
+    if (res.ok && data?.ok && cachedStatus) {
+      cachedStatus.llm = {
+        ...(cachedStatus.llm || {}),
+        model: data.model,
+        configured: true,
+      };
+      hooks.onStatusChange?.(cachedStatus);
+    }
+    return data;
+  }
+
   function emitVoiceState(extra = {}) {
+    hudPhase = voicePhase || "idle";
+    if (extra.event === "connecting") setHudCaption("正在连接实时双工…", "info");
+    else if (extra.event === "ready") {
+      setHudCaption(
+        voiceMode === "work"
+          ? "静默工作已连接 · 说话转写进气泡，点执行/回车"
+          : `陪聊模式已连接（${extra.model || "qwen3.8-omni-flash-realtime"}）· 可随时打断`,
+        "voice",
+      );
+    } else if (extra.event === "speech_started") {
+      syncBubbleView();
+      setHudCaption("正在收音转写…", "voice");
+    } else if (extra.event === "user_transcript" && extra.text) {
+      if (voiceMode === "work") appendTranscriptToBubble(extra.text, Boolean(extra.isFinal));
+      setHudCaption(`我：${extra.text}`, "user");
+    } else if (extra.event === "assistant_transcript_delta" && extra.text) {
+      setHudCaption(`灵犀：${extra.text}`, "assistant");
+      if (voiceMode === "work") setBubbleStatus(`灵犀：${extra.text}`, "tool");
+    } else if (extra.event === "assistant_transcript_done" && extra.text) {
+      setHudCaption(`灵犀：${extra.text}`, "assistant");
+      if (voiceMode === "work") setBubbleStatus(extra.text, "done");
+    } else if (extra.event === "tool_call_start") {
+      setHudCaption(`正在执行：${extra.name || ""}…`, "tool");
+      setBubbleStatus(`正在执行：${extra.name || ""}…`, "tool");
+    } else if (extra.event === "tool_call_end") {
+      const msg = extra.blocked ? `已拦截：${extra.name || ""}` : `完成：${extra.name || ""}`;
+      setHudCaption(msg, extra.blocked ? "warn" : "tool");
+      setBubbleStatus(msg, extra.blocked ? "warn" : "tool");
+    } else if (extra.event === "response_done") {
+      if (!extra.hasToolCalls) bubbleRunning = false;
+      updateDuplexHud();
+    } else if (extra.event === "mode_changed") {
+      updateDuplexHud();
+    } else if (extra.event === "interrupt") {
+      bubbleRunning = false;
+      setHudCaption("已打断，继续待命", "voice");
+    } else if (extra.event === "error" && extra.message) {
+      bubbleRunning = false;
+      setHudCaption(`语音异常：${extra.message}`, "warn");
+      setBubbleStatus(`异常：${extra.message}`, "warn");
+    } else if (extra.event === "stopped") {
+      bubbleRunning = false;
+      setHudCaption("已停止实时语音", "idle");
+    } else updateDuplexHud();
     hooks.onVoiceStateChange?.({ ...getVoiceState(), ...extra });
   }
 
@@ -1038,7 +1427,6 @@ export function createLingxiBridge(hooks = {}) {
   }
 
   // Realtime screen-share keyframe controller (getDisplayMedia -> 16x9 luma dedup -> /api/duplex/ws image).
-  let screenActive = false;
   let screenStream = null;
   let screenVideo = null;
   let screenTimer = null;
@@ -1047,7 +1435,6 @@ export function createLingxiBridge(hooks = {}) {
   let screenLastSamples = null;
   let screenLastSentTs = 0;
   let screenPendingFirstFrame = false;
-  let screenStats = { accepted: 0, dropped: 0, lastDiffRatio: 0 };
 
   function getScreenState() {
     return {
@@ -1059,6 +1446,10 @@ export function createLingxiBridge(hooks = {}) {
   }
 
   function emitScreenState(extra = {}) {
+    if (extra.event === "started") setHudCaption("已开启屏幕共享（关键帧去重实时看屏）", "voice");
+    else if (extra.event === "stopped") setHudCaption(voiceActive ? "已停止共享屏幕（保持语音中）" : "已停止共享屏幕", "idle");
+    else if (extra.event === "error" && extra.message) setHudCaption(`看屏异常：${extra.message}`, "warn");
+    else updateDuplexHud();
     hooks.onScreenStateChange?.({ ...getScreenState(), ...extra });
   }
 
@@ -1165,6 +1556,14 @@ export function createLingxiBridge(hooks = {}) {
 
   async function startScreenShare(opts = {}) {
     if (screenActive) return { ok: true, alreadyActive: true };
+    if (!cachedStatus) await refreshStatus();
+    if (!cachedStatus?.realtime?.configured) {
+      const msg = "已启用按需视觉看屏：发指令时自动截屏定位，无需持续共享屏幕";
+      bubbleOpen = true;
+      setHudCaption(msg, "info");
+      setBubbleStatus(msg, "info");
+      return { ok: false, error: "ON_DEMAND_VISION", message: msg };
+    }
     if (!navigator.mediaDevices?.getDisplayMedia) {
       const msg = "当前环境不支持屏幕共享（getDisplayMedia）";
       emitScreenState({ event: "error", message: msg });
@@ -1215,12 +1614,158 @@ export function createLingxiBridge(hooks = {}) {
     }
   }
 
+  async function startLocalAsrVoice() {
+    if (voiceActive) return { ok: true, alreadyActive: true };
+    const epoch = ++voiceEpoch;
+    voiceActive = true;
+    voiceReady = false;
+    voicePhase = "connecting";
+    voiceTransport = "local_asr";
+    voicePreReadyQueue = [];
+    bubbleOpen = true;
+    setHudCaption("正在加载本机 SenseVoice 离线语音引擎…", "info");
+    setBubbleStatus("正在初始化本机 SenseVoice-Small + Silero VAD…", "info");
+    emitVoiceState({ event: "connecting", transport: "local_asr" });
+
+    try {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/api/asr/ws`);
+      ws.binaryType = "arraybuffer";
+      voiceWs = ws;
+
+      ws.addEventListener("message", (ev) => {
+        if (epoch !== voiceEpoch) return;
+        let msg;
+        try {
+          msg = JSON.parse(String(ev.data || "{}"));
+        } catch {
+          return;
+        }
+        if (msg.type === "ready") {
+          voiceReady = true;
+          voicePhase = "listening";
+          for (const chunk of voicePreReadyQueue) {
+            if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
+          }
+          voicePreReadyQueue = [];
+          setHudCaption("静默工作 · 本机 SenseVoice 离线语音就绪（说进气泡，点执行/回车）", "voice");
+          setBubbleStatus("本机离线语音已就绪（零云端额度），说完后点「执行」或按 Enter", "info");
+          updateDuplexHud();
+          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "ready", transport: "local_asr" });
+        } else if (msg.type === "speech_started") {
+          voicePhase = "listening";
+          setHudCaption("本机 SenseVoice 正在听你说话…", "voice");
+          syncBubbleView();
+          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "speech_started", transport: "local_asr" });
+        } else if (msg.type === "user_transcript" && msg.text) {
+          appendTranscriptToBubble(msg.text, Boolean(msg.isFinal));
+          setHudCaption(`我：${msg.text}`, "user");
+          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "user_transcript", text: msg.text, isFinal: Boolean(msg.isFinal), transport: "local_asr" });
+        } else if (msg.type === "speech_stopped") {
+          voicePhase = "listening";
+          updateDuplexHud();
+          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "speech_stopped", transport: "local_asr" });
+        } else if (msg.type === "error") {
+          const errText = msg.message || msg.code || "本机离线语音错误";
+          setHudCaption(`本机语音提示：${errText}`, "warn");
+          setBubbleStatus(`本机语音异常：${errText}`, "warn");
+          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "error", message: errText, transport: "local_asr" });
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        if (epoch === voiceEpoch && voiceActive && voiceTransport === "local_asr") {
+          stopVoice("local_asr_closed");
+        }
+      });
+
+      ws.addEventListener("error", () => {
+        if (epoch === voiceEpoch && voiceTransport === "local_asr") {
+          stopVoice("local_asr_error");
+          if (hasBrowserSpeech()) {
+            startBrowserSpeech();
+          }
+        }
+      });
+
+      if (navigator.mediaDevices?.getUserMedia) {
+        const stream = await navigator.mediaDevices.getUserMedia({
+          audio: {
+            channelCount: 1,
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+          },
+          video: false,
+        });
+        if (epoch !== voiceEpoch) {
+          for (const t of stream.getTracks()) t.stop();
+          return { ok: false, error: "CANCELLED" };
+        }
+        voiceMicStream = stream;
+        const micCtx = new AudioCtx({ sampleRate: 16000, latencyHint: "interactive" });
+        voiceMicCtx = micCtx;
+        await micCtx.audioWorklet.addModule("/duplex-mic-worklet.js");
+        if (epoch !== voiceEpoch) {
+          stopVoice();
+          return { ok: false, error: "CANCELLED" };
+        }
+        voiceMicSource = micCtx.createMediaStreamSource(stream);
+        voiceMicNode = new AudioWorkletNode(micCtx, "lingxi-duplex-mic");
+        voiceMicNode.port.onmessage = (e) => {
+          if (epoch !== voiceEpoch || !voiceActive) return;
+          const payload = e.data;
+          if (!payload?.pcm) return;
+          voiceLevel = payload.level || 0;
+          const buf = payload.pcm.buffer;
+          if (voiceReady && ws.readyState === WebSocket.OPEN) {
+            ws.send(buf);
+          } else if (voicePreReadyQueue.length < 30) {
+            voicePreReadyQueue.push(buf);
+          }
+        };
+        const silent = micCtx.createGain();
+        silent.gain.value = 0;
+        voiceMicSource.connect(voiceMicNode).connect(silent).connect(micCtx.destination);
+        await micCtx.resume().catch(() => {});
+        const track = stream.getAudioTracks()[0];
+        if (track) {
+          track.onended = () => {
+            if (epoch === voiceEpoch) {
+              setBubbleStatus("麦克风已断开", "warn");
+              stopVoice("mic_ended");
+            }
+          };
+        }
+      }
+      return { ok: true, via: "local_asr" };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errName = err instanceof Error ? err.name : "";
+      stopVoice("local_asr_failed");
+      bubbleOpen = true;
+      if (errName === "NotAllowedError" || errName === "NotFoundError" || /permission|denied|not found/i.test(msg)) {
+        const hint = "侧栏未获麦克风权限：可直接在此打字按 Enter 执行，或在系统浏览器打开 http://127.0.0.1:18765/ 开麦";
+        setHudCaption(hint, "warn");
+        setBubbleStatus(hint, "warn");
+        syncBubbleView();
+        document.getElementById("lx-bubble-input")?.focus();
+      } else {
+        setBubbleStatus(`本机语音启动失败：${msg}`, "warn");
+      }
+      return { ok: false, error: msg };
+    }
+  }
+
   function stopVoice(reason = "") {
+    stopBrowserSpeech();
     if (screenActive) stopScreenShare("voice_stopped");
     voiceEpoch += 1;
     voiceActive = false;
     voiceReady = false;
     voicePhase = "idle";
+    voiceTransport = "none";
     voiceLevel = 0;
     voicePreReadyQueue = [];
     voiceAssistantBuf = "";
@@ -1259,8 +1804,16 @@ export function createLingxiBridge(hooks = {}) {
   async function startVoice(opts = {}) {
     if (voiceActive) return { ok: true, alreadyActive: true };
     if (!cachedStatus) await refreshStatus();
+    if (cachedStatus?.localAsr?.available && (!cachedStatus?.realtime?.configured || voiceMode === "work")) {
+      return startLocalAsrVoice();
+    }
     if (!cachedStatus?.realtime?.configured) {
-      const errMsg = "实时双工语音模型未配置";
+      if (hasBrowserSpeech()) {
+        return startBrowserSpeech();
+      }
+      const errMsg = "已切换免费通道：请直接在指令气泡打字并按 Enter 执行（未检测到本机离线语音模型）";
+      bubbleOpen = true;
+      setBubbleStatus(errMsg, "info");
       emitVoiceState({ event: "error", message: errMsg });
       return { ok: false, error: "REALTIME_UNCONFIGURED", message: errMsg };
     }
@@ -1268,6 +1821,7 @@ export function createLingxiBridge(hooks = {}) {
     voiceActive = true;
     voiceReady = false;
     voicePhase = "connecting";
+    voiceTransport = "realtime";
     voiceAssistantBuf = "";
     voicePreReadyQueue = [];
     emitVoiceState({ event: "connecting" });
@@ -1282,7 +1836,7 @@ export function createLingxiBridge(hooks = {}) {
       }
 
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${proto}//${location.host}/api/duplex/ws`);
+      const ws = new WebSocket(`${proto}//${location.host}/api/duplex/ws?mode=${encodeURIComponent(voiceMode)}`);
       ws.binaryType = "arraybuffer";
       voiceWs = ws;
 
@@ -1330,8 +1884,13 @@ export function createLingxiBridge(hooks = {}) {
           voicePhase = "listening";
           flushVoicePlayback();
           emitVoiceState({ event: "interrupt", reason: msg.reason });
+        } else if (msg.type === "speech_started") {
+          emitVoiceState({ event: "speech_started" });
+        } else if (msg.type === "mode_changed") {
+          if (msg.mode === "work" || msg.mode === "chat") voiceMode = msg.mode;
+          emitVoiceState({ event: "mode_changed", mode: voiceMode });
         } else if (msg.type === "speech_stopped") {
-          voicePhase = "thinking";
+          voicePhase = voiceMode === "work" ? "listening" : "thinking";
           emitVoiceState({ event: "speech_stopped" });
         } else if (msg.type === "user_transcript") {
           emitVoiceState({ event: "user_transcript", text: msg.text, isFinal: Boolean(msg.isFinal) });
@@ -1343,12 +1902,13 @@ export function createLingxiBridge(hooks = {}) {
           voiceAssistantBuf = "";
           emitVoiceState({ event: "assistant_transcript_done", text });
         } else if (msg.type === "audio_delta") {
+          if (voiceMode === "work") return;
           voicePhase = "speaking";
           playPcm24Base64(msg.audio, msg.generation);
           emitVoiceState({ event: "audio_delta" });
         } else if (msg.type === "response_done") {
           voicePhase = "listening";
-          emitVoiceState({ event: "response_done", status: msg.status });
+          emitVoiceState({ event: "response_done", status: msg.status, hasToolCalls: Boolean(msg.hasToolCalls) });
         } else if (msg.type === "error") {
           emitVoiceState({ event: "error", message: msg.message || msg.code || "实时语音错误" });
         }
@@ -1438,31 +1998,31 @@ export function createLingxiBridge(hooks = {}) {
     return interrupt(reason);
   }
 
-  function sendVoiceText(text) {
-    const trimmed = String(text || "").trim();
-    if (!trimmed || !voiceWs || voiceWs.readyState !== WebSocket.OPEN) return false;
-    voiceWs.send(JSON.stringify({ type: "text", text: trimmed }));
-    return true;
-  }
-
   refreshStatus();
   refreshOrchestrator();
+  updateDuplexHud();
 
   return {
     getStatus: () => cachedStatus,
     getOrchestratorState: () => cachedOrchestrator,
     isPromptActive: () => activePromptCount > 0,
     isRealtimeConfigured: () => Boolean(cachedStatus?.realtime?.configured),
+    isLocalAsrAvailable: () => Boolean(cachedStatus?.localAsr?.available),
+    isVoiceAvailable: () => Boolean(cachedStatus?.localAsr?.available || cachedStatus?.realtime?.configured || hasBrowserSpeech()),
     isVoiceActive: () => voiceActive,
+    getVoiceMode: () => voiceMode,
+    setVoiceMode,
+    executeVoiceCommand,
     getVoiceState,
     startVoice,
     stopVoice,
     interruptVoice,
-    sendVoiceText,
     isScreenActive: () => screenActive,
     getScreenState,
     startScreenShare,
     stopScreenShare,
+    startDuplexAll,
+    stopDuplexAll,
     refreshStatus,
     refreshOrchestrator,
     probeOrchestratorAdapters,
@@ -1487,10 +2047,9 @@ export function createLingxiBridge(hooks = {}) {
     sendPrompt,
     interrupt,
     observe,
-    act,
-    proposeHabit,
-    confirmHabit,
-    deleteHabit,
+    setDesktopControl,
+    isDesktopControlEnabled: () => Boolean(cachedStatus?.policy?.fullDesktopControl),
+    setLlmModel,
     loadSharedProjects,
     saveSharedProjects,
     loadSharedLogs,

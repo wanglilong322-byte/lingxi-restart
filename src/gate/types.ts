@@ -21,6 +21,10 @@ export interface DesktopActionRequest {
   targetWindow?: string;
   targetRef?: string;
   text?: string;
+  x?: number;
+  y?: number;
+  windowId?: string;
+  key?: string;
   source?: string;
   confirmReason?: string;
 }
@@ -57,6 +61,8 @@ export interface GatePolicy {
   allowedWindows: string[];
   allowedTier1Actions: string[];
   allowHeaded?: boolean;
+  allowLaunchByDefault?: boolean;
+  fullDesktopControl?: boolean;
   auditLogPath?: string;
   onAudit?: (entry: AuditLogEntry) => void;
   confirmHandler?: (

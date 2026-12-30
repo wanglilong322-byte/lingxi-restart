@@ -5,14 +5,18 @@ import path from "node:path";
 import { WebSocketServer } from "ws";
 import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
+import { VisualGroundingSession } from "../desktop/visual-grounding.ts";
+import { LocalSenseVoiceEngine } from "../duplex/local-asr.ts";
 import {
   QwenOmniRealtimeSession,
+  type RealtimeSessionMode,
   type RealtimeToolSchema,
   type WebSocketLike,
 } from "../duplex/realtime-bridge.ts";
 import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard-gate.ts";
 import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
 import {
+  fetchMagpieModels,
   loadLlmConfig,
   loadRealtimeConfig,
   type LlmConfig,
@@ -54,6 +58,11 @@ export interface ShellServerOptions {
   habitStorePath?: string;
   themePrefsPath?: string;
   boardStorePath?: string;
+  permissionsPrefsPath?: string;
+  llmPrefsPath?: string;
+  modelsDir?: string;
+  enableAiCursorOverlay?: boolean;
+  fullDesktopControl?: boolean;
   approvalTimeoutMs?: number;
   runner?: DesktopRunner;
   fallbackRunner?: DesktopRunner;
@@ -174,6 +183,46 @@ function saveTheme(themePrefsPath: string, theme: ThemeId): void {
   );
 }
 
+function loadSavedDesktopControl(prefsPath: string, defaultValue: boolean): boolean {
+  if (!fs.existsSync(prefsPath)) {
+    return defaultValue;
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(prefsPath, "utf8")) as { fullDesktopControl?: unknown };
+    return typeof parsed.fullDesktopControl === "boolean" ? parsed.fullDesktopControl : defaultValue;
+  } catch {
+    return defaultValue;
+  }
+}
+
+function saveDesktopControl(prefsPath: string, enabled: boolean): void {
+  fs.mkdirSync(path.dirname(prefsPath), { recursive: true });
+  fs.writeFileSync(
+    prefsPath,
+    `${JSON.stringify({ fullDesktopControl: enabled, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+function loadSavedLlmModel(prefsPath: string): string | null {
+  if (!fs.existsSync(prefsPath)) return null;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(prefsPath, "utf8")) as { model?: unknown };
+    return typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+function saveLlmModel(prefsPath: string, model: string): void {
+  fs.mkdirSync(path.dirname(prefsPath), { recursive: true });
+  fs.writeFileSync(
+    prefsPath,
+    `${JSON.stringify({ model, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+    "utf8",
+  );
+}
+
 const REALTIME_TOOLS: RealtimeToolSchema[] = [
   {
     type: "function",
@@ -195,11 +244,11 @@ const REALTIME_TOOLS: RealtimeToolSchema[] = [
     type: "function",
     name: "desktop_act",
     description:
-      "Gated Windows desktop action through HardPermissionGate. Tier 1 actions (e.g. click) require targetWindow matching policy allowlist. High-risk actions (e.g. close-app) require local confirmation and may be blocked.",
+      "Gated Windows desktop action through HardPermissionGate. Use command='launch' args=['QQ'] to open desktop apps and command='close-app' args=['notepad.exe'] to close apps (both allowed directly when full desktop control is enabled). Only secrets/passwords, protected paths, destructive delete keys (Delete/Shift+Delete), and dangerous system launchers require confirmation.",
     parameters: {
       type: "object",
       properties: {
-        command: { type: "string", description: "click, set-value, focus, scroll, close-app, etc." },
+        command: { type: "string", description: "launch, click, set-value, focus, scroll, close-app, etc." },
         args: { type: "array", items: { type: "string" } },
         targetApp: { type: "string" },
         targetWindow: { type: "string" },
@@ -208,6 +257,82 @@ const REALTIME_TOOLS: RealtimeToolSchema[] = [
         confirmReason: { type: "string" },
       },
       required: ["command"],
+    },
+  },
+  {
+    type: "function",
+    name: "desktop_batch",
+    description:
+      "Execute up to 10 sequential desktop commands in ONE turn (fast & low-token). Every step still passes HardPermissionGate.",
+    parameters: {
+      type: "object",
+      properties: {
+        steps: {
+          type: "array",
+          items: {
+            type: "object",
+            properties: {
+              command: { type: "string" },
+              args: { type: "array", items: { type: "string" } },
+              targetWindow: { type: "string" },
+              targetRef: { type: "string" },
+              text: { type: "string" },
+              waitMs: { type: "number" },
+            },
+            required: ["command"],
+          },
+        },
+        stopOnError: { type: "boolean" },
+      },
+      required: ["steps"],
+    },
+  },
+  {
+    type: "function",
+    name: "desktop_screen_locate",
+    description:
+      "Visual GUI grounding on a fresh screenshot. Returns exact screen pixel coordinates (x, y) for Electron/self-drawn apps like QQ/WeChat.",
+    parameters: {
+      type: "object",
+      properties: {
+        target: { type: "string" },
+        windowId: { type: "string" },
+        targetWindow: { type: "string" },
+      },
+      required: ["target"],
+    },
+  },
+  {
+    type: "function",
+    name: "desktop_type_at",
+    description:
+      "Ref-free coordinate click + Chinese UTF-8 clipboard paste (with --headed). Set pressEnter=false first, verify via desktop_visual_verify, then send.",
+    parameters: {
+      type: "object",
+      properties: {
+        x: { type: "number" },
+        y: { type: "number" },
+        text: { type: "string" },
+        targetWindow: { type: "string" },
+        windowId: { type: "string" },
+        pressEnter: { type: "boolean" },
+      },
+      required: ["x", "y", "text"],
+    },
+  },
+  {
+    type: "function",
+    name: "desktop_visual_verify",
+    description:
+      "Take a fresh screenshot and objectively verify whether the expected visual state is actually true.",
+    parameters: {
+      type: "object",
+      properties: {
+        expectation: { type: "string" },
+        windowId: { type: "string" },
+        targetWindow: { type: "string" },
+      },
+      required: ["expectation"],
     },
   },
   {
@@ -291,13 +416,46 @@ export async function createShellServer(
   const allowedTier1Actions = options.allowedTier1Actions ?? ["click", "set-value", "focus", "scroll"];
   const auditLogPath = options.auditLogPath ?? path.join(projectRoot, "logs", "shell-audit.jsonl");
   const themePrefsPath = options.themePrefsPath ?? path.join(projectRoot, "data", "theme-prefs.json");
+  const permissionsPrefsPath =
+    options.permissionsPrefsPath ?? path.join(projectRoot, "data", "desktop-permissions.json");
+  const llmPrefsPath = options.llmPrefsPath ?? path.join(projectRoot, "data", "llm-prefs.json");
+  let activeModelOverride: string | null = loadSavedLlmModel(llmPrefsPath);
+  const resolveEffectiveLlmConfig = (): LlmConfig | null => {
+    const loaded = loadLlmConfig(projectRoot);
+    if (!loaded.config) return null;
+    if (activeModelOverride) {
+      return {
+        ...loaded.config,
+        model: activeModelOverride,
+        visionModel: loaded.config.visionModel || activeModelOverride,
+      };
+    }
+    return loaded.config;
+  };
+  const visualSession = new VisualGroundingSession();
+  const localAsrEngine = new LocalSenseVoiceEngine(
+    options.modelsDir ?? path.join(projectRoot, "models"),
+  );
+  const hasExplicitAllowlist =
+    options.allowedWindows !== undefined || options.allowedApps !== undefined;
+  const initialFullDesktopControl =
+    options.fullDesktopControl !== undefined
+      ? Boolean(options.fullDesktopControl)
+      : hasExplicitAllowlist
+        ? false
+        : loadSavedDesktopControl(permissionsPrefsPath, true);
   const approvalTimeoutMs = options.approvalTimeoutMs ?? 30_000;
 
   let activeTheme: ThemeId = loadSavedTheme(themePrefsPath);
   let cachedPujiangModule: string | null = null;
   const vendorLibDir = path.join(publicDir, "vendor", "lib");
 
-  const primaryRunner = options.runner ?? new AgentDesktopClient();
+  const primaryRunner =
+    options.runner ??
+    new AgentDesktopClient({
+      enableAiCursorOverlay: Boolean(options.enableAiCursorOverlay),
+      cursorLabel: "AI",
+    });
   const handRouter = new DesktopHandRouter({
     primary: primaryRunner,
     ...(options.fallbackRunner ? { fallback: options.fallbackRunner } : {}),
@@ -362,10 +520,30 @@ export async function createShellServer(
     allowedWindows,
     allowedTier1Actions,
     allowHeaded: false,
+    allowLaunchByDefault: true,
+    fullDesktopControl: initialFullDesktopControl,
     auditLogPath,
     confirmHandler,
     onAudit: (entry) => broadcast("audit_entry", entry),
   });
+
+  const buildPolicySnapshot = () => ({
+    allowedWindows,
+    allowedApps,
+    allowedTier1Actions,
+    allowHeaded: gate.isFullDesktopControlEnabled(),
+    allowLaunchByDefault: true,
+    fullDesktopControl: gate.isFullDesktopControlEnabled(),
+  });
+
+  const buildDesktopPolicyPrompt = (): string => {
+    const antiLoopRule =
+      "打开桌面软件直接调用 desktop_act(command='launch', args=['应用名'])（已自动解析 Windows 桌面/开始菜单快捷方式、中文应用名并可唤醒托盘窗口）；调用后只需 list-windows 一次核验。严禁盲目逐个 snapshot 无关窗口！若应用未找到或打开失败，最多重试一次或直接简短向用户说明原因，绝不反复轮询桌面其他软件。";
+    if (gate.isFullDesktopControlEnabled()) {
+      return `已开通全局桌面操控总授权，可直接对任意桌面窗口/应用执行 desktop_observe 和 desktop_act（含 launch、close-app、Alt+F4、click、double-click、right-click、type、set-value、press、scroll、focus-window、drag、mouse-click、screenshot、clipboard-set 等，物理键鼠操作可带 --headed），不要再要求用户手动添加窗口白名单；仅涉及密钥/密码、删除文档/文件（Delete/Shift+Delete）或高危系统命令（cmd/powershell/regedit/shutdown 等）才需二次确认。${antiLoopRule}`;
+    }
+    return `打开桌面应用请使用 desktop_act(command='launch', args=['应用名'])，普通应用默认放行；其他常规动作按白名单校验；高危命令（如 close-app）需本地弹窗确认，若返回 blocked=true 如实说明已拦截。${antiLoopRule}`;
+  };
 
   const duplexSlot = new DuplexSlot({
     onEvent: (event) => {
@@ -418,19 +596,31 @@ export async function createShellServer(
     gate,
     runner: handRouter,
     projectRoot,
+    getLlmConfig: resolveEffectiveLlmConfig,
+    visualSession,
     resultTools,
     memorySlot,
   });
 
   const systemPrompt = [
-    "You are Lingxi (灵犀就是 Pi), a real-time duplex desktop assistant and primary multi-agent orchestrator.",
-    "Operate Windows UI ONLY via desktop_observe and desktop_act (all gated by HardPermissionGate).",
-    "Manage the shared Kanban board via board_list, board_create_task, and board_update_task. External adapters (Codex / Antigravity / DSH) remain read-only probes.",
-    ...(resultToolNames.length > 0
-      ? [`Available direct-to-result plugins: ${resultToolNames.join(", ")}.`]
-      : []),
-    "Keep replies concise and result-first.",
+    "你是灵犀（Lingxi），极速静默桌面助手。",
+    "提速规则：连续步骤优先用 desktop_batch 一次合并执行（如 [launch, wait 400ms, list-windows] 或 [press ctrl+a, press backspace]），避免一步一往返。",
+    "双通道定位：原生软件（记事本/设置）走 UIA（list-windows/snapshot/click/type）；Electron/自绘软件（QQ/微信/PS）或 UIA 失败时走视觉闭环（desktop_screen_locate → desktop_type_at → desktop_visual_verify，聊天软件严禁误填顶部搜索栏）。",
+    "按键（press --headed）传 targetWindow 会自动前置聚焦窗口。看板外部代理（codex/antigravity/dsh）均为 dry-run 待授权，禁止谎称已在后台运行。",
+    "desktop_act / desktop_batch 优先传结构化字段（x/y 坐标、windowId、key、targetRef、text），底层自动补齐 --headed/--force/--xy/--stdin；无 @ref 文本输入请直接用 desktop_type_at。",
+    ...(resultToolNames.length > 0 ? [`扩展工具: ${resultToolNames.join(", ")}。`] : []),
+    "回复极简（≤1句），直接报结果。",
   ].join("\n");
+
+  let warmLiveHarness: { key: string; harness: LingxiHarness; turnCount: number } | null = null;
+  let warmLiveChain: Promise<void> = Promise.resolve();
+  const disposeWarmLiveHarness = async (): Promise<void> => {
+    const old = warmLiveHarness;
+    warmLiveHarness = null;
+    if (old) {
+      await old.harness.dispose();
+    }
+  };
 
   const ensureStubServer = async (): Promise<OfflineStubServer> => {
     if (!stubServer) {
@@ -506,6 +696,7 @@ export async function createShellServer(
 
       if (req.method === "GET" && pathname === "/api/status") {
         const llmState = loadLlmConfig(projectRoot);
+        const effectiveLlm = resolveEffectiveLlmConfig();
         const rtState = options.realtimeConfigOverride
           ? { config: options.realtimeConfigOverride, missing: [] as string[] }
           : loadRealtimeConfig(projectRoot);
@@ -523,9 +714,18 @@ export async function createShellServer(
             configured: Boolean(rtState.config),
             model: rtState.config?.model ?? null,
             voice: rtState.config?.voice ?? null,
+            defaultMode: "work",
             wsPath: "/api/duplex/ws",
             tools: REALTIME_TOOLS.map((t) => t.name),
             activeConnections: activeRealtimeSessions.size,
+          },
+          voice: {
+            realtimeConfigured: Boolean(rtState.config),
+            browserSpeechFallback: true,
+          },
+          localAsr: {
+            ...localAsrEngine.getStatus(),
+            wsPath: "/api/asr/ws",
           },
           memory: {
             confirmed: memorySlot.listConfirmed(),
@@ -536,22 +736,85 @@ export async function createShellServer(
             adapters: adapterRegistry.snapshots(),
           },
           llm: {
-            configured: Boolean(llmState.config),
-            provider: llmState.config?.provider ?? null,
-            model: llmState.config?.model ?? null,
-            baseUrl: llmState.config?.baseUrl ?? null,
+            configured: Boolean(effectiveLlm),
+            provider: effectiveLlm?.provider ?? null,
+            model: effectiveLlm?.model ?? null,
+            visionModel: effectiveLlm?.visionModel ?? effectiveLlm?.model ?? null,
+            baseUrl: effectiveLlm?.baseUrl ?? null,
             missing: llmState.missing,
             envPath: llmState.envPath,
           },
-          policy: {
-            allowedWindows,
-            allowedApps,
-            allowedTier1Actions,
-            allowHeaded: false,
-          },
+          policy: buildPolicySnapshot(),
           pendingApprovals: [...pendingApprovals.values()].map((p) => p.record),
           recentAudit: loadRecentAudit(auditLogPath, 50),
         });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/llm/models") {
+        const effectiveLlm = resolveEffectiveLlmConfig();
+        const baseUrl = effectiveLlm?.baseUrl ?? "";
+        const currentModel = effectiveLlm?.model ?? null;
+        const fetched = baseUrl ? await fetchMagpieModels(baseUrl) : [];
+        const models = [...fetched];
+        if (currentModel && !models.some((m) => m.id === currentModel)) {
+          models.unshift({
+            id: currentModel,
+            name: currentModel,
+            free: /hy4\.1-flash/i.test(currentModel),
+            supportsImage: true,
+            supportsTools: true,
+          });
+        }
+        sendJson(res, 200, {
+          ok: true,
+          currentModel,
+          baseUrl: baseUrl || null,
+          models,
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/llm/model") {
+        const body = await readJsonBody(req);
+        const nextModel = typeof body.model === "string" ? body.model.trim() : "";
+        if (!nextModel) {
+          sendJson(res, 400, { ok: false, error: "INVALID_MODEL" });
+          return;
+        }
+        const violation = findSecretOrProtectedViolation(nextModel);
+        if (violation) {
+          sendJson(res, 400, { ok: false, error: "PROTECTED_OR_SECRET_BLOCKED", violation });
+          return;
+        }
+        activeModelOverride = nextModel;
+        saveLlmModel(llmPrefsPath, nextModel);
+        broadcast("llm_updated", { model: nextModel });
+        sendJson(res, 200, { ok: true, model: nextModel });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/permissions") {
+        sendJson(res, 200, {
+          ok: true,
+          fullDesktopControl: gate.isFullDesktopControlEnabled(),
+          policy: buildPolicySnapshot(),
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/permissions/desktop-control") {
+        const body = await readJsonBody(req);
+        const enabled = Boolean(body.enabled);
+        gate.setFullDesktopControl(enabled);
+        saveDesktopControl(permissionsPrefsPath, enabled);
+        const payload = {
+          ok: true,
+          fullDesktopControl: enabled,
+          policy: buildPolicySnapshot(),
+        };
+        broadcast("permissions_updated", payload);
+        sendJson(res, 200, payload);
         return;
       }
 
@@ -582,6 +845,56 @@ export async function createShellServer(
         res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
         sseClients.add(res);
         req.on("close", () => sseClients.delete(res));
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/asr/transcribe") {
+        const asrStatus = localAsrEngine.getStatus();
+        if (!asrStatus.available) {
+          sendJson(res, 503, {
+            ok: false,
+            error: "LOCAL_ASR_UNAVAILABLE",
+            missing: asrStatus.missing,
+          });
+          return;
+        }
+        const contentType = String(req.headers["content-type"] ?? "").toLowerCase();
+        try {
+          if (contentType.includes("audio/wav") || contentType.includes("application/octet-stream")) {
+            const chunks: Buffer[] = [];
+            await new Promise<void>((resolve, reject) => {
+              req.on("data", (c: Buffer) => chunks.push(c));
+              req.on("end", () => resolve());
+              req.on("error", reject);
+            });
+            const rawBuf = Buffer.concat(chunks);
+            const result = contentType.includes("audio/wav")
+              ? localAsrEngine.transcribeWav(rawBuf)
+              : localAsrEngine.transcribePcm16(rawBuf, 16000);
+            sendJson(res, 200, { ok: true, ...result, engine: asrStatus.engine });
+            return;
+          }
+          const body = await readJsonBody(req);
+          if (typeof body.wavBase64 === "string" && body.wavBase64.trim()) {
+            const wavBuf = Buffer.from(body.wavBase64.replace(/^data:[^;]+;base64,/i, ""), "base64");
+            const result = localAsrEngine.transcribeWav(wavBuf);
+            sendJson(res, 200, { ok: true, ...result, engine: asrStatus.engine });
+            return;
+          }
+          if (typeof body.pcm16Base64 === "string" && body.pcm16Base64.trim()) {
+            const pcmBuf = Buffer.from(body.pcm16Base64.replace(/^data:[^;]+;base64,/i, ""), "base64");
+            const sampleRate = typeof body.sampleRate === "number" && body.sampleRate > 0 ? body.sampleRate : 16000;
+            const result = localAsrEngine.transcribePcm16(pcmBuf, sampleRate);
+            sendJson(res, 200, { ok: true, ...result, engine: asrStatus.engine });
+            return;
+          }
+          sendJson(res, 400, { ok: false, error: "MISSING_AUDIO_DATA" });
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : String(err),
+          });
+        }
         return;
       }
 
@@ -827,8 +1140,9 @@ export async function createShellServer(
 
         let llmConfig: LlmConfig;
         if (mode === "live") {
-          const loaded = loadLlmConfig(projectRoot);
-          if (!loaded.config) {
+          const effective = resolveEffectiveLlmConfig();
+          if (!effective) {
+            const loaded = loadLlmConfig(projectRoot);
             sendJson(res, 400, {
               ok: false,
               error: "LLM_UNCONFIGURED",
@@ -837,7 +1151,7 @@ export async function createShellServer(
             });
             return;
           }
-          llmConfig = loaded.config;
+          llmConfig = effective;
         } else {
           const stub = await ensureStubServer();
           llmConfig = {
@@ -851,24 +1165,82 @@ export async function createShellServer(
           };
         }
 
+        if (mode === "live") {
+          const startedAt = Date.now();
+          let releaseLock!: () => void;
+          const prev = warmLiveChain;
+          warmLiveChain = new Promise<void>((resolve) => {
+            releaseLock = resolve;
+          });
+          await prev;
+          try {
+            const key = `${llmConfig.provider}|${llmConfig.baseUrl ?? ""}|${llmConfig.model}|${gate.isFullDesktopControlEnabled()}`;
+            if (!warmLiveHarness || warmLiveHarness.key !== key || warmLiveHarness.turnCount >= 16) {
+              await disposeWarmLiveHarness();
+              const fresh = await createLingxiHarness({
+                gate,
+                runner: handRouter,
+                projectRoot,
+                llmConfig,
+                getLlmConfig: () => llmConfig,
+                visualSession,
+                systemPrompt: `${systemPrompt}\n${buildDesktopPolicyPrompt()}`,
+                resultTools,
+                memorySlot,
+              });
+              warmLiveHarness = { key, harness: fresh, turnCount: 0 };
+            }
+            const active = warmLiveHarness.harness;
+            warmLiveHarness.turnCount += 1;
+            duplexSlot.setPhase("thinking", "prompt_started");
+            duplexSlot.bindAbortHandler(() => active.abort());
+            const result = await active.prompt(promptText);
+            duplexSlot.setPhase("idle", "prompt_finished");
+            sendJson(res, 200, {
+              ok: true,
+              mode,
+              model: llmConfig.model,
+              warmSession: warmLiveHarness.turnCount > 1,
+              turnIndex: warmLiveHarness.turnCount,
+              durationMs: Date.now() - startedAt,
+              ...(result.usage ? { usage: result.usage } : {}),
+              assistantText: result.assistantText,
+              toolEvents: result.toolEvents.map((e) => ({
+                toolName: e.toolName,
+                args: e.args,
+                isError: e.isError,
+              })),
+            });
+          } finally {
+            duplexSlot.bindAbortHandler(undefined);
+            releaseLock();
+          }
+          return;
+        }
+
         const promptHarness = await createLingxiHarness({
           gate,
           runner: handRouter,
           projectRoot,
           llmConfig,
-          systemPrompt,
+          getLlmConfig: () => llmConfig,
+          visualSession,
+          systemPrompt: `${systemPrompt}\n${buildDesktopPolicyPrompt()}`,
           resultTools,
           memorySlot,
         });
         duplexSlot.setPhase("thinking", "prompt_started");
         duplexSlot.bindAbortHandler(() => promptHarness.abort());
         try {
+          const startedAt = Date.now();
           const result = await promptHarness.prompt(promptText);
           duplexSlot.setPhase("idle", "prompt_finished");
           sendJson(res, 200, {
             ok: true,
             mode,
             model: llmConfig.model,
+            durationMs: Date.now() - startedAt,
+            ...(result.usage ? { usage: result.usage } : {}),
             assistantText: result.assistantText,
             toolEvents: result.toolEvents.map((e) => ({
               toolName: e.toolName,
@@ -894,6 +1266,71 @@ export async function createShellServer(
 
   server.on("upgrade", (req, socket, head) => {
     const reqUrl = new URL(req.url ?? "/", `http://${host}`);
+    if (reqUrl.pathname === "/api/asr/ws") {
+      wss.handleUpgrade(req, socket, head, (clientWs) => {
+        const asrStatus = localAsrEngine.getStatus();
+        if (!asrStatus.available) {
+          clientWs.send(
+            JSON.stringify({
+              type: "error",
+              code: "LOCAL_ASR_UNAVAILABLE",
+              message: `本地 SenseVoice 模型缺失：${asrStatus.missing.join(", ")}`,
+            }),
+          );
+          clientWs.close(1008, "local_asr_unavailable");
+          return;
+        }
+        let vadSession: ReturnType<LocalSenseVoiceEngine["createStreamSession"]>;
+        try {
+          vadSession = localAsrEngine.createStreamSession((ev) => {
+            if (clientWs.readyState === 1) {
+              clientWs.send(JSON.stringify(ev));
+            }
+          });
+        } catch (err) {
+          clientWs.send(
+            JSON.stringify({
+              type: "error",
+              code: "LOCAL_ASR_INIT_FAILED",
+              message: err instanceof Error ? err.message : String(err),
+            }),
+          );
+          clientWs.close(1011, "local_asr_init_failed");
+          return;
+        }
+        clientWs.send(
+          JSON.stringify({
+            type: "ready",
+            engine: asrStatus.engine,
+            vad: asrStatus.vad,
+          }),
+        );
+        clientWs.on("message", (data, isBinary) => {
+          if (isBinary) {
+            const buf = Buffer.isBuffer(data) ? data : Buffer.from(data as ArrayBuffer);
+            vadSession.appendPcm16(buf);
+            return;
+          }
+          let msg: Record<string, unknown>;
+          try {
+            msg = JSON.parse(data.toString()) as Record<string, unknown>;
+          } catch {
+            return;
+          }
+          const t = String(msg.type ?? "");
+          if (t === "commit") {
+            vadSession.flush();
+          } else if (t === "ping" && clientWs.readyState === 1) {
+            clientWs.send(JSON.stringify({ type: "pong", ts: Date.now() }));
+          }
+        });
+        const cleanup = () => vadSession.close();
+        clientWs.on("close", cleanup);
+        clientWs.on("error", cleanup);
+      });
+      return;
+    }
+
     if (reqUrl.pathname !== "/api/duplex/ws") {
       socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
       socket.destroy();
@@ -915,12 +1352,14 @@ export async function createShellServer(
         return;
       }
 
+      const initialMode: RealtimeSessionMode =
+        reqUrl.searchParams.get("mode") === "chat" ? "chat" : "work";
       const habitPrompt = memorySlot.formatForSystemPrompt();
       const rtInstructions = [
-        "你是灵犀（Lingxi），运行在桌面灵动岛上的实时双工语音与视觉助手。回答简洁自然、直达结果。",
-        "操控 Windows 界面必须先调用 desktop_observe（如 list-windows -> snapshot --window-id <id> -i 并传 targetWindow）拿到元素 ref_id，再调用 desktop_act（click 等）。",
-        "所有桌面动作都经过 HardPermissionGate 硬权限闸门；高危命令（如 close-app）需本地弹窗确认，若返回 blocked=true 如实说明已拦截。",
-        "可使用 board_list / board_create_task / board_update_task 管理多代理编排看板。",
+        "你是灵犀（Lingxi），运行在桌面上的实时双工助手。工作模式下请全程静默直接调用工具干活，完成后用 1 句话简洁汇报真实结果，不寒暄、不反问。",
+        "操控 Windows 界面：先 list-windows -> 对目标窗口 snapshot 或 find（find 必须传 --window-id <id> 避免搜到别的窗口同名文字）。click 和 type 已内置坐标点击与中文剪贴板粘贴兜底，也支持直接调用 mouse-click --headed --xy x,y、clipboard-set、press --headed ctrl+v、press --headed return 操作 QQ / 微信等自绘软件。",
+        buildDesktopPolicyPrompt(),
+        "看板规则：外部代理（codex / antigravity / dsh）目前都是 dry-run / 待授权，建卡只会记录在看板上、不会自动在后台执行。严禁谎称 Codex/Antigravity 正在处理或马上开始，请如实告知用户到看板点「派单」预览确认。",
         habitPrompt,
       ]
         .filter(Boolean)
@@ -930,6 +1369,7 @@ export async function createShellServer(
         config: rtConfig,
         duplexSlot,
         instructions: rtInstructions,
+        mode: initialMode,
         tools: REALTIME_TOOLS,
         onToolCall: async (call) => {
           const outcome = await primaryHarness.invokeTool(call.name, call.args);
@@ -986,6 +1426,10 @@ export async function createShellServer(
           }
         } else if (msgType === "text" && typeof msg.text === "string") {
           rtSession.sendTextTurn(msg.text);
+        } else if (msgType === "execute_command" && typeof msg.text === "string") {
+          rtSession.executeCommand(msg.text);
+        } else if (msgType === "set_mode") {
+          rtSession.setMode(msg.mode === "chat" ? "chat" : "work");
         } else if (msgType === "interrupt") {
           await rtSession.interrupt(
             typeof msg.reason === "string" ? msg.reason : "client_barge_in",
@@ -1033,7 +1477,9 @@ export async function createShellServer(
         await stubServer.close();
         stubServer = undefined;
       }
+      await disposeWarmLiveHarness();
       await primaryHarness.dispose();
+      await (primaryRunner as { dispose?: () => Promise<void> | void }).dispose?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));
     },
   };

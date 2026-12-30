@@ -11,6 +11,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { HardPermissionGate } from "../gate/hard-gate.ts";
 import type { DesktopRunner } from "../gate/types.ts";
+import type { VisualGroundingSession } from "../desktop/visual-grounding.ts";
 import type { HabitMemorySlot } from "../slots/memory.ts";
 import type { ResultToolPlugin } from "../slots/tools.ts";
 import { createConfiguredModelRuntime, type LlmConfig } from "./llm-config.ts";
@@ -29,9 +30,17 @@ export interface PromptToolEvent {
   resultText?: string;
 }
 
+export interface PromptTokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  total: number;
+}
+
 export interface PromptRunResult {
   assistantText: string;
   toolEvents: PromptToolEvent[];
+  usage?: PromptTokenUsage;
 }
 
 export interface LingxiHarnessOptions {
@@ -39,6 +48,8 @@ export interface LingxiHarnessOptions {
   runner: DesktopRunner;
   projectRoot?: string;
   llmConfig?: LlmConfig;
+  getLlmConfig?: () => LlmConfig | null;
+  visualSession?: VisualGroundingSession;
   systemPrompt?: string;
   resultTools?: ResultToolPlugin[];
   memorySlot?: HabitMemorySlot;
@@ -115,6 +126,8 @@ export async function createLingxiHarness(
       createDesktopExtension({
         gate: options.gate,
         runner: options.runner,
+        getLlmConfig: options.getLlmConfig ?? (options.llmConfig ? () => options.llmConfig ?? null : undefined),
+        visualSession: options.visualSession,
         resultTools: options.resultTools,
         onToolRegistered: (name: string, toolDef: ToolDefinition<any, any, any>) => {
           registeredTools.set(name, toolDef);
@@ -159,6 +172,8 @@ export async function createLingxiHarness(
     async prompt(text: string): Promise<PromptRunResult> {
       const toolEvents: PromptToolEvent[] = [];
       const eventIndex = new Map<string, PromptToolEvent>();
+      const usage: PromptTokenUsage = { input: 0, output: 0, cacheRead: 0, total: 0 };
+      let sawUsage = false;
 
       const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
         if (event.type === "tool_execution_start") {
@@ -184,6 +199,20 @@ export async function createLingxiHarness(
           if (resultText !== undefined) {
             record.resultText = resultText;
           }
+        } else if (event.type === "message_end") {
+          const rawUsage = (event as { message?: { role?: string; usage?: Record<string, unknown> } }).message;
+          if (rawUsage?.role === "assistant" && rawUsage.usage) {
+            const u = rawUsage.usage;
+            const inp = Number(u.input ?? u.inputTokens ?? u.prompt_tokens ?? 0);
+            const out = Number(u.output ?? u.outputTokens ?? u.completion_tokens ?? 0);
+            const cr = Number(u.cacheRead ?? u.cache_read_input_tokens ?? 0);
+            const tot = Number(u.totalTokens ?? u.total_tokens ?? inp + out + cr);
+            if (Number.isFinite(inp)) usage.input += inp;
+            if (Number.isFinite(out)) usage.output += out;
+            if (Number.isFinite(cr)) usage.cacheRead += cr;
+            if (Number.isFinite(tot)) usage.total += tot;
+            sawUsage = true;
+          }
         }
       });
 
@@ -192,6 +221,7 @@ export async function createLingxiHarness(
         return {
           assistantText: session.getLastAssistantText() ?? "",
           toolEvents,
+          ...(sawUsage ? { usage } : {}),
         };
       } finally {
         unsubscribe();

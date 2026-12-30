@@ -965,7 +965,9 @@ function controlBar(){
 }
 function barAction(){
  const have=!!s.draft.trim();
- return I(have?'say':'listen',have?'arrow-up':s.listening?'square':'audio-lines',have?'提交到交互样片':s.listening?'结束聆听示意':'预览聆听状态，不调用麦克风','submit'+(s.listening&&!have?' listening':'')+(have?' ready':''),'',have?21:22)
+ const va=bridge.isVoiceAvailable();
+ const la=bridge.isLocalAsrAvailable();
+ return I(have?'say':'listen',have?'arrow-up':s.listening?'square':'audio-lines',have?'发送给灵犀':s.listening?'停止语音':(la?'开启本机离线语音（SenseVoice）':va?'开启实时语音':'开启语音'),'submit'+(s.listening&&!have?' listening':'')+(have?' ready':''),'',have?21:22)
 }
 function wave(){
  return '<span aria-hidden="true" class="wave">'+Array.from({length:13},(_,i)=>'<i style="--n:'+Math.round((1+Math.abs(Math.sin(i*.86)*Math.cos(i*.5))*2.7)*3)+'px;--d:-'+((i*131)%880)+'ms"></i>').join('')+'</span>'
@@ -974,7 +976,9 @@ function inputBar(){
  const work=inWork(),island=s.place==='island';
  if(work&&!s.composing||!work&&!island){$('#inputBar').innerHTML='';return}
  const kind=s.intent==='auto'?I('menu','plus','新建或选择指令方式','iconbtn addBtn','type',21):btn('intent',kinds[s.intent]+ico('x',13),'取消指定类型','typeFlag','auto');
- const help=bridge.isScreenActive()?'实时双工语音 + 关键帧看屏中 · 说话可随时打断':bridge.isVoiceActive()?'实时双工语音中 · 说话可随时打断':s.listening?'聆听示意 · 此处不收音':s.mute?(s.bubbles&&s.skin===1?'无语音回复  ·  未开麦':'静音样片  ·  未开麦'):'陪聊示意  ·  仅文字';
+ const va=bridge.isVoiceAvailable();
+ const la=bridge.isLocalAsrAvailable();
+ const help=bridge.isScreenActive()?'实时双工语音 + 关键帧看屏中 · 说话可随时打断':bridge.isVoiceActive()?(la?'本机 SenseVoice 离线收音中 · 说进气泡后按回车执行':'实时双工语音中 · 说话可随时打断'):s.listening?'正在聆听语音…':la?'本机离线语音已就绪 · 点声波开麦或顶部「语音」':va?'语音已就绪 · 点声波开麦':'可直接打字下达指令';
  const screenBtn=I('screen',bridge.isScreenActive()?'screen-share-off':'screen-share',bridge.isScreenActive()?'停止共享屏幕':'共享屏幕（关键帧实时看屏）','iconbtn lx-screen-btn'+(bridge.isScreenActive()?' on':''),'',19);
  const field='<input aria-label="交代一件事" id="instruction" placeholder="'+(s.listening?'在这里输入你想说的话':instructions[s.intent])+'" value="'+esc(s.draft)+'" autocomplete="off" spellcheck="false" maxlength="1400">';
  $('#inputBar').innerHTML=(work?I('cancelInput','x','取消输入','iconbtn cancelInput'):'')+'<div class="commandWrap"><div class="entry">'+kind+'<i class="hairline"></i>'+field+screenBtn+'<div id="endButton">'+barAction()+'</div></div></div>'+
@@ -999,7 +1003,7 @@ function deck(){
  }else if(s.place==='island'){
   const lines=s.log.slice(0,12).reverse();
   a.innerHTML=lines.length?
-   '<div class="recent">'+lines.map(o=>'<div class="excerpt"><span>'+esc(o.role==='friend'?'陪聊示意':o.when)+'</span><p>'+esc(o.msg)+'</p></div>').join('')+'</div>':
+   '<div class="recent">'+lines.map(o=>'<div class="excerpt"><span>'+esc(o.role==='friend'?'灵犀':o.when)+'</span><p>'+esc(o.msg)+'</p></div>').join('')+'</div>':
    '<div class="islandIntro"><div class="islandGlow">'+wave()+'</div><p>我在，随时可以交代。</p></div>';
   const recent=$('.recent');if(recent)recent.scrollTop=recent.scrollHeight;
  }else a.innerHTML='';
@@ -1087,6 +1091,11 @@ function submit(){
   render();remember();pulse=.91;notify('已记录成果并标记完成');return;
  }
  function runBridgePrompt(promptText,linkedTask){
+  if(bridge.isVoiceActive()){
+   bridge.executeVoiceCommand(promptText);
+   notify(bridge.getVoiceMode()==='work'?'已通过静默工作模式发送执行…':'已通过陪聊模式发送…',2200);
+   return;
+  }
   bridge.sendPrompt(promptText).then(res=>{
    const reply=res?.ok?(res.assistantText||'执行完成'):('调用失败：'+(res?.error||'unknown'));
    saveLog(reply,'friend',linkedTask?.id||0);
@@ -1099,11 +1108,11 @@ function submit(){
   const item=addTask(msg,kind);saveLog(msg,'user',item.id);
   if(fromInside){s.selected=item.id;map?.selectLink(-1);bx=by=push=0}
   if(s.place!=='work'&&(s.auto||requested!=='auto'))go('work');else{if(inWork()&&s.life)changeLife(false);else render()}
-  notify('已交给灵犀 Pi 执行…',2100);
+  notify('已交给灵犀执行…',2100);
   runBridgePrompt(msg,item);
  }else{
   saveLog(msg);
-  render();notify('已交给灵犀 Pi 执行…',2100);
+  render();notify('已交给灵犀执行…',2100);
   runBridgePrompt(msg,null);
  }
  pulse=1;focusCmd();wake();
@@ -1113,9 +1122,9 @@ function toggleListening(){
  if(bridge.isVoiceActive()){
   bridge.stopVoice();clearTimeout(listenTimer);s.listening=false;render();focusCmd();return;
  }
- if(!inspect&&bridge.isRealtimeConfigured()){
+ if(!inspect&&bridge.isVoiceAvailable()){
   clearTimeout(listenTimer);s.listening=true;pulse=1;render();focusCmd();
-  notify('正在连接 qwen3.8-omni-flash-realtime 实时双工语音…',2200);
+  notify(bridge.isLocalAsrAvailable()?'正在开启本机 SenseVoice 离线语音…':'正在开启语音转写…',2200);
   bridge.startVoice();
   return;
  }
@@ -1187,7 +1196,7 @@ function act(a,v,ev){
  case 'back':back();break;
  case 'menu':s.menu=s.menu===v?'':v;layers();break;
  case 'closeMenu':s.menu='';layers();focusCmd();break;
- case 'mode':s.mute=v==='mute';s.menu='';store();render();notify(s.mute?'静音执行 · 无语音回复':'陪聊示意 · 仅文字回复');break;
+ case 'mode':s.mute=v==='mute';s.menu='';bridge.setVoiceMode(s.mute?'work':'chat');store();render();notify(s.mute?'静默工作模式 · 不抢话回嘴':'陪聊模式 · 语音/文字对话');break;
  case 'life':changeLife();break;
  case 'say':submit();break;
  case 'listen':toggleListening();break;
@@ -1210,18 +1219,34 @@ function act(a,v,ev){
    if(s.place!=='work')go('work',true);else{render();wake()}
    break;
  }
+ case 'bridgeDesktopControl':{
+   const next=!bridge.isDesktopControlEnabled();
+   bridge.setDesktopControl(next).then(r=>{
+     if(r?.ok){
+       notify(r.fullDesktopControl?'已开启桌面总控制授权（任意窗口常规操控直接放行）':'已关闭桌面总控制授权（恢复白名单校验）',2600);
+       if(s.page==='settings'||s.page==='setting')layers();
+     }else notify('切换授权失败',2200);
+   });
+   break;
+ }
+ case 'bridgeCycleModel':{
+   const list=['auto/deepseek-v4.1-flash','workbuddy/hy4.1-flash','auto/glm-5.3-flash','trae-cn/glm-5.3-flash-max'];
+   const cur=bridge.getStatus()?.llm?.model||list[0];
+   const idx=list.indexOf(cur);
+   const next=list[(idx+1)%list.length];
+   bridge.setLlmModel(next).then(r=>{
+     if(r?.ok){
+       notify('主力模型已切换为 '+r.model,2400);
+       if(s.page==='settings'||s.page==='setting')layers();
+     }else notify('切换模型失败',2200);
+   });
+   break;
+ }
  case 'bridgeObserve':
    bridge.observe('list-windows',[]).then(r=>{
      const raw=r?.details?.result?.data;
      const count=Array.isArray(raw)?raw.length:(raw?.windows?.length??0);
      notify('只读枚举完成：发现 '+count+' 个窗口',2800);
-     bridge.refreshStatus();
-   });
-   break;
- case 'bridgeHighRisk':
-   notify('已触发高危 close-app，请查看本地确认弹窗',3000);
-   bridge.act('close-app',['LingxiGateTestTarget'],'LingxiGateTestTarget').then(r=>{
-     notify(r?.details?.blocked?'高危动作已拦截（默认拒绝）':'高危动作已放行',3000);
      bridge.refreshStatus();
    });
    break;
@@ -1231,11 +1256,6 @@ function act(a,v,ev){
      notify('已完成多代理只读探测',2000);
    });
    break;
- case 'orchAdvance':{
-   const [taskId,nextStatus]=String(v||'').split('|');
-   if(taskId&&nextStatus)bridge.updateOrchestratorTask(taskId,{status:nextStatus});
-   break;
- }
  case 'orchDelete':
    if(v)bridge.deleteOrchestratorTask(v).then(r=>{notify(r?.ok?'已删除编排卡片':bridge.formatOrchestratorError(r),1800)});
    break;

@@ -117,8 +117,13 @@ describe("Phase 5 Multi-Agent Orchestrator & Kanban API", () => {
       const reopened = store.update(t1.id, { status: "queued" });
       assert.equal(reopened?.status, "queued");
 
-      const t2 = store.create({ title: "DSH 预留接口", projectId: "phase5", assignee: "dsh", status: "running" });
+      const t2 = store.create({ title: "DSH 预留接口", projectId: "phase5", assignee: "DSH", status: "running" });
+      assert.equal(t2.assignee, "dsh");
+      assert.equal(store.list({ assignee: "DSH" }).length, 1);
       assert.equal(store.list({ assignee: "dsh" }).length, 1);
+      const tCase = store.create({ title: "Codex 大小写归一化", projectId: "phase5", assignee: "Codex" });
+      assert.equal(tCase.assignee, "codex");
+      store.remove(tCase.id);
       assert.equal(store.list({ status: "running" }).length, 1);
       assert.deepEqual(store.counts(), { queued: 1, running: 1, blocked: 0, done: 0 });
 

@@ -131,7 +131,7 @@ describe("Qwen3.8-Omni-Flash-Realtime full-duplex relay", () => {
       assert.equal(statusJson.realtime.wsPath, "/api/duplex/ws");
       assert.equal(statusJson.realtime.activeConnections, 0);
 
-      const clientWs = new WebSocket(`${server.url.replace("http://", "ws://")}/api/duplex/ws`);
+      const clientWs = new WebSocket(`${server.url.replace("http://", "ws://")}/api/duplex/ws?mode=chat`);
       const clientEvents: Record<string, any>[] = [];
       clientWs.on("message", (raw) => clientEvents.push(JSON.parse(raw.toString())));
       await new Promise<void>((resolve, reject) => {
@@ -297,22 +297,27 @@ describe("Qwen3.8-Omni-Flash-Realtime full-duplex relay", () => {
       },
     });
 
+    let clientWs: WebSocket | undefined;
     try {
       const statusJson = (await (await fetch(`${server.url}/api/status`)).json()) as any;
       assert.deepEqual(statusJson.realtime.tools, [
         "desktop_observe",
         "desktop_act",
+        "desktop_batch",
+        "desktop_screen_locate",
+        "desktop_type_at",
+        "desktop_visual_verify",
         "board_list",
         "board_create_task",
         "board_update_task",
       ]);
 
-      const clientWs = new WebSocket(`${server.url.replace("http://", "ws://")}/api/duplex/ws`);
+      clientWs = new WebSocket(`${server.url.replace("http://", "ws://")}/api/duplex/ws?mode=chat`);
       const clientEvents: Record<string, any>[] = [];
       clientWs.on("message", (raw) => clientEvents.push(JSON.parse(raw.toString())));
       await new Promise<void>((resolve, reject) => {
-        clientWs.once("open", resolve);
-        clientWs.once("error", reject);
+        clientWs!.once("open", resolve);
+        clientWs!.once("error", reject);
       });
 
       await waitForEvent(clientEvents, (e) => e.type === "ready");
@@ -323,6 +328,10 @@ describe("Qwen3.8-Omni-Flash-Realtime full-duplex relay", () => {
       assert.deepEqual(toolNames, [
         "desktop_observe",
         "desktop_act",
+        "desktop_batch",
+        "desktop_screen_locate",
+        "desktop_type_at",
+        "desktop_visual_verify",
         "board_list",
         "board_create_task",
         "board_update_task",
@@ -425,6 +434,96 @@ describe("Qwen3.8-Omni-Flash-Realtime full-duplex relay", () => {
       clientWs.close();
       await new Promise((r) => setTimeout(r, 80));
     } finally {
+      clientWs?.terminate();
+      await server.close();
+      await new Promise<void>((resolve) => mockUpstream.close(() => resolve()));
+      for (const f of [tmpAudit, tmpBoard]) {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      }
+    }
+  });
+
+  it("Test 8: defaults to silent work mode (text-only, create_response=false) and supports set_mode/execute_command", async () => {
+    const tmpAudit = path.join(PROJECT_ROOT, "logs", "test-realtime-mode-audit.jsonl");
+    const tmpBoard = path.join(PROJECT_ROOT, "logs", "test-realtime-mode-board.json");
+    const upstreamEvents: Array<Record<string, any>> = [];
+    const clientEvents: Array<Record<string, any>> = [];
+
+    const mockUpstream = new WebSocketServer({ port: 0 });
+    await new Promise<void>((resolve) => mockUpstream.once("listening", () => resolve()));
+    const upstreamPort = (mockUpstream.address() as { port: number }).port;
+    let upstreamWs: WebSocket | null = null;
+
+    mockUpstream.on("connection", (ws) => {
+      upstreamWs = ws;
+      ws.send(JSON.stringify({ type: "session.created", session: { id: "sess_mode_1" } }));
+      ws.on("message", (raw) => {
+        const msg = JSON.parse(raw.toString()) as Record<string, any>;
+        upstreamEvents.push(msg);
+        if (msg.type === "session.update") {
+          ws.send(JSON.stringify({ type: "session.updated", session: { id: "sess_mode_1" } }));
+        }
+      });
+    });
+
+    const server = await createShellServer({
+      port: 0,
+      projectRoot: PROJECT_ROOT,
+      allowedWindows: ["LingxiGateTestTarget"],
+      allowedTier1Actions: ["click"],
+      auditLogPath: tmpAudit,
+      boardStorePath: tmpBoard,
+      realtimeConfigOverride: {
+        model: "qwen3.8-omni-flash-realtime",
+        apiKey: "sk-ws-test-fake-000000",
+        wsUrl: `ws://127.0.0.1:${upstreamPort}/realtime`,
+        voice: "Tina",
+        source: "env",
+      },
+    });
+
+    let clientWs: WebSocket | undefined;
+    try {
+      const wsUrl = `${server.url.replace("http://", "ws://")}/api/duplex/ws`;
+      clientWs = new WebSocket(wsUrl);
+      clientWs.on("message", (raw) => {
+        clientEvents.push(JSON.parse(raw.toString()) as Record<string, any>);
+      });
+
+      const ready = await waitForEvent(clientEvents, (e) => e.type === "ready");
+      assert.equal(ready.mode, "work");
+
+      const firstUpdate = await waitForEvent(upstreamEvents, (e) => e.type === "session.update");
+      assert.deepEqual(firstUpdate.session.modalities, ["text"]);
+      assert.equal(firstUpdate.session.turn_detection.create_response, false);
+
+      // speech_started in work mode does NOT emit barge_in
+      upstreamWs!.send(JSON.stringify({ type: "input_audio_buffer.speech_started" }));
+      await waitForEvent(clientEvents, (e) => e.type === "speech_started");
+      assert.equal(clientEvents.some((e) => e.type === "barge_in"), false);
+
+      // execute_command clears audio buffer and enforces text-only response
+      clientWs.send(JSON.stringify({ type: "execute_command", text: "打开 QQ" }));
+      await waitForEvent(upstreamEvents, (e) => e.type === "input_audio_buffer.clear");
+      const execCreate = await waitForEvent(
+        upstreamEvents,
+        (e) => e.type === "response.create" && Array.isArray(e.response?.modalities),
+      );
+      assert.deepEqual(execCreate.response.modalities, ["text"]);
+
+      // set_mode -> chat switches to audio + create_response=true
+      upstreamEvents.length = 0;
+      clientWs.send(JSON.stringify({ type: "set_mode", mode: "chat" }));
+      const modeChanged = await waitForEvent(clientEvents, (e) => e.type === "mode_changed");
+      assert.equal(modeChanged.mode, "chat");
+      const chatUpdate = await waitForEvent(upstreamEvents, (e) => e.type === "session.update");
+      assert.deepEqual(chatUpdate.session.modalities, ["text", "audio"]);
+      assert.equal(chatUpdate.session.turn_detection.create_response, true);
+
+      clientWs.close();
+      await new Promise((r) => setTimeout(r, 80));
+    } finally {
+      clientWs?.terminate();
       await server.close();
       await new Promise<void>((resolve) => mockUpstream.close(() => resolve()));
       for (const f of [tmpAudit, tmpBoard]) {

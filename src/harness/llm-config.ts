@@ -10,9 +10,19 @@ export interface LlmConfig {
   api: string;
   baseUrl?: string;
   model: string;
+  visionModel?: string;
+  supportsImages?: boolean;
   apiKey: string;
   thinkingLevel: LlmThinkingLevel;
   source: "env" | "dotenv" | "mixed";
+}
+
+export interface MagpieModelInfo {
+  id: string;
+  name: string;
+  free: boolean;
+  supportsImage: boolean;
+  supportsTools: boolean;
 }
 
 export interface LoadLlmConfigResult {
@@ -48,11 +58,13 @@ const LLM_KEYS = [
   "LINGXI_LLM_API",
   "LINGXI_LLM_BASE_URL",
   "LINGXI_LLM_MODEL",
+  "LINGXI_VISION_MODEL",
   "LINGXI_LLM_API_KEY",
   "LINGXI_LLM_THINKING",
 ] as const;
 
 const REALTIME_KEYS = [
+  "LINGXI_REALTIME_ENABLED",
   "LINGXI_REALTIME_MODEL",
   "LINGXI_REALTIME_URL",
   "LINGXI_REALTIME_VOICE",
@@ -104,6 +116,11 @@ export function loadRealtimeConfig(
     }
     return "";
   };
+
+  const realtimeEnabledRaw = getVal("LINGXI_REALTIME_ENABLED").toLowerCase();
+  if (realtimeEnabledRaw === "0" || realtimeEnabledRaw === "false" || realtimeEnabledRaw === "off") {
+    return { config: null, missing: ["LINGXI_REALTIME_DISABLED"], envPath };
+  }
 
   const explicitUrl = getVal("LINGXI_REALTIME_URL");
   const llmBaseUrl = getVal("LINGXI_LLM_BASE_URL");
@@ -216,6 +233,7 @@ export function loadLlmConfig(
   const api = getVal("LINGXI_LLM_API") || "openai-completions";
   const baseUrl = getVal("LINGXI_LLM_BASE_URL");
   const model = getVal("LINGXI_LLM_MODEL");
+  const visionModel = getVal("LINGXI_VISION_MODEL");
   const rawApiKey = getVal("LINGXI_LLM_API_KEY");
   const rawThinking = (getVal("LINGXI_LLM_THINKING") || "off").toLowerCase();
   const thinkingLevel: LlmThinkingLevel = VALID_THINKING_LEVELS.has(rawThinking)
@@ -245,12 +263,57 @@ export function loadLlmConfig(
     api,
     ...(baseUrl ? { baseUrl } : {}),
     model,
+    ...(visionModel ? { visionModel } : {}),
     apiKey,
     thinkingLevel,
     source,
   };
 
   return { config, missing: [], envPath };
+}
+
+export async function fetchMagpieModels(
+  baseUrl: string,
+  timeoutMs = 3000,
+): Promise<MagpieModelInfo[]> {
+  if (!baseUrl) return [];
+  const url = `${baseUrl.replace(/\/$/, "")}/models`;
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { signal: controller.signal });
+    if (!res.ok) return [];
+    const payload = (await res.json()) as { data?: unknown[] };
+    const list = Array.isArray(payload?.data) ? payload.data : [];
+    const out: MagpieModelInfo[] = [];
+    for (const raw of list) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Record<string, unknown>;
+      const id = typeof item.id === "string" ? item.id.trim() : "";
+      if (!id) continue;
+      const name =
+        typeof item.display_name === "string" && item.display_name.trim()
+          ? item.display_name.trim()
+          : typeof item.name === "string" && item.name.trim()
+            ? item.name.trim()
+            : id;
+      const modalities = item.modalities as { input?: unknown } | undefined;
+      const inputMods = Array.isArray(modalities?.input) ? modalities.input : [];
+      const supportsImage =
+        inputMods.some((m) => String(m).toLowerCase() === "image") ||
+        /omni|vl|vision|hy4|deepseek-v4|glm-5|qmodel|qfmodel|mmodel|claude|gpt-4|gemini/i.test(id);
+      const pricing = item.pricing as { prompt?: unknown } | undefined;
+      const promptPrice = pricing?.prompt !== undefined ? String(pricing.prompt).trim() : "";
+      const free = promptPrice === "0" || promptPrice === "0.0" || promptPrice === "0.00";
+      const supportsTools = item.tool_call === true;
+      out.push({ id, name, free, supportsImage, supportsTools });
+    }
+    return out;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function createConfiguredModelRuntime(
@@ -265,7 +328,13 @@ export async function createConfiguredModelRuntime(
 
   if (config.baseUrl) {
     const isDashScope = /dashscope|qwencloud/i.test(config.baseUrl);
-    const supportsImages = /omni|vl|vision/i.test(config.model);
+    const isLocal = isLocalhostUrl(config.baseUrl);
+    const supportsImages =
+      config.supportsImages === true ||
+      isLocal ||
+      /omni|vl|vision|hy4|deepseek-v4|glm-5|qmodel|qfmodel|mmodel|claude|gpt-4|gemini/i.test(
+        config.model,
+      );
     modelRuntime.registerProvider(config.provider, {
       baseUrl: config.baseUrl,
       apiKey: config.apiKey || "local-no-key",
@@ -284,7 +353,7 @@ export async function createConfiguredModelRuntime(
           },
           contextWindow: 128000,
           maxTokens: 4096,
-          ...(isDashScope
+          ...(isDashScope || isLocal
             ? {
                 compat: {
                   supportsStore: false,
