@@ -1,0 +1,18 @@
+{
+  "name": "lingxi-fresh-start",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "test:gate": "node --test tests/hard-gate.test.ts",
+    "test:slots": "node --test tests/slots.test.ts",
+    "test:prompt-loop": "node --test tests/llm-prompt-loop.test.ts",
+    "e2e": "node scripts/e2e-closed-loop.ts",
+    "e2e:llm": "node scripts/e2e-llm-prompt.ts",
+    "shell": "node src/shell/start.ts",
+    "e2e:shell": "node scripts/e2e-shell.ts"
+  },
+  "dependencies": {
+    "@earendil-works/pi-coding-agent": "1.12.0",
+    "typebox": "1.3.27"
+  }
+}

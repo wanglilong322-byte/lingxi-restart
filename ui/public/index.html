@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <title>灵犀 · 新起跑（灵动岛与九套皮肤）</title>
+    <link rel="stylesheet" href="/style.css" />
+  </head>
+  <body data-skin="tide" data-brightness="dark">
+    <div class="ambient">
+      <!-- LX-B1 Dynamic Island Card -->
+      <section class="island-card" aria-label="灵犀灵动岛">
+        <!-- Slim Top Header -->
+        <header class="island-top">
+          <div class="island-brand">
+            <img src="/mark.svg" alt="灵犀" class="island-mark" />
+            <b class="brand-name">灵犀</b>
+            <canvas id="orbit-canvas" class="orbit-mini" aria-hidden="true"></canvas>
+            <select id="mode-select" class="mode-select" aria-label="模型通道">
+              <option value="stub">离线联调 Stub</option>
+              <option value="live">真实模型 (.env.local)</option>
+            </select>
+          </div>
+          <div class="top-actions">
+            <button id="btn-toggle-skins" class="pill" type="button" aria-expanded="false">换肤</button>
+            <button id="btn-toggle-drawer" class="pill" type="button" aria-expanded="false">抽屉</button>
+            <button id="btn-interrupt-top" class="pill warn" type="button" title="随时打断当前语音/会话">打断</button>
+          </div>
+        </header>
+
+        <!-- Procedural Live Skin Scenery Stage -->
+        <div class="island-stage">
+          <canvas id="skin-canvas" class="skin-canvas" aria-hidden="true"></canvas>
+          <div class="stage-scrim"></div>
+          <div class="stage-caption">
+            <i class="status-dot" id="status-dot"></i>
+            <span id="phase-label">待命</span>
+            <span class="caption-sep">·</span>
+            <span id="status-text">灵犀就是 Pi · 闸门在线</span>
+          </div>
+        </div>
+
+        <!-- One-Sentence Direct Prompt Bar -->
+        <form id="prompt-form" class="island-prompt">
+          <input
+            id="prompt-input"
+            type="text"
+            value="观察 LingxiGateTestTarget 并点击 HarmlessPing 后复核计数"
+            placeholder="发消息给灵犀，一句话直接拿结果…"
+            aria-label="一句话指令"
+          />
+          <button id="btn-send-prompt" class="send-btn" type="submit" aria-label="发送指令" title="执行">↑</button>
+        </form>
+
+        <!-- Duplex Pill Row -->
+        <div class="duplex-row">
+          <div class="duplex-pills">
+            <button id="btn-voice" class="pill" type="button" title="语音输入（可选浏览器 Web Speech）">说话</button>
+            <button id="btn-screen" class="pill" type="button" title="关键帧去重看屏">看屏</button>
+            <button id="btn-interrupt" class="pill warn" type="button" title="打断播报与飞行中会话">打断</button>
+          </div>
+          <span id="current-skin-pill" class="badge">深海水母</span>
+        </div>
+
+        <!-- Direct Result Ribbon -->
+        <div class="result-ribbon" aria-live="polite">
+          <span class="ribbon-tag">直达结果</span>
+          <div id="prompt-output" class="ribbon-text">等待呼出…（无须表单，一句话直达结果）</div>
+        </div>
+
+        <!-- LX-B1 9-Skin Picker Drawer -->
+        <section id="skin-picker" class="skin-picker hidden" aria-label="九套皮肤选择器">
+          <div class="picker-head">
+            <div class="picker-title">
+              <b>换肤</b>
+              <span class="muted">当前 · </span>
+              <span id="skin-name" class="tone-text">深海水母</span>
+            </div>
+            <span id="skin-mode-badge" class="badge">深色</span>
+          </div>
+          <div id="skin-grid" class="skin-grid" role="radiogroup" aria-label="选择灵动岛皮肤"></div>
+          <div class="picker-foot">
+            <span id="skin-save-status" class="muted">点击皮肤即时预览并保存到本项目</span>
+            <div class="picker-foot-actions">
+              <button id="btn-skin-revert" class="pill" type="button">还原</button>
+              <button id="btn-skin-save" class="pill primary" type="button">保存皮肤</button>
+            </div>
+          </div>
+        </section>
+      </section>
+
+      <!-- Secondary Expandable Workspace Drawer (hidden by default for calm island look) -->
+      <main id="drawer" class="drawer collapsed">
+        <div class="drawer-grid">
+          <section class="card">
+            <h2>
+              <span>双工流与双手契约</span>
+              <span id="duplex-phase-badge" class="badge">idle</span>
+            </h2>
+            <div class="kv-grid">
+              <div class="kv"><span>票据 Gen</span><b id="duplex-gen">0</b></div>
+              <div class="kv"><span>总帧 / 关键帧</span><b id="duplex-frames">0 / 0</b></div>
+              <div class="kv"><span>帧去重率</span><b id="duplex-dedup">0%</b></div>
+              <div class="kv"><span>主力右手</span><b id="hand-primary">agent-desktop</b></div>
+              <div class="kv"><span>备用手插槽</span><b id="hand-fallback">预留（未挂）</b></div>
+              <div class="kv"><span>模型状态</span><b id="llm-badge">离线 Stub</b></div>
+            </div>
+            <div class="action-row">
+              <button id="btn-refresh-windows" class="pill" type="button">枚举窗口</button>
+              <button id="btn-snapshot" class="pill primary" type="button">无害观察 Snapshot</button>
+              <button id="btn-click-ping" class="pill" type="button">白名单点击 Ping</button>
+              <button id="btn-test-highrisk" class="pill danger" type="button">测试高危 close-app</button>
+            </div>
+            <div id="window-list" class="chip-list"></div>
+          </section>
+
+          <section class="card">
+            <h2>
+              <span>习惯记忆插槽（轻确认防固化）</span>
+              <span id="memory-count" class="badge">0 已记住</span>
+            </h2>
+            <form id="habit-form" class="inline-form">
+              <input id="habit-key" type="text" placeholder="偏好键（如 reply_style）" />
+              <input id="habit-summary" type="text" placeholder="一句话偏好（如 结果先行）" />
+              <button class="pill" type="submit">提案</button>
+            </form>
+            <div id="memory-pending" class="item-list"></div>
+            <div id="memory-confirmed" class="item-list"></div>
+          </section>
+
+          <section class="card">
+            <h2>
+              <span>通用 Tools 插槽 &amp; Snapshot Refs</span>
+              <span id="snap-meta" class="meta-mono">-</span>
+            </h2>
+            <div id="result-tools-bar" class="action-row"></div>
+            <div id="refs-list" class="item-list">
+              <div class="empty">点击「无害观察 Snapshot」获取可操作 ref…</div>
+            </div>
+          </section>
+
+          <section class="card">
+            <h2>
+              <span>精简硬权限闸门审计</span>
+              <span id="audit-count" class="badge">0</span>
+            </h2>
+            <div class="policy-line">
+              白名单：<span id="policy-windows" class="meta-mono">-</span> · 动作：<span id="policy-actions" class="meta-mono">-</span>
+            </div>
+            <div id="audit-list" class="item-list">
+              <div class="empty">暂无审计记录…</div>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <!-- Tier 2 Local Hard Confirmation Modal -->
+    <div id="approval-modal" class="modalBackdrop hidden" role="dialog" aria-modal="true" aria-labelledby="approval-title">
+      <div class="modalCard">
+        <h3 id="approval-title">硬权限闸门：高危动作确认</h3>
+        <div class="kv-grid single">
+          <div class="kv"><span>命令</span><b id="modal-command">-</b></div>
+          <div class="kv"><span>目标窗口</span><b id="modal-window">-</b></div>
+          <div class="kv"><span>原因</span><b id="modal-reason" class="meta-mono">-</b></div>
+        </div>
+        <div class="modalActions">
+          <button id="btn-approve-deny" class="pill" type="button">拒绝（默认）</button>
+          <button id="btn-approve-allow" class="pill danger" type="button">确认放行</button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

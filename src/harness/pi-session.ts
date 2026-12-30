@@ -1,0 +1,211 @@
+import path from "node:path";
+import {
+  createAgentSession,
+  DefaultResourceLoader,
+  SessionManager,
+  SettingsManager,
+  type AgentSession,
+  type AgentSessionEvent,
+  type ModelRuntime,
+  type ToolDefinition,
+} from "@earendil-works/pi-coding-agent";
+import { HardPermissionGate } from "../gate/hard-gate.ts";
+import type { DesktopRunner } from "../gate/types.ts";
+import type { HabitMemorySlot } from "../slots/memory.ts";
+import type { ResultToolPlugin } from "../slots/tools.ts";
+import { createConfiguredModelRuntime, type LlmConfig } from "./llm-config.ts";
+import {
+  createDesktopExtension,
+  type RegisteredToolHandler,
+} from "./pi-desktop-extension.ts";
+
+export const DEFAULT_PROJECT_ROOT = "F:\\新灵犀-新起跑";
+
+export interface PromptToolEvent {
+  toolCallId: string;
+  toolName: string;
+  args?: unknown;
+  isError?: boolean;
+  resultText?: string;
+}
+
+export interface PromptRunResult {
+  assistantText: string;
+  toolEvents: PromptToolEvent[];
+}
+
+export interface LingxiHarnessOptions {
+  gate: HardPermissionGate;
+  runner: DesktopRunner;
+  projectRoot?: string;
+  llmConfig?: LlmConfig;
+  systemPrompt?: string;
+  resultTools?: ResultToolPlugin[];
+  memorySlot?: HabitMemorySlot;
+}
+
+export interface LingxiHarness {
+  session: AgentSession;
+  activeTools: string[];
+  invokeTool(name: string, params: Record<string, unknown>): Promise<unknown>;
+  prompt(text: string): Promise<PromptRunResult>;
+  abort(): Promise<void>;
+  dispose(): Promise<void> | void;
+}
+
+function extractResultText(result: unknown): string | undefined {
+  if (!result || typeof result !== "object") {
+    return undefined;
+  }
+  const content = (result as { content?: unknown }).content;
+  if (!Array.isArray(content)) {
+    return undefined;
+  }
+  const textParts: string[] = [];
+  for (const part of content) {
+    if (part && typeof part === "object" && (part as { type?: unknown }).type === "text") {
+      const text = (part as { text?: unknown }).text;
+      if (typeof text === "string") {
+        textParts.push(text);
+      }
+    }
+  }
+  return textParts.length > 0 ? textParts.join("\n") : undefined;
+}
+
+export async function createLingxiHarness(
+  options: LingxiHarnessOptions,
+): Promise<LingxiHarness> {
+  const projectRoot = options.projectRoot ?? DEFAULT_PROJECT_ROOT;
+  const agentDir = path.join(projectRoot, ".pi-runtime");
+
+  const registeredTools: RegisteredToolHandler = new Map();
+
+  const settingsManager = SettingsManager.inMemory({
+    retry: { enabled: false },
+  });
+  const sessionManager = SessionManager.inMemory(projectRoot);
+
+  let modelRuntime: ModelRuntime | undefined;
+  let configuredModel: Awaited<ReturnType<typeof createConfiguredModelRuntime>>["model"] | undefined;
+  if (options.llmConfig) {
+    const configured = await createConfiguredModelRuntime(options.llmConfig, agentDir);
+    modelRuntime = configured.modelRuntime;
+    configuredModel = configured.model;
+  }
+
+  const habitPrompt = options.memorySlot?.formatForSystemPrompt() ?? "";
+  const effectiveSystemPrompt = [options.systemPrompt ?? "", habitPrompt]
+    .filter(Boolean)
+    .join("\n\n");
+
+  const resourceLoader = new DefaultResourceLoader({
+    cwd: projectRoot,
+    agentDir,
+    settingsManager,
+    noExtensions: true,
+    noSkills: true,
+    noPromptTemplates: true,
+    noThemes: true,
+    noContextFiles: true,
+    ...(effectiveSystemPrompt
+      ? { systemPromptOverride: () => effectiveSystemPrompt }
+      : {}),
+    extensionFactories: [
+      createDesktopExtension({
+        gate: options.gate,
+        runner: options.runner,
+        resultTools: options.resultTools,
+        onToolRegistered: (name: string, toolDef: ToolDefinition<any, any, any>) => {
+          registeredTools.set(name, toolDef);
+        },
+      }),
+    ],
+  });
+  await resourceLoader.reload();
+
+  const { session } = await createAgentSession({
+    cwd: projectRoot,
+    agentDir,
+    noTools: "builtin",
+    resourceLoader,
+    sessionManager,
+    settingsManager,
+    ...(modelRuntime ? { modelRuntime } : {}),
+    ...(configuredModel ? { model: configuredModel } : {}),
+    ...(options.llmConfig ? { thinkingLevel: options.llmConfig.thinkingLevel } : {}),
+  });
+
+  await session.bindExtensions({});
+
+  const activeTools = session.getActiveToolNames();
+
+  return {
+    session,
+    activeTools,
+    async invokeTool(name: string, params: Record<string, unknown>): Promise<unknown> {
+      const tool = registeredTools.get(name);
+      if (!tool) {
+        throw new Error(`Tool '${name}' is not registered in LingxiHarness`);
+      }
+      return tool.execute(
+        `harness-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        params,
+        undefined,
+        undefined,
+        undefined as any,
+      );
+    },
+    async prompt(text: string): Promise<PromptRunResult> {
+      const toolEvents: PromptToolEvent[] = [];
+      const eventIndex = new Map<string, PromptToolEvent>();
+
+      const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
+        if (event.type === "tool_execution_start") {
+          const record: PromptToolEvent = {
+            toolCallId: event.toolCallId,
+            toolName: event.toolName,
+            args: event.args,
+          };
+          toolEvents.push(record);
+          eventIndex.set(event.toolCallId, record);
+        } else if (event.type === "tool_execution_end") {
+          let record = eventIndex.get(event.toolCallId);
+          if (!record) {
+            record = {
+              toolCallId: event.toolCallId,
+              toolName: event.toolName,
+            };
+            toolEvents.push(record);
+            eventIndex.set(event.toolCallId, record);
+          }
+          record.isError = event.isError;
+          const resultText = extractResultText(event.result);
+          if (resultText !== undefined) {
+            record.resultText = resultText;
+          }
+        }
+      });
+
+      try {
+        await session.prompt(text);
+        return {
+          assistantText: session.getLastAssistantText() ?? "",
+          toolEvents,
+        };
+      } finally {
+        unsubscribe();
+      }
+    },
+    async abort(): Promise<void> {
+      await session.abort();
+    },
+    dispose(): Promise<void> | void {
+      session.dispose();
+      if (modelRuntime) {
+        return modelRuntime.dispose();
+      }
+      return undefined;
+    },
+  };
+}

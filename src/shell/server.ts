@@ -1,0 +1,552 @@
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
+import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
+import { HardPermissionGate } from "../gate/hard-gate.ts";
+import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
+import { loadLlmConfig, type LlmConfig } from "../harness/llm-config.ts";
+import { createLingxiHarness } from "../harness/pi-session.ts";
+import { DuplexSlot, type FrameInput } from "../slots/duplex.ts";
+import { HabitMemorySlot, type HabitCategory } from "../slots/memory.ts";
+import { ResultToolRegistry, type ResultToolPlugin } from "../slots/tools.ts";
+import { startOfflineStubServer, type OfflineStubServer } from "./offline-stub.ts";
+
+export const SKIN_IDS = [
+  "tide",
+  "aurora",
+  "ink",
+  "forest",
+  "dusk",
+  "orbit",
+  "sakura",
+  "silk",
+  "eclipse",
+] as const;
+
+export type SkinId = (typeof SKIN_IDS)[number];
+
+export interface ShellServerOptions {
+  host?: string;
+  port?: number;
+  projectRoot?: string;
+  allowedWindows?: string[];
+  allowedApps?: string[];
+  allowedTier1Actions?: string[];
+  auditLogPath?: string;
+  habitStorePath?: string;
+  uiPrefsPath?: string;
+  approvalTimeoutMs?: number;
+  runner?: DesktopRunner;
+  fallbackRunner?: DesktopRunner;
+  resultTools?: ResultToolPlugin[];
+}
+
+export interface PendingApprovalRecord {
+  id: string;
+  command: string;
+  args: string[];
+  targetApp?: string;
+  targetWindow?: string;
+  targetRef?: string;
+  reason: string;
+  createdAt: string;
+  expiresAt: string;
+}
+
+interface PendingApprovalEntry {
+  record: PendingApprovalRecord;
+  resolve: (approved: boolean) => void;
+  timer: NodeJS.Timeout;
+}
+
+export interface ShellServerHandle {
+  url: string;
+  port: number;
+  activeTools: string[];
+  close(): Promise<void>;
+}
+
+const STATIC_FILES: Record<string, { file: string; contentType: string }> = {
+  "/": { file: "index.html", contentType: "text/html; charset=utf-8" },
+  "/index.html": { file: "index.html", contentType: "text/html; charset=utf-8" },
+  "/style.css": { file: "style.css", contentType: "text/css; charset=utf-8" },
+  "/mark.svg": { file: "mark.svg", contentType: "image/svg+xml" },
+  "/dolphin.js": { file: "dolphin.js", contentType: "text/javascript; charset=utf-8" },
+  "/orbit.js": { file: "orbit.js", contentType: "text/javascript; charset=utf-8" },
+  "/skins.js": { file: "skins.js", contentType: "text/javascript; charset=utf-8" },
+  "/app.js": { file: "app.js", contentType: "text/javascript; charset=utf-8" },
+};
+
+function sendJson(res: http.ServerResponse, status: number, payload: unknown): void {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8" });
+  res.end(JSON.stringify(payload));
+}
+
+function readJsonBody(req: http.IncomingMessage): Promise<Record<string, unknown>> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    req.on("data", (chunk: Buffer) => chunks.push(chunk));
+    req.on("end", () => {
+      const raw = Buffer.concat(chunks).toString("utf8").trim();
+      if (!raw) {
+        resolve({});
+        return;
+      }
+      try {
+        resolve(JSON.parse(raw) as Record<string, unknown>);
+      } catch (err) {
+        reject(err);
+      }
+    });
+    req.on("error", reject);
+  });
+}
+
+function loadRecentAudit(auditLogPath: string, limit = 50): AuditLogEntry[] {
+  if (!fs.existsSync(auditLogPath)) {
+    return [];
+  }
+  const raw = fs.readFileSync(auditLogPath, "utf8").trim();
+  if (!raw) {
+    return [];
+  }
+  const lines = raw.split(/\r?\n/).filter(Boolean);
+  return lines.slice(-limit).map((line) => JSON.parse(line) as AuditLogEntry);
+}
+
+function isSkinId(value: unknown): value is SkinId {
+  return typeof value === "string" && (SKIN_IDS as readonly string[]).includes(value);
+}
+
+function loadSavedSkin(uiPrefsPath: string): SkinId {
+  if (!fs.existsSync(uiPrefsPath)) {
+    return "tide";
+  }
+  try {
+    const parsed = JSON.parse(fs.readFileSync(uiPrefsPath, "utf8")) as { skin?: unknown };
+    return isSkinId(parsed.skin) ? parsed.skin : "tide";
+  } catch {
+    return "tide";
+  }
+}
+
+function saveSkin(uiPrefsPath: string, skin: SkinId): void {
+  fs.mkdirSync(path.dirname(uiPrefsPath), { recursive: true });
+  fs.writeFileSync(
+    uiPrefsPath,
+    `${JSON.stringify({ skin, updatedAt: new Date().toISOString() }, null, 2)}\n`,
+    "utf8",
+  );
+}
+
+export async function createShellServer(
+  options: ShellServerOptions = {},
+): Promise<ShellServerHandle> {
+  const host = options.host ?? "127.0.0.1";
+  const requestedPort = options.port ?? 18765;
+  const projectRoot = options.projectRoot ?? "F:\\新灵犀-新起跑";
+  const publicDir = path.join(projectRoot, "ui", "public");
+  const allowedWindows = options.allowedWindows ?? ["LingxiGateTestTarget"];
+  const allowedApps = options.allowedApps ?? [];
+  const allowedTier1Actions = options.allowedTier1Actions ?? ["click", "set-value", "focus", "scroll"];
+  const auditLogPath = options.auditLogPath ?? path.join(projectRoot, "logs", "shell-audit.jsonl");
+  const uiPrefsPath = options.uiPrefsPath ?? path.join(projectRoot, "data", "ui-prefs.json");
+  const approvalTimeoutMs = options.approvalTimeoutMs ?? 30_000;
+
+  let activeSkin: SkinId = loadSavedSkin(uiPrefsPath);
+
+  const primaryRunner = options.runner ?? new AgentDesktopClient();
+  const handRouter = new DesktopHandRouter({
+    primary: primaryRunner,
+    ...(options.fallbackRunner ? { fallback: options.fallbackRunner } : {}),
+  });
+
+  const registry = new ResultToolRegistry();
+  for (const plugin of options.resultTools ?? []) {
+    registry.register(plugin);
+  }
+  const resultTools = registry.toArray();
+  const resultToolNames = registry.listNames();
+
+  const sseClients = new Set<http.ServerResponse>();
+  const pendingApprovals = new Map<string, PendingApprovalEntry>();
+  let stubServer: OfflineStubServer | undefined;
+
+  const broadcast = (event: string, data: unknown): void => {
+    const chunk = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
+    for (const res of sseClients) {
+      if (!res.destroyed) {
+        res.write(chunk);
+      }
+    }
+  };
+
+  const confirmHandler = (req: DesktopActionRequest, reason: string): Promise<boolean> => {
+    const id = crypto.randomUUID();
+    const now = Date.now();
+    const record: PendingApprovalRecord = {
+      id,
+      command: req.command,
+      args: [...(req.args ?? [])],
+      ...(req.targetApp ? { targetApp: req.targetApp } : {}),
+      ...(req.targetWindow ? { targetWindow: req.targetWindow } : {}),
+      ...(req.targetRef ? { targetRef: req.targetRef } : {}),
+      reason,
+      createdAt: new Date(now).toISOString(),
+      expiresAt: new Date(now + approvalTimeoutMs).toISOString(),
+    };
+
+    return new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        if (pendingApprovals.has(id)) {
+          pendingApprovals.delete(id);
+          broadcast("approval_resolved", { id, approved: false, timedOut: true });
+          resolve(false);
+        }
+      }, approvalTimeoutMs);
+
+      pendingApprovals.set(id, {
+        record,
+        resolve: (approved: boolean) => {
+          clearTimeout(timer);
+          pendingApprovals.delete(id);
+          broadcast("approval_resolved", { id, approved });
+          resolve(approved);
+        },
+        timer,
+      });
+
+      broadcast("approval_required", record);
+    });
+  };
+
+  const gate = new HardPermissionGate({
+    allowedApps,
+    allowedWindows,
+    allowedTier1Actions,
+    allowHeaded: false,
+    auditLogPath,
+    confirmHandler,
+    onAudit: (entry) => broadcast("audit_entry", entry),
+  });
+
+  const duplexSlot = new DuplexSlot({
+    onEvent: (event) => {
+      broadcast("duplex_event", { event, stats: duplexSlot.getStats() });
+    },
+    onKeyframe: (decision, frame) => {
+      broadcast("duplex_keyframe", { decision, source: frame.source ?? "unknown" });
+    },
+  });
+
+  const memorySlot = new HabitMemorySlot({
+    ...(options.habitStorePath ? { storePath: options.habitStorePath } : {}),
+    onChange: (snapshot) => broadcast("memory_updated", snapshot),
+  });
+
+  const primaryHarness = await createLingxiHarness({
+    gate,
+    runner: handRouter,
+    projectRoot,
+    resultTools,
+    memorySlot,
+  });
+
+  const systemPrompt = [
+    "You are Lingxi (灵犀就是 Pi), a real-time duplex desktop assistant.",
+    "Operate Windows UI ONLY via desktop_observe and desktop_act (all gated by HardPermissionGate).",
+    ...(resultToolNames.length > 0
+      ? [`Available direct-to-result plugins: ${resultToolNames.join(", ")}.`]
+      : []),
+    "Keep replies concise and result-first.",
+  ].join("\n");
+
+  const ensureStubServer = async (): Promise<OfflineStubServer> => {
+    if (!stubServer) {
+      stubServer = await startOfflineStubServer();
+    }
+    return stubServer;
+  };
+
+  const server = http.createServer(async (req, res) => {
+    try {
+      const reqUrl = new URL(req.url ?? "/", `http://${host}`);
+      const pathname = reqUrl.pathname;
+
+      if (req.method === "GET" && pathname in STATIC_FILES) {
+        const asset = STATIC_FILES[pathname];
+        const filePath = path.join(publicDir, asset.file);
+        const content = fs.readFileSync(filePath);
+        res.writeHead(200, { "Content-Type": asset.contentType });
+        res.end(content);
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/status") {
+        const llmState = loadLlmConfig(projectRoot);
+        sendJson(res, 200, {
+          ok: true,
+          activeTools: primaryHarness.activeTools,
+          resultTools: resultToolNames,
+          hands: handRouter.listHands(),
+          ui: {
+            skin: activeSkin,
+            skins: SKIN_IDS,
+          },
+          duplex: duplexSlot.getStats(),
+          memory: {
+            confirmed: memorySlot.listConfirmed(),
+            pending: memorySlot.listPending(),
+          },
+          llm: {
+            configured: Boolean(llmState.config),
+            provider: llmState.config?.provider ?? null,
+            model: llmState.config?.model ?? null,
+            baseUrl: llmState.config?.baseUrl ?? null,
+            missing: llmState.missing,
+            envPath: llmState.envPath,
+          },
+          policy: {
+            allowedWindows,
+            allowedApps,
+            allowedTier1Actions,
+            allowHeaded: false,
+          },
+          pendingApprovals: [...pendingApprovals.values()].map((p) => p.record),
+          recentAudit: loadRecentAudit(auditLogPath, 50),
+        });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/ui/skin") {
+        sendJson(res, 200, { ok: true, skin: activeSkin, skins: SKIN_IDS });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/ui/skin") {
+        const body = await readJsonBody(req);
+        if (!isSkinId(body.skin)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_SKIN", allowed: SKIN_IDS });
+          return;
+        }
+        activeSkin = body.skin;
+        saveSkin(uiPrefsPath, activeSkin);
+        broadcast("skin_changed", { skin: activeSkin });
+        sendJson(res, 200, { ok: true, skin: activeSkin });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/events") {
+        res.writeHead(200, {
+          "Content-Type": "text/event-stream; charset=utf-8",
+          "Cache-Control": "no-cache",
+          Connection: "keep-alive",
+        });
+        res.write(`event: connected\ndata: ${JSON.stringify({ ok: true })}\n\n`);
+        sseClients.add(res);
+        req.on("close", () => sseClients.delete(res));
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/duplex/interrupt") {
+        const body = await readJsonBody(req);
+        const reason = typeof body.reason === "string" ? body.reason : "user_barge_in";
+        const result = await duplexSlot.interrupt(reason);
+        sendJson(res, 200, { ok: true, interrupt: result, stats: duplexSlot.getStats() });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/duplex/frame") {
+        const body = await readJsonBody(req);
+        const decision = duplexSlot.ingestFrame(body as unknown as FrameInput);
+        sendJson(res, 200, { ok: true, decision, stats: duplexSlot.getStats() });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/memory") {
+        sendJson(res, 200, {
+          ok: true,
+          confirmed: memorySlot.listConfirmed(),
+          pending: memorySlot.listPending(),
+        });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/memory/propose") {
+        const body = await readJsonBody(req);
+        const proposal = memorySlot.propose({
+          key: String(body.key ?? ""),
+          summary: String(body.summary ?? ""),
+          category: (["interaction", "workflow", "style", "tool"].includes(String(body.category))
+            ? String(body.category)
+            : "interaction") as HabitCategory,
+          ...(typeof body.evidence === "string" ? { evidence: body.evidence } : {}),
+        });
+        sendJson(res, 200, { ok: true, proposal });
+        return;
+      }
+
+      const memConfirmMatch = pathname.match(/^\/api\/memory\/([^/]+)\/confirm$/);
+      if (req.method === "POST" && memConfirmMatch) {
+        const id = decodeURIComponent(memConfirmMatch[1]);
+        const body = await readJsonBody(req);
+        const outcome = memorySlot.confirmProposal(id, Boolean(body.approved));
+        sendJson(res, outcome.ok ? 200 : 404, outcome);
+        return;
+      }
+
+      const memDeleteMatch = pathname.match(/^\/api\/memory\/([^/]+)$/);
+      if (req.method === "DELETE" && memDeleteMatch) {
+        const key = decodeURIComponent(memDeleteMatch[1]);
+        const removed = memorySlot.remove(key);
+        sendJson(res, removed ? 200 : 404, { ok: removed, key });
+        return;
+      }
+
+      const toolMatch = pathname.match(/^\/api\/tools\/([^/]+)$/);
+      if (req.method === "POST" && toolMatch) {
+        const toolName = decodeURIComponent(toolMatch[1]);
+        if (!registry.get(toolName)) {
+          sendJson(res, 404, { ok: false, error: "TOOL_NOT_REGISTERED", toolName });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const outcome = await primaryHarness.invokeTool(toolName, body);
+        sendJson(res, 200, outcome);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/desktop/observe") {
+        const body = await readJsonBody(req);
+        const result = await primaryHarness.invokeTool("desktop_observe", body);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/desktop/act") {
+        const body = await readJsonBody(req);
+        const result = await primaryHarness.invokeTool("desktop_act", body);
+        sendJson(res, 200, result);
+        return;
+      }
+
+      const approvalMatch = pathname.match(/^\/api\/approvals\/([^/]+)\/resolve$/);
+      if (req.method === "POST" && approvalMatch) {
+        const id = decodeURIComponent(approvalMatch[1]);
+        const pending = pendingApprovals.get(id);
+        if (!pending) {
+          sendJson(res, 404, { ok: false, error: "APPROVAL_NOT_FOUND" });
+          return;
+        }
+        const body = await readJsonBody(req);
+        const approved = Boolean(body.approved);
+        pending.resolve(approved);
+        sendJson(res, 200, { ok: true, id, approved });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/session/prompt") {
+        const body = await readJsonBody(req);
+        const promptText = typeof body.prompt === "string" ? body.prompt.trim() : "";
+        const mode = body.mode === "live" ? "live" : "stub";
+        if (!promptText) {
+          sendJson(res, 400, { ok: false, error: "EMPTY_PROMPT" });
+          return;
+        }
+
+        let llmConfig: LlmConfig;
+        if (mode === "live") {
+          const loaded = loadLlmConfig(projectRoot);
+          if (!loaded.config) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "LLM_UNCONFIGURED",
+              missing: loaded.missing,
+              envPath: loaded.envPath,
+            });
+            return;
+          }
+          llmConfig = loaded.config;
+        } else {
+          const stub = await ensureStubServer();
+          llmConfig = {
+            provider: "openai-compatible",
+            api: "openai-completions",
+            baseUrl: stub.baseUrl,
+            model: "lingxi-offline-stub",
+            apiKey: "local-no-key",
+            thinkingLevel: "off",
+            source: "env",
+          };
+        }
+
+        const promptHarness = await createLingxiHarness({
+          gate,
+          runner: handRouter,
+          projectRoot,
+          llmConfig,
+          systemPrompt,
+          resultTools,
+          memorySlot,
+        });
+        duplexSlot.setPhase("thinking", "prompt_started");
+        duplexSlot.bindAbortHandler(() => promptHarness.abort());
+        try {
+          const result = await promptHarness.prompt(promptText);
+          duplexSlot.setPhase("idle", "prompt_finished");
+          sendJson(res, 200, {
+            ok: true,
+            mode,
+            model: llmConfig.model,
+            assistantText: result.assistantText,
+            toolEvents: result.toolEvents.map((e) => ({
+              toolName: e.toolName,
+              args: e.args,
+              isError: e.isError,
+            })),
+          });
+        } finally {
+          duplexSlot.bindAbortHandler(undefined);
+          await promptHarness.dispose();
+        }
+        return;
+      }
+
+      sendJson(res, 404, { ok: false, error: "NOT_FOUND" });
+    } catch (err) {
+      sendJson(res, 500, {
+        ok: false,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
+  });
+
+  await new Promise<void>((resolve) => server.listen(requestedPort, host, () => resolve()));
+  const address = server.address();
+  if (!address || typeof address !== "object") {
+    throw new Error("Failed to bind shell server");
+  }
+
+  return {
+    url: `http://${host}:${address.port}`,
+    port: address.port,
+    activeTools: primaryHarness.activeTools,
+    async close(): Promise<void> {
+      for (const entry of [...pendingApprovals.values()]) {
+        entry.resolve(false);
+      }
+      for (const res of sseClients) {
+        res.destroy();
+      }
+      sseClients.clear();
+      if (stubServer) {
+        await stubServer.close();
+        stubServer = undefined;
+      }
+      await primaryHarness.dispose();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}

@@ -1,0 +1,66 @@
+import type {
+  DesktopEnvelope,
+  DesktopEnvelopeError,
+  DesktopRunOptions,
+  DesktopRunner,
+} from "../desktop/contract.ts";
+
+export type {
+  DesktopEnvelope,
+  DesktopEnvelopeError,
+  DesktopRunOptions,
+  DesktopRunner,
+};
+
+export type ActionTier = "tier0_readonly" | "tier1_standard" | "tier2_high_risk";
+
+export interface DesktopActionRequest {
+  command: string;
+  args?: string[];
+  targetApp?: string;
+  targetWindow?: string;
+  targetRef?: string;
+  text?: string;
+  source?: string;
+  confirmReason?: string;
+}
+
+export interface AuditLogEntry {
+  timestamp: string;
+  source: string;
+  command: string;
+  args: string[];
+  targetApp?: string;
+  targetWindow?: string;
+  targetRef?: string;
+  tier: ActionTier;
+  allowed: boolean;
+  reason: string;
+  confirmed?: boolean;
+  executed: boolean;
+  ok?: boolean;
+  errorCode?: string;
+  durationMs?: number;
+}
+
+export interface GateDecision {
+  allowed: boolean;
+  tier: ActionTier;
+  reason: string;
+  requiresConfirmation: boolean;
+  confirmed?: boolean;
+  auditEntry: AuditLogEntry;
+}
+
+export interface GatePolicy {
+  allowedApps: string[];
+  allowedWindows: string[];
+  allowedTier1Actions: string[];
+  allowHeaded?: boolean;
+  auditLogPath?: string;
+  onAudit?: (entry: AuditLogEntry) => void;
+  confirmHandler?: (
+    req: DesktopActionRequest,
+    reason: string,
+  ) => Promise<boolean> | boolean;
+}
