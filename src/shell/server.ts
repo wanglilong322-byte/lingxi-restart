@@ -23,6 +23,7 @@ import {
   loadRealtimeConfig,
   loadSavedLlmPrefs,
   maskApiKey,
+  normalizeProtocolBaseUrl,
   probeLlmConnection,
   protocolToPiApi,
   saveLlmPrefs,
@@ -937,7 +938,8 @@ export async function createShellServer(
           return;
         }
         const protocol = rawProtocol as LlmProtocol;
-        const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/$/, "") : "";
+        const rawBaseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+        const baseUrl = normalizeProtocolBaseUrl(protocol, rawBaseUrl);
         const model = typeof body.model === "string" ? body.model.trim() : "";
         const visionModel = typeof body.visionModel === "string" ? body.visionModel.trim() : "";
         if (!/^https?:\/\//i.test(baseUrl)) {
@@ -992,7 +994,8 @@ export async function createShellServer(
           return;
         }
         const protocol = rawProtocol as LlmProtocol;
-        const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/$/, "") : "";
+        const rawBaseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+        const baseUrl = normalizeProtocolBaseUrl(protocol, rawBaseUrl);
         if (!/^https?:\/\//i.test(baseUrl)) {
           sendJson(res, 400, { ok: false, error: "INVALID_BASE_URL" });
           return;
@@ -1024,7 +1027,8 @@ export async function createShellServer(
             return;
           }
           const protocol = rawProtocol as LlmProtocol;
-          const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/$/, "") : "";
+          const rawBaseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim() : "";
+          const baseUrl = normalizeProtocolBaseUrl(protocol, rawBaseUrl);
           const model = typeof body.model === "string" ? body.model.trim() : "";
           if (!/^https?:\/\//i.test(baseUrl) || !model) {
             sendJson(res, 400, { ok: false, error: "INVALID_BASE_URL_OR_MODEL" });
@@ -1560,7 +1564,7 @@ export async function createShellServer(
                 llmConfig,
                 signal: reqAbort.signal,
                 maxSteps: 8,
-                maxRunMs: 35_000,
+                maxRunMs: llmPrefs.channel === "custom" ? 45_000 : 35_000,
               });
               duplexSlot.setPhase("idle", "cua_finished");
               if (!res.writableEnded) {

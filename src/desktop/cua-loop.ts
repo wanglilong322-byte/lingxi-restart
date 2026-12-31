@@ -389,6 +389,7 @@ async function callCuaVisionModel(
     });
   } else {
     const sendNoThink = llmConfig.thinkingLevel === "off" && isLocalOrDashScopeUrl(base);
+    const isReasoningGpt = /^(?:gpt-[56]|o[134])/i.test(model);
     res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       headers: {
@@ -399,8 +400,11 @@ async function callCuaVisionModel(
       body: JSON.stringify({
         model,
         temperature: 0.1,
-        max_tokens: 256,
+        max_tokens: 512,
         ...(sendNoThink ? { enable_thinking: false } : {}),
+        ...(llmConfig.thinkingLevel === "off" && isReasoningGpt
+          ? { reasoning_effort: "low" }
+          : {}),
         messages: [
           {
             role: "user",

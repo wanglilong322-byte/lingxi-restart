@@ -28,6 +28,7 @@ import {
   fetchModelsForProtocol,
   loadSavedLlmPrefs,
   maskApiKey,
+  normalizeProtocolBaseUrl,
   probeLlmConnection,
   protocolToPiApi,
   saveLlmPrefs,
@@ -677,6 +678,12 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
     assert.equal(protocolToPiApi("openai").api, "openai-completions");
     assert.equal(protocolToPiApi("anthropic").api, "anthropic-messages");
     assert.equal(protocolToPiApi("gemini").api, "google-generative-ai");
+    assert.equal(normalizeProtocolBaseUrl("openai", "https://www.juapi.net"), "https://www.juapi.net/v1");
+    assert.equal(normalizeProtocolBaseUrl("openai", "https://example.com/api/v1"), "https://example.com/api/v1");
+    assert.equal(
+      normalizeProtocolBaseUrl("gemini", "https://generativelanguage.googleapis.com"),
+      "https://generativelanguage.googleapis.com/v1beta",
+    );
 
     const server = http.createServer((req, res) => {
       if (req.method === "GET" && req.url === "/v1/models") {

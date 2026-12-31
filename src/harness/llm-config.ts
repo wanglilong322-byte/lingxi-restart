@@ -49,6 +49,24 @@ export function protocolToPiApi(protocol: LlmProtocol): {
   };
 }
 
+export function normalizeProtocolBaseUrl(protocol: LlmProtocol, rawUrl: string): string {
+  const trimmed = String(rawUrl ?? "").trim().replace(/\/$/, "");
+  if (!trimmed) return "";
+  try {
+    const parsed = new URL(trimmed);
+    const pathname = parsed.pathname.replace(/\/$/, "");
+    if (protocol === "openai" && pathname === "") {
+      return `${trimmed}/v1`;
+    }
+    if (protocol === "gemini" && pathname === "") {
+      return `${trimmed}/v1beta`;
+    }
+    return trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
 export function maskApiKey(key: string): string {
   const trimmed = String(key ?? "").trim();
   if (!trimmed) return "";
@@ -427,7 +445,7 @@ export async function fetchModelsForProtocol(opts: {
   apiKey?: string;
   timeoutMs?: number;
 }): Promise<MagpieModelInfo[]> {
-  const base = String(opts.baseUrl ?? "").trim().replace(/\/$/, "");
+  const base = normalizeProtocolBaseUrl(opts.protocol, opts.baseUrl);
   if (!base) return [];
   const timeoutMs = opts.timeoutMs ?? 5000;
   const key = String(opts.apiKey ?? "").trim();
@@ -499,7 +517,13 @@ export async function probeLlmConnection(
   config: LlmConfig,
   timeoutMs = 12_000,
 ): Promise<{ ok: boolean; latencyMs: number; reply?: string; error?: string }> {
-  const base = String(config.baseUrl ?? "").trim().replace(/\/$/, "");
+  const inferredProtocol: LlmProtocol =
+    config.api === "anthropic-messages"
+      ? "anthropic"
+      : config.api === "google-generative-ai"
+        ? "gemini"
+        : "openai";
+  const base = normalizeProtocolBaseUrl(inferredProtocol, config.baseUrl ?? "");
   if (!base) {
     return { ok: false, latencyMs: 0, error: "MISSING_BASE_URL" };
   }
@@ -542,6 +566,7 @@ export async function probeLlmConnection(
     } else {
       const isLocal = isLocalhostUrl(base);
       const isDashScope = /dashscope|qwencloud/i.test(base);
+      const isReasoningGpt = /^(?:gpt-[56]|o[134])/i.test(model);
       res = await fetch(`${base}/chat/completions`, {
         method: "POST",
         headers: {
@@ -551,10 +576,13 @@ export async function probeLlmConnection(
         signal,
         body: JSON.stringify({
           model,
-          max_tokens: 16,
+          max_tokens: 128,
           temperature: 0,
           ...(config.thinkingLevel === "off" && (isLocal || isDashScope)
             ? { enable_thinking: false }
+            : {}),
+          ...(config.thinkingLevel === "off" && isReasoningGpt
+            ? { reasoning_effort: "low" }
             : {}),
           messages: [{ role: "user", content: "Reply OK" }],
         }),
