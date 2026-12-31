@@ -21,6 +21,7 @@ export interface CuaStepRecord {
   app?: string;
   key?: string;
   textPreview?: string;
+  enter?: boolean;
   ok: boolean;
   error?: string;
   blocked?: boolean;
@@ -289,7 +290,7 @@ function formatRecentSteps(steps: CuaStepRecord[]): string {
     .slice(-5)
     .map((s) => {
       const coord = s.x !== undefined && s.y !== undefined ? `(${s.x},${s.y})` : "";
-      const target = s.app || s.key || s.textPreview || "";
+      const target = s.app || s.key || (s.textPreview ? `${s.textPreview}${s.enter !== undefined ? ` (enter=${s.enter})` : ""}` : "");
       const status = s.ok ? "ok" : `err:${s.error || "fail"}`;
       return `${s.step}. ${s.action}${coord} ${target} -> ${status}`.trim();
     })
@@ -406,7 +407,7 @@ async function callCuaVisionModel(
       signal: fetchSig,
       body: JSON.stringify({
         model,
-        max_tokens: 256,
+        max_tokens: 512,
         temperature: 0.1,
         messages: [
           {
@@ -440,7 +441,7 @@ async function callCuaVisionModel(
             ],
           },
         ],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 256 },
+        generationConfig: { temperature: 0.1, maxOutputTokens: 512 },
       }),
     });
   } else {
@@ -456,7 +457,7 @@ async function callCuaVisionModel(
       body: JSON.stringify({
         model,
         temperature: 0.1,
-        max_tokens: 512,
+        max_tokens: 1024,
         ...(sendNoThink ? { enable_thinking: false } : {}),
         ...(llmConfig.thinkingLevel === "off" && isReasoningGpt
           ? { reasoning_effort: "low" }
@@ -711,7 +712,9 @@ export async function runCuaDesktopLoop(
       '{"action":"key","key":"ctrl+a","reason":"..."}',
       '{"action":"wait","ms":800,"reason":"..."}',
       '{"action":"done","summary":"..."}',
-      "提醒：若目标软件不在画面上，优先用 launch 唤起，不要反复点击桌面或任务栏图标；QQ/微信等严禁把顶部搜索框误当底部聊天输入框；任务在画面上确实完成后再输出 done。",
+      "提醒：若目标软件不在画面上，优先用 launch 唤起，不要反复点击桌面或任务栏图标。",
+      "发送消息规范：聊天输入框在窗口最底部（发送按钮正上方空白处），不要点到上方历史消息区或顶部搜索栏；首次输入文字请用 enter:false，下一帧截图亲眼确认文字已出现在底部输入框后，再点击发送按钮或按回车。",
+      "严禁幻觉报done：只有当前最新截图里亲眼看到目标已真正达成（例如聊天记录最底部已出现刚发出的消息气泡），才允许输出 done！若未看到，请根据红十字落点调整坐标重试。",
     ].join("\n");
 
     const vlmT0 = Date.now();
@@ -952,6 +955,7 @@ export async function runCuaDesktopLoop(
         action: "type",
         ...(px !== undefined && py !== undefined ? { x: px, y: py } : {}),
         textPreview: text.slice(0, 20),
+        enter: pressEnter,
         ok: finalStatus.ok,
         error: finalStatus.error,
         blocked: finalStatus.blocked,

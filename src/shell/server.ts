@@ -1564,7 +1564,7 @@ export async function createShellServer(
                 llmConfig,
                 signal: reqAbort.signal,
                 maxSteps: 8,
-                maxRunMs: llmPrefs.channel === "custom" ? 60_000 : 35_000,
+                maxRunMs: llmPrefs.channel === "custom" ? 75_000 : 35_000,
               });
               duplexSlot.setPhase("idle", "cua_finished");
               if (!res.writableEnded) {

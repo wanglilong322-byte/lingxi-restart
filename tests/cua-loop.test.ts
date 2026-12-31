@@ -549,4 +549,55 @@ describe("Single-hop CUA desktop loop", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("sends max_tokens=1024 and pre-send confirmation / anti-hallucination prompt on openai-completions", async () => {
+    let seenMaxTokens: number | undefined;
+    let seenPrompt = "";
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          max_tokens?: number;
+          messages?: Array<{ content?: Array<{ type?: string; text?: string }> }>;
+        };
+        seenMaxTokens = body.max_tokens;
+        seenPrompt = String(body.messages?.[0]?.content?.find((p) => p.type === "text")?.text ?? "");
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: '{"action":"done","summary":"ok"}' } }] }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const tinyPngB64 = makeTinyPng(64, 64).toString("base64");
+    const runner: DesktopRunner = {
+      async run(command) {
+        if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64 } };
+        if (command === "list-displays") return { ok: true, command, data: [] };
+        return { ok: true, command };
+      },
+    };
+    try {
+      const res = await runCuaDesktopLoop("截图看看", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "gpt-6.2-sol",
+          apiKey: "local-no-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        compressJpeg: false,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(seenMaxTokens, 1024);
+      assert.ok(seenPrompt.includes("enter:false"));
+      assert.ok(seenPrompt.includes("严禁幻觉报done"));
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });
