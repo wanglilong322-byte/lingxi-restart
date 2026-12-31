@@ -1809,7 +1809,6 @@ export function createLingxiBridge(hooks = {}) {
         setHudCaption(hint, "warn");
         setBubbleStatus(hint, "warn");
         syncBubbleView();
-        document.getElementById("lx-bubble-input")?.focus();
       } else {
         setBubbleStatus(`本机语音启动失败：${msg}`, "warn");
       }

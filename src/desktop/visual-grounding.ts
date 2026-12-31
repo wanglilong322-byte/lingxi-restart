@@ -420,6 +420,7 @@ export class VisualGroundingSession {
         model,
         max_tokens: 2048,
         temperature: 0.1,
+        ...(llmConfig.thinkingLevel === "off" ? { enable_thinking: false } : {}),
         messages: [
           {
             role: "user",

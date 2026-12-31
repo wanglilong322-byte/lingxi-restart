@@ -1270,16 +1270,24 @@ export async function createShellServer(
             return;
           }
 
+          // Preempt any stale in-flight or queued live prompt immediately so new commands never queue behind stuck runs
+          livePromptEpoch += 1;
           const myEpoch = livePromptEpoch;
+          if (activeLiveAbort) {
+            activeLiveAbort.abort();
+            void duplexSlot.interrupt("superseded_by_new_prompt");
+          }
+
           const reqAbort = new AbortController();
           let clientDisconnected = false;
-          const onReqClose = () => {
+          // Node 24 emits req 'close' once the JSON body finishes reading; listen on res 'close' for real client aborts.
+          const onResClose = () => {
             if (!res.writableEnded) {
               clientDisconnected = true;
               reqAbort.abort();
             }
           };
-          req.on("close", onReqClose);
+          res.on("close", onResClose);
 
           let releaseLock!: () => void;
           const prev = warmLiveChain;
@@ -1341,6 +1349,8 @@ export async function createShellServer(
                 systemPrompt: `${systemPrompt}\n${buildDesktopPolicyPrompt()}`,
                 resultTools,
                 memorySlot,
+                maxToolCalls: 8,
+                maxRunMs: 35_000,
               });
               warmLiveHarness = { key, harness: fresh, turnCount: 0 };
             }
@@ -1374,7 +1384,7 @@ export async function createShellServer(
               });
             }
           } finally {
-            req.off("close", onReqClose);
+            res.off("close", onResClose);
             if (activeLiveAbort === reqAbort) {
               activeLiveAbort = null;
             }

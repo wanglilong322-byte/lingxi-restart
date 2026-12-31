@@ -343,7 +343,7 @@ export async function createConfiguredModelRuntime(
         {
           id: config.model,
           name: config.model,
-          reasoning: false,
+          reasoning: isDashScope || isLocal,
           input: supportsImages ? ["text", "image"] : ["text"],
           cost: {
             input: 0,
@@ -359,6 +359,7 @@ export async function createConfiguredModelRuntime(
                   supportsStore: false,
                   supportsDeveloperRole: false,
                   supportsReasoningEffort: false,
+                  thinkingFormat: "qwen" as const,
                   maxTokensField: "max_tokens" as const,
                 },
               }

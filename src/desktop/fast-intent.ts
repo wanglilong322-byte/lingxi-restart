@@ -23,9 +23,9 @@ export interface FastIntentOutcome {
 
 const CANCEL_RE = /^(?:取消|停止|停下|停一下|别动了|算了|终止任务?)[。！!?.？\s]*$/;
 const LAUNCH_RE =
-  /^(?:请|帮我|麻烦|给我)?(?:打开|启动|运行|拉起|切到|切换到|唤起|唤醒)\s*(?:一下)?\s*([^\s，,。！!？?；;]+?)(?:吧|呀|啊|一下)?[。！!?.？\s]*$/;
+  /^(?:请|帮我|麻烦|给我)?(?:把\s*([^\s，,。！!？?；;]+?)\s*(?:给我)?(?:打开|启动|拉起|切出来|唤起|唤醒)|(?:打开|启动|运行|拉起|切到|切换到|唤起|唤醒)\s*(?:一下)?\s*([^\s，,。！!？?；;]+?))(?:吧|呀|啊|一下)?[。！!?.？\s]*$/;
 const CLOSE_RE =
-  /^(?:请|帮我|麻烦|给我)?(?:关闭|关掉|退出)\s*(?:一下)?\s*([^\s，,。！!？?；;]+?)(?:吧|呀|啊|一下)?[。！!?.？\s]*$/;
+  /^(?:请|帮我|麻烦|给我)?(?:把\s*([^\s，,。！!？?；;]+?)\s*(?:给我)?(?:关闭|关掉|退出|叉掉)|(?:关闭|关掉|退出|叉掉)\s*(?:一下)?\s*([^\s，,。！!？?；;]+?))(?:吧|呀|啊|一下)?[。！!?.？\s]*$/;
 const FOLLOW_UP_CLAUSE_RE = /[，,。；;]|(?:然后|并|再|发|输|写|搜|查|点|看|关|删|聊|找|问|说)/;
 
 function resolveKnownApp(rawName: string): { appName: string; aliases: string[] } | null {
@@ -58,8 +58,8 @@ export function parseFastDesktopIntent(prompt: string): FastDesktopIntent | null
 
   const launchMatch = LAUNCH_RE.exec(trimmed);
   if (launchMatch) {
-    const rawApp = launchMatch[1].trim();
-    if (!FOLLOW_UP_CLAUSE_RE.test(rawApp)) {
+    const rawApp = (launchMatch[1] ?? launchMatch[2] ?? "").trim();
+    if (rawApp && !FOLLOW_UP_CLAUSE_RE.test(rawApp)) {
       const known = resolveKnownApp(rawApp);
       if (known) {
         return { kind: "launch", appName: known.appName, aliases: known.aliases };
@@ -69,8 +69,8 @@ export function parseFastDesktopIntent(prompt: string): FastDesktopIntent | null
 
   const closeMatch = CLOSE_RE.exec(trimmed);
   if (closeMatch) {
-    const rawApp = closeMatch[1].trim();
-    if (!/[，,。；;]|(?:然后|并|再|发|输|写|搜|查|点|看|删|聊|找)/.test(rawApp)) {
+    const rawApp = (closeMatch[1] ?? closeMatch[2] ?? "").trim();
+    if (rawApp && !/[，,。；;]|(?:然后|并|再|发|输|写|搜|查|点|看|删|聊|找|问|说)/.test(rawApp)) {
       const known = resolveKnownApp(rawApp);
       if (known) {
         return { kind: "close", appName: known.appName, aliases: known.aliases };

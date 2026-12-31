@@ -118,6 +118,35 @@ export function attachReceipt(
   const disposition = extractDisposition(envelope);
   const delivery = extractDeliveryState(disposition);
 
+  // agent-desktop returns delivery="not_delivered" when focus-window targets an already-focused,
+  // non-minimized window. Verify the reported focused window state before treating it as delivered.
+  if (envelope.ok && cmdName.toLowerCase() === "focus-window" && delivery === "not_delivered") {
+    const focusedObj =
+      envelope.data && typeof envelope.data === "object" && "focused" in envelope.data
+        ? (envelope.data as { focused?: unknown }).focused
+        : undefined;
+    const isAlreadyFocused =
+      Boolean(focusedObj) &&
+      typeof focusedObj === "object" &&
+      (focusedObj as Record<string, unknown>).is_focused === true &&
+      (focusedObj as Record<string, unknown>).minimized === false;
+    if (isAlreadyFocused) {
+      return {
+        ...envelope,
+        ok: true,
+        command: cmdName,
+        receipt: {
+          command: cmdName,
+          delivered: true,
+          delivery: "already_focused",
+          durationMs,
+          completedAt,
+          ...(disposition !== undefined ? { disposition } : {}),
+        },
+      };
+    }
+  }
+
   if (envelope.ok && delivery && NON_DELIVERED_STATES.has(delivery)) {
     const errorObj: DesktopEnvelopeError =
       envelope.error && typeof envelope.error === "object"

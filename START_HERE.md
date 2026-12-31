@@ -9,7 +9,7 @@
 - 开源基座与许可证致谢：`THIRD_PARTY_NOTICES.md`
 - 分存记忆目录：`docs/memory/`（仅本地留存，**禁止默认全量读取**，按需检索）
 ## 当前阶段
-**已就绪待实机验收**：原生无边框透明可穿透 Electron 灵动岛（`Ctrl+Shift+L` 显隐、`Alt+Space` 全局离线语音 `SenseVoice-Small` + Skydive 式纯白可拖拽字幕气泡 `/subtitle`、原生独立指挥台、完整设置与体检配对、原地派单确认、空闲自动隐藏）+ 动作完成回执与停止零续行 + 实连多代理编排（`Antigravity` 预览确认后真执行 + `git worktree` 隔离 + `review` 待验收），9 套单测 **67/67 PASS** + `e2e:shell` 全绿。
+**已就绪待实机验收**：原生透明可穿透 Electron 灵动岛（静默零打扰 + 常驻 VAD 连续收音 `SenseVoice-Small` + 纯白可拖拽字幕气泡 `/subtitle` + `Ctrl+Shift+L` / `Alt+Space` / `Ctrl+Shift+X`）+ 根治取消断连 (`res.on("close")` 抢占) / Magpie 关思考 (`enable_thinking: false`) / 防死循环熔断 (`RunLoopGuard`) / `focus-window` 已聚焦回执 + 实连多代理编排（9 套单测 **75/75 PASS**）。
 ## 快速命令
 - `npm run shell`：启动预览壳与后端服务（`http://127.0.0.1:18765`）
 - `npm run desktop`：启动原生透明可穿透 Electron 灵动岛（自动复用或拉起 `18765`）

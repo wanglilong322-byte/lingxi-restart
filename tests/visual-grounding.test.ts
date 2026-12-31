@@ -293,6 +293,8 @@ describe("Visual grounding, red crosshair, Magpie config & gated visual tools", 
       try {
         assert.deepEqual(model.input, ["text", "image"]);
         assert.ok(model.maxTokens >= 2048);
+        assert.equal(model.reasoning, true);
+        assert.equal((model as { compat?: { thinkingFormat?: string } }).compat?.thinkingFormat, "qwen");
       } finally {
         await modelRuntime.dispose();
       }

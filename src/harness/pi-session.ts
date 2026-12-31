@@ -17,6 +17,7 @@ import type { ResultToolPlugin } from "../slots/tools.ts";
 import { createConfiguredModelRuntime, type LlmConfig } from "./llm-config.ts";
 import {
   createDesktopExtension,
+  RunLoopGuard,
   type RegisteredToolHandler,
 } from "./pi-desktop-extension.ts";
 
@@ -54,6 +55,8 @@ export interface LingxiHarnessOptions {
   systemPrompt?: string;
   resultTools?: ResultToolPlugin[];
   memorySlot?: HabitMemorySlot;
+  maxToolCalls?: number;
+  maxRunMs?: number;
 }
 
 export interface LingxiHarness {
@@ -97,6 +100,7 @@ export async function createLingxiHarness(
 
   const registeredTools: RegisteredToolHandler = new Map();
   let activeRunController: AbortController | null = null;
+  let activeRunGuard: RunLoopGuard | undefined;
 
   const settingsManager = SettingsManager.inMemory({
     retry: { enabled: false },
@@ -134,6 +138,7 @@ export async function createLingxiHarness(
         runner: options.runner,
         getLlmConfig: options.getLlmConfig ?? (options.llmConfig ? () => options.llmConfig ?? null : undefined),
         getRunSignal: () => activeRunController?.signal,
+        getRunGuard: () => activeRunGuard,
         visualSession: options.visualSession,
         resultTools: options.resultTools,
         onToolRegistered: (name: string, toolDef: ToolDefinition<any, any, any>) => {
@@ -188,6 +193,19 @@ export async function createLingxiHarness(
 
       const runController = new AbortController();
       activeRunController = runController;
+      activeRunGuard =
+        options.maxToolCalls && options.maxToolCalls > 0
+          ? new RunLoopGuard({ maxToolCalls: options.maxToolCalls })
+          : undefined;
+      const runTimer =
+        options.maxRunMs && options.maxRunMs > 0
+          ? setTimeout(() => {
+              if (!runController.signal.aborted) {
+                runController.abort();
+              }
+              void session.abort();
+            }, options.maxRunMs)
+          : null;
       const onExternalAbort = () => {
         if (!runController.signal.aborted) {
           runController.abort();
@@ -262,9 +280,11 @@ export async function createLingxiHarness(
         }
         throw err;
       } finally {
+        if (runTimer) clearTimeout(runTimer);
         opts?.signal?.removeEventListener("abort", onExternalAbort);
         if (activeRunController === runController) {
           activeRunController = null;
+          activeRunGuard = undefined;
         }
         unsubscribe();
       }

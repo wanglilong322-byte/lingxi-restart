@@ -12,7 +12,6 @@
     "test:ui-invariants": "node --test tests/city-pulse-invariants.test.ts",
     "test:realtime": "node --test tests/realtime-duplex.test.ts",
     "test:prompt-loop": "node --test tests/llm-prompt-loop.test.ts",
-    "e2e:realtime": "node scripts/e2e-realtime.ts",
     "shell": "node src/shell/start.ts",
     "desktop": "node scripts/desktop.ts",
     "e2e:shell": "node scripts/e2e-shell.ts"

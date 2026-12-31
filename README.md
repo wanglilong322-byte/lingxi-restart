@@ -72,7 +72,6 @@ npm run test:prompt-loop
 
 # 端到端验证
 npm run e2e:shell
-npm run e2e:realtime
 ```
 
 ## 目录说明

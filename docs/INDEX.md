@@ -22,9 +22,9 @@
 - `desktop/`：原生 Electron 灵动岛桌面壳（`main.cjs`、`preload.cjs`、`lingxi-island.ico`）
 - `src/`：核心源码（`desktop/`、`gate/`、`harness/`、`duplex/`、`slots/`、`orchestrator/`、`shell/`）
 - `ui/public/`：零构建原生 ESM/WebGL 四套界面、`bridge.js` / `bridge.css`、`island.{html,css,js}`、`subtitle.{html,css,js}`、`duplex-mic-worklet.js`
-- `tests/`：9 套自动化测试（67/67 PASS：`hard-gate`、`desktop-coverage`、`visual-grounding`、`local-asr`、`slots`、`orchestrator`、`city-pulse-invariants`、`realtime-duplex`、`llm-prompt-loop`）
+- `tests/`：9 套自动化测试（75/75 PASS：`hard-gate`、`desktop-coverage`、`visual-grounding`、`local-asr`、`slots`、`orchestrator`、`city-pulse-invariants`、`realtime-duplex`、`llm-prompt-loop`）
 - `docs/research/`：技术调研报告（如视觉控屏调研）
-- `scripts/`：启动与实测脚本（`desktop.ts`、`e2e-shell.ts`、`e2e-realtime.ts`、`harmless-target.ps1`）
+- `scripts/`：启动与实测脚本（`desktop.ts`、`e2e-shell.ts`、`harmless-target.ps1`）
 - `examples/`：可选示例插件（`obsidian-tool.ts`，核心不绑定 Obsidian）
 - `models/`（gitignored）：本地物理隔离的离线语音权重（`sensevoice/` + `silero_vad.onnx`）
 - `data/`（gitignored）：本地运行状态（`board.json`、`theme-prefs.json`、`desktop-permissions.json`、`llm-prefs.json`、`agent-desktop-home/`、`electron-user-data/`）

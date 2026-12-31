@@ -52,10 +52,11 @@
 - [x] ~~**远端同步（`5fc0e1b`）**：干净压合本地提交并普通推送至私有 `origin/main`（无强推、零泄密、个人对话归档未入库）~~
 - [x] ~~**Phase 9B — 实连多代理编排（方案 A + 借鉴 B/C，`b15c527`）**：新增 `worktree.ts`（独立分支隔离与清理）与 `runner.ts`（零轮询流式运行器）；`LiveCliAdapter` 保留「原文预览 → 人工确认」硬门禁并打通本机 `Antigravity`（`agy.exe` 只读实测 `LINGXI_AGY_LIVE_OK`），`Codex` 预备就绪；看板新增 `review`（待验收）列、**「取消 / 通过 / 打回 / 清分支」** 与总控工具 `board_dispatch_preview` / `board_inspect_run`~~
 - [x] ~~**动作完成回执与停止零续行（`77b27c2`）**：新增 `DesktopActionReceipt`、`disposition.delivery` 失败闭环、原生 `agent-desktop wait` 事件等待与端到端 `AbortSignal` 停止零续行；9 套单测 **67 / 67 PASS**~~
+- [x] ~~**架构根治与 7×24 常驻收音（`ea99495` → `d6df8ec` → 本次提交）**：静默模式零打扰与气泡内确认、7×24 常驻 VAD 连续收音、`res.on("close")` 真实断连取消 + 新指令抢占、Magpie `enable_thinking: false`、`RunLoopGuard` 防死循环熔断、`focus-window` 已聚焦回执与清理废弃脚本 `e2e-realtime.ts`（**75/75 PASS**）~~
 - [x] ~~**Phase 8C — 原生 Windows 透明可穿透 Electron 灵动岛与离线字幕气泡（`b15ddea` → `479b6aa`）**：Electron `45.8.3` 无边框透明可穿透悬浮壳、`desktop/lingxi-island.ico` 与桌面快捷方式、全局 `Ctrl+Shift+L` 显隐与 `Alt+Space` 离线语音、黑曜石玻璃质感与统一横向海豚、原生独立指挥台窗口、完整「设置 / 体检配对」互斥子面板、灵动岛原地派单/高危确认、Skydive 式纯白可拖拽字幕气泡 `/subtitle`（`SenseVoice-Small` 停顿 2.0s 自动执行、双击 `Esc` 急停）与 4s 空闲自动隐藏~~
 
 ### 未完成 / 下一阶段待办
-- [ ] **端到端实机体验验收**：在原生 Electron 灵动岛中实测离线语音字幕 + 桌面操控 + 原地派单确认 → `Antigravity` 执行 → `review` 验收闭环。
+- [ ] **端到端实机体验验收**：在原生 Electron 灵动岛中实测静默常驻收音 + `auto/glm-5.3-flash` 快脑 + 桌面操控 + 派单确认 → `Antigravity` 执行 → `review` 验收闭环。
 - [ ] **Phase 8D — 视觉引导覆盖层与即时接管**：执行桌面动作时叠加轻量动作气泡，支持物理移动鼠标即时接管。
 - [ ] **可选语音口令唤醒**：常驻本地 VAD 监听唤醒词开关（默认关闭，按需开启）。
 - [ ] **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后自动升级 `live-authorized`。

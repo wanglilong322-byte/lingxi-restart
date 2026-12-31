@@ -7,10 +7,10 @@
 - **禁碰红线**：严禁读取/修改 `F:\新灵犀开发\源码`、`F:\新灵犀开发\隔离工作区\`、`F:\新灵犀赛马\`、`G:\antigravity\新灵犀开发\`、`%APPDATA%\lingxi-agi\`、日常安装版、`~/.pi`、真实密钥/声纹、`D01` 与原始外部权重。
 - **密钥与隐私边界**：真实密钥仅在 gitignored `.env.local` 中；个人完整对话备份 `docs/memory/*.md`（除 `README.md`）仅保留本机，不推送远端。
 
-## 2. 当前基线（2026-12-31）
+## 2. 当前基线（2027-01-01）
 - **在线服务**：`http://127.0.0.1:18765/`（`node src/shell/start.ts`）+ 原生 Electron 灵动岛（`node scripts/desktop.ts`，含 `subtitleWindow` 与托盘图标）。
-- **远端同步**：`origin/main` 已干净快进同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先提交覆盖多代理实连、完成回执、原生 Electron 灵动岛 Stage 1/2（至 `479b6aa`）及本次清理对齐提交（**未 `git push`**）。
-- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`AGENT_DESKTOP_HOME` 物理隔离于 `data/agent-desktop-home`）+ 本机 Magpie 快脑 `auto/deepseek-v4.1-flash` + 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
+- **远端同步**：`origin/main` 已同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先提交覆盖多代理实连、完成回执、原生 Electron 灵动岛、静默气泡、7×24 常驻 VAD、以及本次 4 项架构根治提交（**未 `git push`**）。
+- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`data/agent-desktop-home`）+ 本机 Magpie 快脑 **`auto/glm-5.3-flash`**（透传 `enable_thinking: false` 关隐藏思考）+ 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
 
 ## 3. 已完成进度（详见 `CHARTER.md` 划横线清单）
 - ~~Phase 1–5~~：双底座、硬权限闸门、四套 WebGL 皮肤（含城市脉络 8 项属性测试）、多代理看板与 `dry-run` 派单预览底座。
@@ -27,7 +27,12 @@
 - ~~Phase 8C — 原生 Electron 灵动岛与离线字幕气泡（`b15ddea` → `479b6aa`）~~：
   - 无边框系统级透明可穿透壳（主进程 33ms DIP `hitRect` 追踪）、统一横向海豚与 `desktop/lingxi-island.ico`、桌面快捷方式 `灵犀灵动岛.lnk`、黑曜石玻璃分层与浮动皮肤气泡。
   - **Stage 1（`b442dd6`）**：原生独立指挥台窗口、抽屉重排（`灵犀 / v0.1` + 右上 `Codex/AGY/DSH` 状态点 + 5 图标 + 底栏 `静默/Chat` 与 `语音`）、互斥「设置 / 体检配对」子面板、灵动岛原地派单/高危确认卡。
-  - **Stage 2（`479b6aa`）**：Skydive 式独立透明可拖拽纯白字幕气泡 `/subtitle`、全局 **`Ctrl+Shift+L`** 显隐与 **`Alt+Space`** 离线 `SenseVoice-Small` 语音（2.0s 自动执行、双击 `Esc` 急停）及 4s 空闲自动隐藏。
+  - **Stage 2（`479b6aa` → `d6df8ec`）**：Skydive 式透明可拖拽纯白字幕气泡 `/subtitle`、静默零打扰（只弹语音与确认按钮，待机动画清零）、7×24 常驻 VAD 连续收音（取消 12s/20s 截断、停顿 2.5s 提交、跨指令不断麦）、全局 `Ctrl+Shift+L` / `Alt+Space` / `Ctrl+Shift+X`（350ms 防抖）。
+- ~~4 项架构根治 + 冗余清理（本次提交）~~：
+  - `server.ts`：断连取消改为 **`res.on("close")`**（修复 Node 24 下 `req.on("close")` 提前触发导致旧任务不中止），并启用**新指令抢占旧任务**（零排队延迟）。
+  - `llm-config.ts` / `visual-grounding.ts`：对本地 Magpie 透传 `thinkingFormat: "qwen"` 与 **`enable_thinking: false`**（真关隐藏思考，DeepSeek 探针从 `3826ms` 降至 `1349ms`）。
+  - `pi-desktop-extension.ts` / `pi-session.ts`：新增 **`RunLoopGuard`**（`maxToolCalls: 8`、`maxRunMs: 35s`、同应用 `launch` ≥3 次与同坐标 `mouse-click` ≥3 次熔断）。
+  - `agent-desktop-client.ts` / `fast-intent.ts`：修复 `focus-window` 对已聚焦非最小化窗口误报 `NOT_DELIVERED`；快通道支持「把 QQ 打开 / 帮我把 QQ 打开一下 / 把记事本关掉」；移除废弃云端脚本 `scripts/e2e-realtime.ts` 与死代码。
 
 ## 4. 下一阶段待办
 1. **端到端实机体验验收**：在原生 Electron 灵动岛实测离线语音字幕 + 桌面操控 + 原地派单确认 → `Antigravity` 执行 → `review` 验收。
@@ -42,9 +47,5 @@
 - **勿在边界文案里拼写受保护路径字面量**：`DispatchDraftManager.preview()` 会扫描 `payloadText`，自含受保护字面量会误自拦。
 - **`agy.exe` 参数顺序**：`-p` 必须紧跟 prompt，且 `--mode plan` 时不要传 `--disable-slash-commands`。
 - **`AGENT_DESKTOP_HOME` 隐私校验**：宿主 `~/.agent-desktop` 含外部沙箱 ACL，本项目统一使用私有 ACL 的 `data/agent-desktop-home`（清理数据时切勿删除）。
-- **UIA 回归顺序跑 & 日志自清理**：`test:prompt-loop` 与 `e2e:shell` 都会拉起测试窗口，严禁并发；PowerShell 5.1 禁用 `&&`/`||`；测试审计日志已改为 `after`/`finally` 自动清理。
-
-## 6. 常用验证命令
-- 单测（9 套，**67/67 PASS**）：`npm run test:gate` | `test:desktop` | `test:visual` | `test:asr` | `test:slots` | `test:orchestrator` | `test:realtime` | `test:ui-invariants` | `test:prompt-loop`
-- 端到端：`npm run e2e:shell`（含 `/island`、`/subtitle` 与 4 套皮肤全断言） | 原生壳：`npm run desktop`
-- 入口：`START_HERE.md` | 索引：`docs/INDEX.md` | 致谢：`THIRD_PARTY_NOTICES.md`
+- **Node 24 断连取消监听**：`req.on("close")` 在读完 JSON 请求体后即触发，真实客户端中止必须监听 **`res.on("close")`**。
+- **常用验证命令**：9 套单测（**75/75 PASS**）`test:gate` | `test:desktop` | `test:visual` | `test:asr` | `test:slots` | `test:orchestrator` | `test:realtime` | `test:ui-invariants` | `test:prompt-loop`；端到端 `npm run e2e:shell` | 原生壳 `npm run desktop` | 入口 `START_HERE.md` | 索引 `docs/INDEX.md` | 致谢 `THIRD_PARTY_NOTICES.md`

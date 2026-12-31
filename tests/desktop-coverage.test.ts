@@ -11,6 +11,7 @@ import {
 } from "../src/desktop/action-compiler.ts";
 import {
   AgentDesktopClient,
+  attachReceipt,
   DEFAULT_AGENT_DESKTOP_PATH,
   parseEnvelope,
 } from "../src/desktop/agent-desktop-client.ts";
@@ -29,7 +30,7 @@ import {
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
 import type { DesktopEnvelope, DesktopRunOptions, DesktopRunner } from "../src/gate/types.ts";
 import type { LlmConfig } from "../src/harness/llm-config.ts";
-import { createDesktopExtension } from "../src/harness/pi-desktop-extension.ts";
+import { createDesktopExtension, RunLoopGuard } from "../src/harness/pi-desktop-extension.ts";
 
 const TEST_AUDIT_LOG = "F:\\新灵犀-新起跑\\logs\\test-desktop-coverage-audit.jsonl";
 const TMP_ROOT = "F:\\新灵犀-新起跑\\logs\\test-desktop-coverage-tmp";
@@ -1097,5 +1098,92 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
     } finally {
       server.close();
     }
+  });
+
+  it("Test 19: attachReceipt treats already-focused non-minimized focus-window as delivered, still failing closed otherwise", () => {
+    const okAlreadyFocused = attachReceipt(
+      {
+        ok: true,
+        command: "focus-window",
+        data: {
+          disposition: { delivery: "not_delivered", retry: "safe" },
+          focused: { id: "w-1", is_focused: true, minimized: false },
+        },
+      },
+      "focus-window",
+      Date.now() - 10,
+    );
+    assert.equal(okAlreadyFocused.ok, true);
+    assert.equal(okAlreadyFocused.receipt?.delivered, true);
+    assert.equal(okAlreadyFocused.receipt?.delivery, "already_focused");
+
+    const stillFailed = attachReceipt(
+      {
+        ok: true,
+        command: "focus-window",
+        data: {
+          disposition: { delivery: "not_delivered", retry: "safe" },
+          focused: { id: "w-1", is_focused: false, minimized: true },
+        },
+      },
+      "focus-window",
+      Date.now() - 10,
+    );
+    assert.equal(stillFailed.ok, false);
+    assert.equal(stillFailed.receipt?.delivered, false);
+
+    const missingFocused = attachReceipt(
+      {
+        ok: true,
+        command: "focus-window",
+        data: { disposition: { delivery: "not_delivered", retry: "safe" } },
+      },
+      "focus-window",
+      Date.now() - 10,
+    );
+    assert.equal(missingFocused.ok, false);
+    assert.equal(missingFocused.receipt?.delivered, false);
+  });
+
+  it("Test 20: RunLoopGuard trips on maxToolCalls, repeated launch, and repeated click coords", () => {
+    const g1 = new RunLoopGuard({ maxToolCalls: 2 });
+    assert.equal(g1.checkAndRecord({ tool: "desktop_observe", command: "list-windows" }).tripped, false);
+    assert.equal(g1.checkAndRecord({ tool: "desktop_observe", command: "snapshot" }).tripped, false);
+    const t1 = g1.checkAndRecord({ tool: "desktop_observe", command: "list-windows" });
+    assert.equal(t1.tripped, true);
+    assert.equal(t1.reason, "MAX_TOOL_CALLS_EXCEEDED");
+
+    const g2 = new RunLoopGuard({ maxToolCalls: 10, maxRepeatedAction: 2 });
+    assert.equal(g2.checkAndRecord({ tool: "desktop_act", command: "launch", app: "QQ" }).tripped, false);
+    assert.equal(g2.checkAndRecord({ tool: "desktop_act", command: "launch", app: "qq" }).tripped, false);
+    const t2 = g2.checkAndRecord({ tool: "desktop_act", command: "launch", app: "QQ" });
+    assert.equal(t2.tripped, true);
+    assert.equal(t2.reason, "REPEATED_LAUNCH_BLOCKED");
+
+    const g3 = new RunLoopGuard({ maxToolCalls: 10, maxRepeatedAction: 2 });
+    assert.equal(g3.checkAndRecord({ tool: "desktop_act", command: "mouse-click", x: 960, y: 657 }).tripped, false);
+    assert.equal(g3.checkAndRecord({ tool: "desktop_act", command: "mouse-click", x: 962, y: 658 }).tripped, false);
+    const t3 = g3.checkAndRecord({ tool: "desktop_act", command: "mouse-click", x: 959, y: 656 });
+    assert.equal(t3.tripped, true);
+    assert.equal(t3.reason, "REPEATED_CLICK_BLOCKED");
+  });
+
+  it("Test 21: parseFastDesktopIntent supports natural spoken ba-constructions", () => {
+    assert.deepEqual(parseFastDesktopIntent("把QQ打开"), {
+      kind: "launch",
+      appName: "QQ",
+      aliases: ["QQ", "QQNT", "腾讯QQ"],
+    });
+    assert.deepEqual(parseFastDesktopIntent("帮我把QQ打开一下"), {
+      kind: "launch",
+      appName: "QQ",
+      aliases: ["QQ", "QQNT", "腾讯QQ"],
+    });
+    assert.deepEqual(parseFastDesktopIntent("把记事本关掉"), {
+      kind: "close",
+      appName: "notepad",
+      aliases: ["记事本", "notepad"],
+    });
+    assert.equal(parseFastDesktopIntent("把QQ打开然后发消息"), null);
   });
 });

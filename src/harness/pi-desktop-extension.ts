@@ -36,14 +36,113 @@ export interface DesktopToolDetails {
   result?: DesktopEnvelope;
 }
 
+export interface RunLoopGuardOptions {
+  maxToolCalls?: number;
+  maxRepeatedAction?: number;
+}
+
+export interface LoopCheckResult {
+  tripped: boolean;
+  reason?: "MAX_TOOL_CALLS_EXCEEDED" | "REPEATED_LAUNCH_BLOCKED" | "REPEATED_CLICK_BLOCKED";
+}
+
+export class RunLoopGuard {
+  private readonly maxToolCalls: number;
+  private readonly maxRepeatedAction: number;
+  private toolCallCount = 0;
+  private readonly launchCounts = new Map<string, number>();
+  private readonly clickCoords: Array<{ x: number; y: number }> = [];
+
+  constructor(options: RunLoopGuardOptions = {}) {
+    this.maxToolCalls = options.maxToolCalls ?? 0;
+    this.maxRepeatedAction = options.maxRepeatedAction ?? 2;
+  }
+
+  checkAndRecord(action: {
+    tool: string;
+    command?: string;
+    app?: string;
+    x?: number;
+    y?: number;
+  }): LoopCheckResult {
+    if (this.maxToolCalls > 0 && this.toolCallCount >= this.maxToolCalls) {
+      return { tripped: true, reason: "MAX_TOOL_CALLS_EXCEEDED" };
+    }
+    const cmd = String(action.command ?? "").trim().toLowerCase();
+    if (cmd === "launch" || cmd === "open-app") {
+      const appKey = String(action.app ?? "").trim().toLowerCase();
+      if (appKey) {
+        const prev = this.launchCounts.get(appKey) ?? 0;
+        if (prev >= this.maxRepeatedAction) {
+          return { tripped: true, reason: "REPEATED_LAUNCH_BLOCKED" };
+        }
+        this.launchCounts.set(appKey, prev + 1);
+      }
+    }
+    if (
+      cmd === "mouse-click" &&
+      typeof action.x === "number" &&
+      typeof action.y === "number" &&
+      Number.isFinite(action.x) &&
+      Number.isFinite(action.y)
+    ) {
+      const nearCount = this.clickCoords.filter(
+        (c) => Math.hypot(c.x - action.x!, c.y - action.y!) <= 12,
+      ).length;
+      if (nearCount >= this.maxRepeatedAction) {
+        return { tripped: true, reason: "REPEATED_CLICK_BLOCKED" };
+      }
+      this.clickCoords.push({ x: action.x, y: action.y });
+    }
+    this.toolCallCount += 1;
+    return { tripped: false };
+  }
+}
+
 export interface DesktopExtensionOptions {
   gate: HardPermissionGate;
   runner: DesktopRunner;
   getLlmConfig?: () => LlmConfig | null;
   getRunSignal?: () => AbortSignal | undefined;
+  getRunGuard?: () => RunLoopGuard | undefined;
   visualSession?: VisualGroundingSession;
   resultTools?: ResultToolPlugin[];
   onToolRegistered?: (name: string, toolDef: ToolDefinition<any, any, any>) => void;
+}
+
+function makeCircuitBreakResult(reason: string): AgentToolResult<DesktopToolDetails> {
+  return {
+    content: [
+      {
+        type: "text",
+        text: JSON.stringify({
+          ok: false,
+          circuitBroken: true,
+          error: reason,
+          message: "单轮操作已达防死循环上限，请立即停止工具调用并向用户简短说明现状。",
+        }),
+      },
+    ],
+    details: {
+      blocked: true,
+      decision: {
+        allowed: false,
+        tier: "tier1_standard",
+        reason,
+        requiresConfirmation: false,
+        auditEntry: {
+          timestamp: new Date().toISOString(),
+          source: "pi:loop_guard",
+          command: "circuit-break",
+          args: [reason],
+          tier: "tier1_standard",
+          allowed: false,
+          reason,
+          executed: false,
+        },
+      },
+    },
+  };
 }
 
 function mergeAbortSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
@@ -236,7 +335,7 @@ function formatGateResult(
 export function createDesktopExtension(
   options: DesktopExtensionOptions,
 ): ExtensionFactory {
-  const { gate, runner, getLlmConfig, getRunSignal, visualSession, resultTools, onToolRegistered } = options;
+  const { gate, runner, getLlmConfig, getRunSignal, getRunGuard, visualSession, resultTools, onToolRegistered } = options;
 
   return (pi: ExtensionAPI): void => {
     const observeTool: ToolDefinition<typeof DesktopObserveParams, DesktopToolDetails> = {
@@ -248,6 +347,13 @@ export function createDesktopExtension(
       annotations: { readOnlyHint: true },
       async execute(_toolCallId, params, signal) {
         const effSignal = mergeAbortSignals(signal, getRunSignal?.());
+        const trip = getRunGuard?.()?.checkAndRecord({
+          tool: "desktop_observe",
+          command: params.command,
+        });
+        if (trip?.tripped) {
+          return makeCircuitBreakResult(trip.reason!);
+        }
         const { decision, result } = await gate.execute(
           {
             command: params.command,
@@ -272,6 +378,16 @@ export function createDesktopExtension(
       parameters: DesktopActParams,
       async execute(_toolCallId, params, signal) {
         const effSignal = mergeAbortSignals(signal, getRunSignal?.());
+        const trip = getRunGuard?.()?.checkAndRecord({
+          tool: "desktop_act",
+          command: params.command,
+          app: params.targetApp ?? params.args?.[0],
+          x: params.x,
+          y: params.y,
+        });
+        if (trip?.tripped) {
+          return makeCircuitBreakResult(trip.reason!);
+        }
         const { decision, result } = await gate.execute(
           {
             command: params.command,
@@ -334,6 +450,13 @@ export function createDesktopExtension(
               },
             },
           };
+        }
+        const trip = getRunGuard?.()?.checkAndRecord({
+          tool: "desktop_screen_locate",
+          command: "screenshot",
+        });
+        if (trip?.tripped) {
+          return makeCircuitBreakResult(trip.reason!);
         }
         const decision = await gate.evaluate({
           command: "screenshot",
@@ -406,6 +529,15 @@ export function createDesktopExtension(
       parameters: DesktopTypeAtParams,
       async execute(_toolCallId, params, rawSignal) {
         const signal = mergeAbortSignals(rawSignal, getRunSignal?.());
+        const trip = getRunGuard?.()?.checkAndRecord({
+          tool: "desktop_type_at",
+          command: "mouse-click",
+          x: params.x,
+          y: params.y,
+        });
+        if (trip?.tripped) {
+          return makeCircuitBreakResult(trip.reason!);
+        }
         const px = Math.round(params.x);
         const py = Math.round(params.y);
         const receipts: Array<{ stage: string; receipt?: DesktopActionReceipt }> = [];
@@ -624,6 +756,13 @@ export function createDesktopExtension(
             },
           };
         }
+        const trip = getRunGuard?.()?.checkAndRecord({
+          tool: "desktop_visual_verify",
+          command: "screenshot",
+        });
+        if (trip?.tripped) {
+          return makeCircuitBreakResult(trip.reason!);
+        }
         const decision = await gate.evaluate({
           command: "screenshot",
           args: params.windowId ? ["--window-id", params.windowId] : ["--screen", "0"],
@@ -706,6 +845,28 @@ export function createDesktopExtension(
       parameters: DesktopBatchParams,
       async execute(_toolCallId, params, rawSignal) {
         const signal = mergeAbortSignals(rawSignal, getRunSignal?.());
+        const guard = getRunGuard?.();
+        const batchTrip = guard?.checkAndRecord({ tool: "desktop_batch" });
+        if (batchTrip?.tripped) {
+          return {
+            content: [
+              {
+                type: "text",
+                text: JSON.stringify({
+                  ok: false,
+                  blocked: true,
+                  circuitBroken: true,
+                  error: batchTrip.reason,
+                  message: "单轮操作已达防死循环上限，请立即停止工具调用并向用户简短说明现状。",
+                  completedSteps: 0,
+                  totalSteps: params.steps.length,
+                  results: [],
+                }),
+              },
+            ],
+            details: { blocked: true, results: [] },
+          };
+        }
         const stopOnError = params.stopOnError !== false;
         const steps = params.steps.slice(0, 10);
         const results: Array<Record<string, unknown>> = [];
