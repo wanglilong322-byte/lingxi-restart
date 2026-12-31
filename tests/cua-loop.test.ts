@@ -6,6 +6,7 @@ import zlib from "node:zlib";
 import { after, describe, it } from "node:test";
 import {
   computeWindowCaptureBounds,
+  mapImagePixelToScreenCoords,
   mapNormalizedToScreenCoords,
   runCuaDesktopLoop,
   shouldRouteToCuaLoop,
@@ -89,6 +90,16 @@ describe("Single-hop CUA desktop loop", () => {
     assert.deepEqual(mapNormalizedToScreenCoords(-200, 2000, bounds), { x: 100, y: 550 });
   });
 
+  it("mapImagePixelToScreenCoords maps real image pixels to screen bounds (QQ 1049x772 & scaled 1280x720)", () => {
+    const qqBounds = { x: 791, y: 147, width: 1049, height: 772 };
+    const qqMapped = mapImagePixelToScreenCoords(650, 650, 1049, 772, qqBounds);
+    assert.deepEqual(qqMapped, { x: 1441, y: 797 });
+    const fullBounds = { x: 0, y: 0, width: 1920, height: 1080 };
+    assert.deepEqual(mapImagePixelToScreenCoords(640, 360, 1280, 720, fullBounds), { x: 960, y: 540 });
+    assert.deepEqual(mapImagePixelToScreenCoords(0, 0, 1280, 720, fullBounds), { x: 0, y: 0 });
+    assert.deepEqual(mapImagePixelToScreenCoords(1279, 719, 1280, 720, fullBounds), { x: 1919, y: 1079 });
+  });
+
   it("runs launch -> click -> double_click -> type(enter) -> key -> wait -> done and accumulates tokens", async () => {
     const scriptedActions = [
       { action: "launch", app: "notepad", reason: "open notepad" },
@@ -150,6 +161,7 @@ describe("Single-hop CUA desktop loop", () => {
         runner,
         llmConfig,
         compressJpeg: false,
+        coordSpace: "norm1000",
       });
 
       assert.equal(result.ok, true);
@@ -301,6 +313,7 @@ describe("Single-hop CUA desktop loop", () => {
         },
         maxSteps: 6,
         compressJpeg: false,
+        coordSpace: "norm1000",
       });
       assert.equal(res.ok, false);
       assert.equal(res.circuitBroken, true);
@@ -654,6 +667,7 @@ describe("Single-hop CUA desktop loop", () => {
           source: "env",
         },
         compressJpeg: false,
+        coordSpace: "norm1000",
       });
       assert.equal(res.ok, true);
       assert.equal(res.captureMode, "window");
@@ -729,7 +743,7 @@ describe("Single-hop CUA desktop loop", () => {
 
     try {
       // 1) First run uses VLM and records parameterized macro
-      const r1 = await runCuaDesktopLoop("在QQ发送第一条消息", { gate: makeGate(), runner, llmConfig, macroCache, compressJpeg: false });
+      const r1 = await runCuaDesktopLoop("在QQ发送第一条消息", { gate: makeGate(), runner, llmConfig, macroCache, compressJpeg: false, coordSpace: "norm1000" });
       assert.equal(r1.ok, true);
       assert.equal(vlmCalls, 2);
       assert.equal(macroCache.size(), 1);
@@ -772,7 +786,7 @@ describe("Single-hop CUA desktop loop", () => {
       assert.equal(r1.buf[1], 0xd8);
       assert.equal(r1.workerReused, false);
 
-      const r2 = await worker.compress(bigPng, { maxWidth: 640, quality: 75, crosshair: { nx: 0.25, ny: 0.75 } });
+      const r2 = await worker.compress(bigPng, { maxWidth: 640, quality: 75, crosshair: { nx: 0.25, ny: 0.75 }, grid: true });
       assert.equal(r2.mime, "image/jpeg");
       assert.equal(r2.buf[0], 0xff);
       assert.equal(r2.buf[1], 0xd8);
@@ -979,6 +993,78 @@ describe("Single-hop CUA desktop loop", () => {
     } finally {
       await handle.close();
       fs.rmSync(tmpAudit, { force: true });
+    }
+  });
+
+  it("blocks ambient fromVoice prompts while a live task is in-flight, while allowing voice stop words", async () => {
+    const tmpAudit = path.join(process.cwd(), "logs", "test-voice-lock-audit.jsonl");
+    const tmpPrefs = path.join(process.cwd(), "logs", "test-voice-lock-llm-prefs.json");
+    let releaseRunner!: () => void;
+    let runnerEntered!: () => void;
+    const enteredPromise = new Promise<void>((r) => { runnerEntered = r; });
+    const mockRunner: DesktopRunner = {
+      async run(command, _args = [], opts) {
+        if (command === "list-windows") {
+          runnerEntered();
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 4000);
+            releaseRunner = () => { clearTimeout(timer); resolve(); };
+            opts?.signal?.addEventListener("abort", () => { clearTimeout(timer); resolve(); }, { once: true });
+          });
+          return { ok: true, command, data: [] };
+        }
+        return { ok: true, command, data: {} };
+      },
+    };
+    fs.writeFileSync(tmpPrefs, JSON.stringify({
+      channel: "custom",
+      custom: {
+        protocol: "openai",
+        baseUrl: "http://127.0.0.1:9/v1",
+        model: "mock-lock",
+        visionModel: "mock-lock",
+        apiKey: "sk-mock-local-key-123456",
+      },
+    }), "utf8");
+    const handle = await createShellServer({
+      port: 0,
+      auditLogPath: tmpAudit,
+      llmPrefsPath: tmpPrefs,
+      runner: mockRunner,
+    });
+    try {
+      const firstPromise = fetch(`${handle.url}/api/session/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "live", prompt: "打开计算器" }),
+      }).then((r) => r.json());
+
+      await enteredPromise;
+
+      // Ambient voice prompt while active must be ignored without aborting first task
+      const ambient = await fetch(`${handle.url}/api/session/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "live", fromVoice: true, prompt: "在QQ随便点一下" }),
+      }).then((r) => r.json()) as { ignored?: boolean; error?: string };
+      assert.equal(ambient.ignored, true);
+      assert.equal(ambient.error, "TASK_IN_FLIGHT");
+
+      // Voice stop word MUST still cancel immediately
+      const stopRes = await fetch(`${handle.url}/api/session/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "live", fromVoice: true, prompt: "停止" }),
+      }).then((r) => r.json()) as { ok?: boolean; cancelled?: boolean };
+      assert.equal(stopRes.ok, true);
+      assert.equal(stopRes.cancelled, true);
+
+      releaseRunner?.();
+      await firstPromise;
+    } finally {
+      await handle.close();
+      fs.rmSync(tmpAudit, { force: true });
+      fs.rmSync(tmpPrefs, { force: true });
     }
   });
 });

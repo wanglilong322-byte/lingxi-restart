@@ -51,6 +51,8 @@ export interface SpeculativeStep1Plan {
   model: string;
   captureMode: "window" | "screen";
   bounds: ScreenBounds;
+  imgWidth: number;
+  imgHeight: number;
   windowId?: string;
   rawContent: string;
   vlmMs: number;
@@ -87,6 +89,7 @@ export interface CuaLoopOptions {
   vlmTimeoutMs?: number;
   compressJpeg?: boolean;
   windowCapture?: boolean;
+  coordSpace?: "pixel" | "norm1000";
   jpegWorker?: PersistentJpegWorker;
   macroCache?: CuaMacroCache;
   speculativeStep1?: SpeculativeStep1Plan;
@@ -134,6 +137,22 @@ export function mapNormalizedToScreenCoords(
     x: Math.max(minX, Math.min(maxX, x)),
     y: Math.max(minY, Math.min(maxY, y)),
   };
+}
+
+export function mapImagePixelToScreenCoords(
+  imgX: number,
+  imgY: number,
+  imgWidth: number,
+  imgHeight: number,
+  bounds: ScreenBounds,
+): { x: number; y: number } {
+  const iw = Number.isFinite(imgWidth) && imgWidth > 1 ? imgWidth : 1;
+  const ih = Number.isFinite(imgHeight) && imgHeight > 1 ? imgHeight : 1;
+  const px = Number.isFinite(imgX) ? imgX : 0;
+  const py = Number.isFinite(imgY) ? imgY : 0;
+  const normX = (px / Math.max(1, iw - 1)) * 1000;
+  const normY = (py / Math.max(1, ih - 1)) * 1000;
+  return mapNormalizedToScreenCoords(normX, normY, bounds);
 }
 
 export function computeWindowCaptureBounds(
@@ -671,23 +690,40 @@ export function buildCuaStepPrompt(
   prompt: string,
   steps: CuaStepRecord[],
   captureMode: "window" | "screen",
+  imgWidth = 1000,
+  imgHeight = 1000,
+  coordSpace: "pixel" | "norm1000" = "pixel",
 ): string {
-  const scopeLine =
-    captureMode === "window"
-      ? "当前画面为目标应用窗口截图（坐标仍按本图左上(0,0)到右下(1000,1000)）。"
-      : "当前画面为全屏截图（坐标按左上(0,0)到右下(1000,1000)）。";
+  const scopeLabel = captureMode === "window" ? "目标应用窗口" : "全屏";
+  const iw = Math.max(1, Math.round(imgWidth));
+  const ih = Math.max(1, Math.round(imgHeight));
+  const scopeLines =
+    coordSpace === "pixel"
+      ? [
+          `当前画面为${scopeLabel}截图，图像实际尺寸为 ${iw}x${ih} 像素（左上(0,0)到右下(${iw},${ih})）。红十字是上次点击落点。`,
+          `画面顶部(x)与左侧(y)标有真实像素刻度，红十字旁标有上次点击像素坐标。请直接输出本图真实像素坐标 x∈[0,${iw}]、y∈[0,${ih}]（严禁缩放成0~1000）。`,
+        ]
+      : [
+          `当前画面为${scopeLabel}截图（坐标仍按本图左上(0,0)到右下(1000,1000)）。红十字是上次点击落点。`,
+          "画面顶部(x)与左侧(y)标有 0~1000 坐标刻度线，红十字旁标有上次点击坐标。",
+        ];
+  const ex = coordSpace === "pixel" ? Math.round(iw * 0.65) : 650;
+  const ey = coordSpace === "pixel" ? Math.round(ih * 0.85) : 850;
   return [
     `任务：${prompt}`,
     `已执行：\n${formatRecentSteps(steps)}`,
-    `${scopeLine}红十字是上次点击落点。`,
-    "严格只输出1行JSON（不要markdown），仅限以下动作：",
-    '{"action":"launch","app":"notepad","reason":"..."}',
-    '{"action":"click","x":500,"y":500,"reason":"..."}',
-    '{"action":"double_click","x":500,"y":500,"reason":"..."}',
-    '{"action":"type","text":"...","x":500,"y":500,"enter":false,"reason":"..."}',
-    '{"action":"key","key":"ctrl+a","reason":"..."}',
-    '{"action":"wait","ms":800,"reason":"..."}',
-    '{"action":"done","summary":"..."}',
+    ...scopeLines,
+    "严格只输出1行JSON（不要markdown），必须先在 locate 中对照顶部x和左侧y刻度读出参照物与目标精确坐标，再输出 action 和坐标：",
+    '{"locate":"需打开应用","action":"launch","app":"notepad"}',
+    `{"locate":"目标在x=${ex}、参照刻度下方y=${ey}","action":"click","x":${ex},"y":${ey}}`,
+    `{"locate":"...","action":"double_click","x":${Math.round(iw * 0.5)},"y":${Math.round(ih * 0.5)}}`,
+    `{"locate":"输入框在工具栏刻度下方空白处，x=${ex},y=${ey}","action":"type","text":"...","x":${ex},"y":${ey},"enter":false}`,
+    '{"locate":"...","action":"key","key":"ctrl+a"}',
+    '{"locate":"...","action":"wait","ms":800}',
+    '{"locate":"最新截图已确认达成","action":"done","summary":"..."}',
+    ...(steps.length > 0
+      ? ["若红十字未点中目标，请先在 locate 对比红十字坐标与目标刻度偏差后再修正，严禁照抄同一失败坐标。"]
+      : []),
     "提醒：若目标软件不在画面上，优先用 launch 唤起，不要反复点击桌面或任务栏图标。",
     "发送消息规范：聊天输入框在窗口最底部（发送按钮正上方空白处），不要点到上方历史消息区或顶部搜索栏；首次输入文字请用 enter:false，下一帧截图亲眼确认文字已出现在底部输入框后，再点击发送按钮或按回车。",
     "严禁幻觉报done：只有当前最新截图里亲眼看到目标已真正达成（例如聊天记录最底部已出现刚发出的消息气泡），才允许输出 done！若未看到，请根据红十字落点调整坐标重试。",
@@ -1053,18 +1089,23 @@ export async function runCuaDesktopLoop(
     }
   }
 
+  const coordSpace = options.coordSpace ?? "pixel";
   let shouldRefreshActiveWin = false;
   for (let stepIdx = 1; stepIdx <= maxSteps; stepIdx += 1) {
     if (isUserAbort(signal)) return abortResult();
     if (isDeadlineExceeded()) return timeoutResult();
 
     let cachedBounds: ScreenBounds;
+    let stepImgWidth = 1000;
+    let stepImgHeight = 1000;
     let rawContent = "";
     let vlmMs = 0;
 
     if (stepIdx === 1 && options.speculativeStep1) {
       const spec = options.speculativeStep1;
       cachedBounds = spec.bounds;
+      stepImgWidth = spec.imgWidth || 1000;
+      stepImgHeight = spec.imgHeight || 1000;
       lastCaptureMode = spec.captureMode;
       rawContent = spec.rawContent;
       vlmMs = spec.vlmMs;
@@ -1162,6 +1203,10 @@ export async function runCuaDesktopLoop(
             }
           : null;
 
+      const rawDims = readPngDimensions(pngBuf);
+      stepImgWidth = rawDims?.width ?? cachedBounds.width;
+      stepImgHeight = rawDims?.height ?? cachedBounds.height;
+
       let imgBuf = pngBuf;
       let imgMime: "image/jpeg" | "image/png" = "image/png";
       if (process.platform === "win32" && options.compressJpeg !== false && pngBuf.length > 20_000) {
@@ -1170,6 +1215,7 @@ export async function runCuaDesktopLoop(
           maxWidth: 1280,
           quality: 75,
           crosshair: crosshairNorm,
+          grid: true,
           signal: runSignal,
           timeoutMs: Math.max(500, Math.min(4000, remainingMs())),
         });
@@ -1177,9 +1223,13 @@ export async function runCuaDesktopLoop(
         if (isDeadlineExceeded()) return timeoutResult();
         imgBuf = compressed.buf;
         imgMime = compressed.mime;
+        if (compressed.width && compressed.height) {
+          stepImgWidth = compressed.width;
+          stepImgHeight = compressed.height;
+        }
       }
 
-      const vlmPrompt = buildCuaStepPrompt(prompt, steps, stepCaptureMode);
+      const vlmPrompt = buildCuaStepPrompt(prompt, steps, stepCaptureMode, stepImgWidth, stepImgHeight, coordSpace);
 
       const vlmT0 = Date.now();
       try {
@@ -1224,7 +1274,12 @@ export async function runCuaDesktopLoop(
     if (isDeadlineExceeded()) return timeoutResult();
     const parsed = parseJsonObject(rawContent);
     const action = typeof parsed?.action === "string" ? parsed.action.trim().toLowerCase() : "";
-    const reason = typeof parsed?.reason === "string" ? parsed.reason.trim() : undefined;
+    const reason =
+      typeof parsed?.reason === "string" && parsed.reason.trim()
+        ? parsed.reason.trim()
+        : typeof parsed?.locate === "string" && parsed.locate.trim()
+          ? parsed.locate.trim()
+          : undefined;
     if (!parsed || !action) {
       steps.push({ step: stepIdx, action: "parse", ok: false, error: "INVALID_JSON", vlmMs, actionMs: 0 });
       consecutiveErrors += 1;
@@ -1355,6 +1410,11 @@ export async function runCuaDesktopLoop(
       continue;
     }
 
+    const mapCoord = (cx: number, cy: number) =>
+      coordSpace === "norm1000"
+        ? mapNormalizedToScreenCoords(cx, cy, cachedBounds)
+        : mapImagePixelToScreenCoords(cx, cy, stepImgWidth, stepImgHeight, cachedBounds);
+
     if (action === "click" || action === "double_click") {
       const normX = Number(parsed.x);
       const normY = Number(parsed.y);
@@ -1366,7 +1426,7 @@ export async function runCuaDesktopLoop(
         }
         continue;
       }
-      const { x: px, y: py } = mapNormalizedToScreenCoords(normX, normY, cachedBounds);
+      const { x: px, y: py } = mapCoord(normX, normY);
       const nearCount = clickCoords.filter((c) => Math.hypot(c.x - px, c.y - py) <= 12).length;
       if (nearCount >= 2) {
         return {
@@ -1419,7 +1479,7 @@ export async function runCuaDesktopLoop(
       let failedStatus: { ok: boolean; blocked?: boolean; aborted?: boolean; error?: string } | null = null;
 
       if (hasCoords) {
-        const mapped = mapNormalizedToScreenCoords(Number(parsed.x), Number(parsed.y), cachedBounds);
+        const mapped = mapCoord(Number(parsed.x), Number(parsed.y));
         px = mapped.x;
         py = mapped.y;
         const nearCount = clickCoords.filter((c) => Math.hypot(c.x - px!, c.y - py!) <= 12).length;

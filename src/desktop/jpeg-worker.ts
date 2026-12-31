@@ -9,6 +9,7 @@ export interface JpegCompressOptions {
   maxWidth?: number;
   quality?: number;
   crosshair?: JpegCrosshair | null;
+  grid?: boolean;
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -32,7 +33,7 @@ interface PendingJob {
   resolve: (res: JpegCompressResult) => void;
 }
 
-// Pipe-delimited protocol: maxWidth|quality|cx|cy|pngBase64 (avoids PS 5.1 ConvertFrom-Json size caps & overhead)
+// Pipe-delimited protocol: maxWidth|quality|cx|cy|gridFlag|pngBase64 (avoids PS 5.1 ConvertFrom-Json size caps & overhead)
 const PS_WORKER_SCRIPT = [
   "Add-Type -AssemblyName System.Drawing",
   "$codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq 'image/jpeg' } | Select-Object -First 1",
@@ -40,13 +41,14 @@ const PS_WORKER_SCRIPT = [
   "  if ($line -eq '__EXIT__') { break }",
   "  if ($line.Length -eq 0) { continue }",
   "  try {",
-  "    $parts = $line.Split('|', 5)",
-  "    if ($parts.Length -lt 5) { [Console]::Out.WriteLine('ERR|BAD_ARGS'); [Console]::Out.Flush(); continue }",
+  "    $parts = $line.Split('|', 6)",
+  "    if ($parts.Length -lt 6) { [Console]::Out.WriteLine('ERR|BAD_ARGS'); [Console]::Out.Flush(); continue }",
   "    $maxW = [int]$parts[0]",
   "    $qual = [int64]$parts[1]",
   "    $cxStr = $parts[2]",
   "    $cyStr = $parts[3]",
-  "    $pngBytes = [Convert]::FromBase64String($parts[4])",
+  "    $gridFlag = $parts[4]",
+  "    $pngBytes = [Convert]::FromBase64String($parts[5])",
   "    $inMs = New-Object System.IO.MemoryStream(,$pngBytes)",
   "    $img = [System.Drawing.Image]::FromStream($inMs)",
   "    $nw = [Math]::Min($maxW, $img.Width)",
@@ -57,6 +59,23 @@ const PS_WORKER_SCRIPT = [
   "    $g = [System.Drawing.Graphics]::FromImage($bmp)",
   "    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic",
   "    $g.DrawImage($img, 0, 0, $nw, $nh)",
+  "    if ($gridFlag -eq '1') {",
+  "      $gridPen = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(48, 0, 180, 255), 1)",
+  "      $badgeBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(195, 15, 23, 42))",
+  "      $txtBrush = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)",
+  "      $lblFont = New-Object System.Drawing.Font('Arial', 9, [System.Drawing.FontStyle]::Bold)",
+  "      for ($gx = 100; $gx -le ($nw - 40); $gx += 100) {",
+  "        $g.DrawLine($gridPen, $gx, 0, $gx, $nh)",
+  "        $g.FillRectangle($badgeBrush, [Math]::Max(0, $gx - 17), 2, 34, 15)",
+  "        $g.DrawString([string]$gx, $lblFont, $txtBrush, [float][Math]::Max(0, $gx - 16), [float]2)",
+  "      }",
+  "      for ($gy = 100; $gy -le ($nh - 25); $gy += 100) {",
+  "        $g.DrawLine($gridPen, 0, $gy, $nw, $gy)",
+  "        $g.FillRectangle($badgeBrush, 2, [Math]::Max(0, $gy - 8), 34, 15)",
+  "        $g.DrawString([string]$gy, $lblFont, $txtBrush, [float]3, [float][Math]::Max(0, $gy - 8))",
+  "      }",
+  "      $lblFont.Dispose(); $txtBrush.Dispose(); $badgeBrush.Dispose(); $gridPen.Dispose()",
+  "    }",
   "    if ($cxStr -ne '' -and $cyStr -ne '') {",
   "      $cx = [int]([Math]::Round([double]$cxStr * $nw))",
   "      $cy = [int]([Math]::Round([double]$cyStr * $nh))",
@@ -64,6 +83,17 @@ const PS_WORKER_SCRIPT = [
   "      $g.DrawEllipse($pen, $cx - 12, $cy - 12, 24, 24)",
   "      $g.DrawLine($pen, $cx - 18, $cy, $cx + 18, $cy)",
   "      $g.DrawLine($pen, $cx, $cy - 18, $cx, $cy + 18)",
+  "      if ($gridFlag -eq '1') {",
+  "        $chLbl = $cx.ToString() + ',' + $cy.ToString()",
+  "        $chBg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::FromArgb(210, 185, 28, 28))",
+  "        $chFg = New-Object System.Drawing.SolidBrush([System.Drawing.Color]::White)",
+  "        $chFont = New-Object System.Drawing.Font('Arial', 9, [System.Drawing.FontStyle]::Bold)",
+  "        $lx = [Math]::Min([Math]::Max(0, $cx + 14), [Math]::Max(0, $nw - 64))",
+  "        $ly = [Math]::Max(0, $cy - 22)",
+  "        $g.FillRectangle($chBg, $lx, $ly, 60, 15)",
+  "        $g.DrawString($chLbl, $chFont, $chFg, [float]($lx + 2), [float]($ly + 1))",
+  "        $chFont.Dispose(); $chFg.Dispose(); $chBg.Dispose()",
+  "      }",
   "      $pen.Dispose()",
   "    }",
   "    $ep = New-Object System.Drawing.Imaging.EncoderParameters(1)",
@@ -351,7 +381,8 @@ export class PersistentJpegWorker {
       ch && Number.isFinite(ch.nx) && Number.isFinite(ch.ny)
         ? Math.max(0, Math.min(1, ch.ny)).toFixed(6)
         : "";
-    const line = `${maxWidth}|${quality}|${cxStr}|${cyStr}|${pngBuf.toString("base64")}`;
+    const gridFlag = options.grid ? "1" : "0";
+    const line = `${maxWidth}|${quality}|${cxStr}|${cyStr}|${gridFlag}|${pngBuf.toString("base64")}`;
 
     return new Promise<JpegCompressResult>((resolve) => {
       this.queue.push({

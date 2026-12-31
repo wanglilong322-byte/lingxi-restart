@@ -100,6 +100,7 @@ let lastEscAt = 0;
 let isHoveringIsland = false;
 let activePromptController = null;
 let promptInFlight = false;
+let serverTaskActive = false;
 let takeoverCooldownUntil = 0;
 let lastVoiceSubmittedText = "";
 let lastVoiceSubmittedAt = 0;
@@ -300,7 +301,7 @@ function applyPreemptive(enabled) {
 
 function triggerL1Prewarm(text) {
   const clean = String(text ?? "").trim();
-  if (clean.length < 2 || promptInFlight || Date.now() < takeoverCooldownUntil) return;
+  if (clean.length < 2 || promptInFlight || serverTaskActive || Date.now() < takeoverCooldownUntil) return;
   const now = Date.now();
   if (clean === lastPrewarmText && now - lastPrewarmAt < 4000) return;
   if (now - lastPrewarmAt < 1500 && clean.length - lastPrewarmText.length < 4) return;
@@ -318,6 +319,7 @@ function triggerL2Speculation(text) {
   if (
     !preemptiveEnabled ||
     promptInFlight ||
+    serverTaskActive ||
     Date.now() < takeoverCooldownUntil ||
     clean.length < 4 ||
     VOICE_STOP_RE.test(clean)
@@ -740,7 +742,8 @@ function connectSse() {
   es.addEventListener("ai_task_state", (ev) => {
     try {
       const payload = JSON.parse(ev.data);
-      nativeApi?.setAiTaskState?.(Boolean(payload.active));
+      serverTaskActive = Boolean(payload.active);
+      nativeApi?.setAiTaskState?.(serverTaskActive);
     } catch {
       // Ignore
     }
@@ -976,7 +979,7 @@ async function commitVoiceTranscript({ stopMic = false } = {}) {
     return;
   }
   // Do NOT let ambient speech abort or restart an already-running desktop task
-  if (promptInFlight) {
+  if (promptInFlight || serverTaskActive) {
     cancelSpeculation("prompt_in_flight");
     return;
   }
@@ -1017,6 +1020,7 @@ function scheduleVoiceAutoExec() {
   if (
     preemptiveEnabled &&
     !promptInFlight &&
+    !serverTaskActive &&
     Date.now() >= takeoverCooldownUntil &&
     !VOICE_STOP_RE.test(text) &&
     text.length >= 4

@@ -52,6 +52,7 @@ const { createMouseTakeoverGuard, TAKEOVER_DISTANCE_PX, AI_ACTION_GRACE_MS } = r
     isActive: () => boolean;
     setAiActive: (active: boolean, pt: { x: number; y: number } | null, now?: number) => void;
     notifyAiAction: (pt: { x: number; y: number } | null, now?: number) => void;
+    reportPhysicalHumanMove: (pt: { x: number; y: number }, now?: number) => { triggered: boolean; distance: number };
     sampleCursor: (pt: { x: number; y: number }, now?: number) => { triggered: boolean; distance: number };
   };
 };
@@ -483,6 +484,7 @@ describe(`Stage A Property-Based Tests (seed=${SEED})`, () => {
             },
             maxSteps: 6,
             compressJpeg: false,
+            coordSpace: "norm1000",
           });
           assert.equal(res.ok, false);
           assert.equal(res.circuitBroken, true);
@@ -1004,5 +1006,47 @@ describe(`Stage A Property-Based Tests (seed=${SEED})`, () => {
       }
     }
     specGate.cancel("server_shutdown");
+  });
+
+  it("P18 (HW Takeover): reportPhysicalHumanMove ignores AI jumps & jitter, triggers once on physical move >= 48px even inside grace window", () => {
+    forAll(
+      "P18-hw-mouse-takeover",
+      400,
+      (rng) => ({
+        startX: randInt(rng, 0, 1920),
+        startY: randInt(rng, 0, 1080),
+        aiJumpX: randInt(rng, 0, 1920),
+        aiJumpY: randInt(rng, 0, 1080),
+        jitterDx: randInt(rng, -20, 20),
+        jitterDy: randInt(rng, -20, 20),
+        humanDx: randInt(rng, TAKEOVER_DISTANCE_PX, 300) * (rng() < 0.5 ? -1 : 1),
+        humanDy: randInt(rng, 0, 150) * (rng() < 0.5 ? -1 : 1),
+      }),
+      ({ startX, startY, aiJumpX, aiJumpY, jitterDx, jitterDy, humanDx, humanDy }) => {
+        const guard = createMouseTakeoverGuard({
+          thresholdPx: TAKEOVER_DISTANCE_PX,
+          aiGraceMs: AI_ACTION_GRACE_MS,
+        });
+        const t = 1000;
+        guard.setAiActive(true, { x: startX, y: startY }, t);
+        // Arbitrary huge AI jump during task must never arm or trip physical human detector
+        guard.notifyAiAction({ x: aiJumpX, y: aiJumpY }, t + 10);
+        // First physical human event sets humanAnchor cleanly without false trigger
+        const first = guard.reportPhysicalHumanMove({ x: startX, y: startY }, t + 20);
+        assert.equal(first.triggered, false);
+        // Another AI jump must NOT shift humanAnchor or trigger
+        guard.notifyAiAction({ x: (aiJumpX + 900) % 1920, y: (aiJumpY + 500) % 1080 }, t + 30);
+        // Small human jitter stays below threshold
+        const jitter = guard.reportPhysicalHumanMove({ x: startX + jitterDx, y: startY + jitterDy }, t + 40);
+        assert.equal(jitter.triggered, false);
+        // Deliberate physical move >= 48px triggers IMMEDIATELY even inside AI_ACTION_GRACE_MS
+        const human = guard.reportPhysicalHumanMove({ x: startX + humanDx, y: startY + humanDy }, t + 50);
+        assert.equal(human.triggered, true);
+        assert.equal(guard.isActive(), false);
+        // Does not re-fire
+        assert.equal(guard.reportPhysicalHumanMove({ x: startX + humanDx + 400, y: startY + humanDy + 400 }, t + 60).triggered, false);
+      },
+      1801,
+    );
   });
 });

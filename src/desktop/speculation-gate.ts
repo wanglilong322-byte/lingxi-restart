@@ -303,21 +303,29 @@ export class SpeculationGate {
           captureMode = "screen";
         }
 
+        const rawDims = readPngDimensions(pngBuf);
+        let sentImgWidth = rawDims?.width ?? bounds!.width;
+        let sentImgHeight = rawDims?.height ?? bounds!.height;
         let imgBuf = pngBuf;
         let imgMime: "image/jpeg" | "image/png" = "image/png";
         if (process.platform === "win32" && deps.compressJpeg !== false && pngBuf.length > 20_000 && deps.jpegWorker) {
           const compressed = await deps.jpegWorker.compress(pngBuf, {
             maxWidth: 1280,
             quality: 75,
+            grid: true,
             signal,
             timeoutMs: 4000,
           });
           if (signal.aborted) return null;
           imgBuf = compressed.buf;
           imgMime = compressed.mime;
+          if (compressed.width && compressed.height) {
+            sentImgWidth = compressed.width;
+            sentImgHeight = compressed.height;
+          }
         }
 
-        const vlmPrompt = buildCuaStepPrompt(promptNormalized, [], captureMode);
+        const vlmPrompt = buildCuaStepPrompt(promptNormalized, [], captureMode, sentImgWidth, sentImgHeight, "pixel");
         const vlmT0 = Date.now();
         const vlmOut = await callCuaVisionModel(
           deps.llmConfig,
@@ -342,6 +350,8 @@ export class SpeculationGate {
           model,
           captureMode,
           bounds: bounds!,
+          imgWidth: sentImgWidth,
+          imgHeight: sentImgHeight,
           ...(windowId ? { windowId } : {}),
           rawContent: vlmOut.content,
           vlmMs,

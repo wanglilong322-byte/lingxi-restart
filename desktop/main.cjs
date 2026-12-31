@@ -21,10 +21,35 @@ const {
   AI_ACTION_GRACE_MS,
   createMouseTakeoverGuard,
 } = require("./takeover-guard.cjs");
+const { createWinMouseHook } = require("./win-mouse-hook.cjs");
 
 const takeoverGuard = createMouseTakeoverGuard({
   thresholdPx: TAKEOVER_DISTANCE_PX,
   aiGraceMs: AI_ACTION_GRACE_MS,
+});
+
+function triggerMouseTakeover(distance, source = "poll-fallback") {
+  console.log(`[Lingxi Native] USER_MOUSE_TAKEOVER dist=${distance}px (source=${source}) -> yielding control silently`);
+  postInterruptToServer("user_mouse_takeover");
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    sendHostCommand({ type: "mouse-takeover", distance });
+  }
+}
+
+const winMouseHook = createWinMouseHook({
+  onReady: () => {
+    console.log("[Lingxi Native] WIN_MOUSE_HOOK_READY (LLMHF_INJECTED hardware guard active)");
+  },
+  onError: (err) => {
+    console.warn(`[Lingxi Native] WIN_MOUSE_HOOK_ERR ${err instanceof Error ? err.message : String(err)}`);
+  },
+  onHumanMove: (pt) => {
+    if (!takeoverGuard.isActive()) return;
+    const check = takeoverGuard.reportPhysicalHumanMove(pt, Date.now());
+    if (check.triggered) {
+      triggerMouseTakeover(check.distance, "hw-hook");
+    }
+  },
 });
 
 const PROJECT_ROOT = path.resolve(__dirname, "..");
@@ -129,14 +154,12 @@ function postInterruptToServer(reason) {
 
 function evaluateCursorHit() {
   const pt = screen.getCursorScreenPoint();
-  if (takeoverGuard.isActive()) {
+  // When the kernel WH_MOUSE_LL hook is active, only LLMHF_INJECTED==0 hardware events
+  // trigger takeover — polling stays strictly as a fallback so AI moves never self-abort.
+  if (!winMouseHook.isReady() && takeoverGuard.isActive()) {
     const check = takeoverGuard.sampleCursor(pt, Date.now());
     if (check.triggered) {
-      console.log(`[Lingxi Native] USER_MOUSE_TAKEOVER dist=${check.distance}px -> yielding control silently`);
-      postInterruptToServer("user_mouse_takeover");
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        sendHostCommand({ type: "mouse-takeover", distance: check.distance });
-      }
+      triggerMouseTakeover(check.distance, "poll-fallback");
     }
   }
   const pad = 6;
@@ -855,6 +878,7 @@ if (!gotLock && smokeExitMs === null) {
     createWindow();
     createSubtitleWindow();
     createTray();
+    winMouseHook.start();
 
     const { HOTKEY_DEBOUNCE_MS, createDebounceGuard } = require("./hotkey-guard.cjs");
     const shouldToggle = createDebounceGuard(HOTKEY_DEBOUNCE_MS);
@@ -905,10 +929,12 @@ if (!gotLock && smokeExitMs === null) {
 
   app.on("will-quit", () => {
     globalShortcut.unregisterAll();
+    winMouseHook.stop();
   });
 
   app.on("before-quit", () => {
     stopHitTracker();
+    winMouseHook.stop();
     if (serverChild && !serverChild.killed && serverChild.exitCode === null) {
       serverChild.kill("SIGTERM");
     }

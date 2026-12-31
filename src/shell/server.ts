@@ -1451,7 +1451,35 @@ export async function createShellServer(
           const startedAt = Date.now();
           const fromVoice = body.fromVoice === true;
           const normPrompt = promptText.trim().replace(/\s+/g, " ");
+          const fastIntent = parseFastDesktopIntent(promptText);
+          if (fastIntent?.kind === "cancel") {
+            const { flushed } = await flushInterruptPipeline("voice_cancel");
+            sendJson(res, 200, {
+              ok: true,
+              mode,
+              fastPath: true,
+              cancelled: true,
+              flushed,
+              durationMs: Date.now() - startedAt,
+              assistantText: "已停止当前任务。",
+              toolEvents: [],
+            });
+            return;
+          }
           if (fromVoice) {
+            if (activeLiveAbort !== null) {
+              sendJson(res, 200, {
+                ok: false,
+                aborted: true,
+                ignored: true,
+                error: "TASK_IN_FLIGHT",
+                mode,
+                durationMs: Date.now() - startedAt,
+                assistantText: "",
+                toolEvents: [],
+              });
+              return;
+            }
             if (Date.now() - lastTakeoverAt < 4000) {
               sendJson(res, 200, {
                 ok: false,
@@ -1479,21 +1507,6 @@ export async function createShellServer(
               return;
             }
             lastVoicePrompt = { text: normPrompt, at: Date.now() };
-          }
-          const fastIntent = parseFastDesktopIntent(promptText);
-          if (fastIntent?.kind === "cancel") {
-            const { flushed } = await flushInterruptPipeline("voice_cancel");
-            sendJson(res, 200, {
-              ok: true,
-              mode,
-              fastPath: true,
-              cancelled: true,
-              flushed,
-              durationMs: Date.now() - startedAt,
-              assistantText: "已停止当前任务。",
-              toolEvents: [],
-            });
-            return;
           }
 
           // Preempt any stale in-flight or queued live prompt immediately so new commands never queue behind stuck runs
