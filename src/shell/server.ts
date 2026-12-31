@@ -5,6 +5,7 @@ import path from "node:path";
 import { WebSocketServer } from "ws";
 import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
+import { executeFastDesktopIntent, parseFastDesktopIntent } from "../desktop/fast-intent.ts";
 import { VisualGroundingSession } from "../desktop/visual-grounding.ts";
 import { LocalSenseVoiceEngine } from "../duplex/local-asr.ts";
 import {
@@ -539,7 +540,7 @@ export async function createShellServer(
 
   const buildDesktopPolicyPrompt = (): string => {
     const antiLoopRule =
-      "打开桌面软件直接调用 desktop_act(command='launch', args=['应用名'])（已自动解析 Windows 桌面/开始菜单快捷方式、中文应用名并可唤醒托盘窗口）；调用后只需 list-windows 一次核验。严禁盲目逐个 snapshot 无关窗口！若应用未找到或打开失败，最多重试一次或直接简短向用户说明原因，绝不反复轮询桌面其他软件。";
+      "打开桌面软件直接调用 desktop_act(command='launch', args=['应用名'])（已自动解析 Windows 桌面/开始菜单快捷方式、中文应用名并可唤醒托盘窗口）；调用后只需 list-windows 一次核验。如果用户只要求打开/启动某个软件，launch 成功或窗口已出现即可直接结束回复，严禁擅自截图或点击软件内的登录按钮、广告或弹窗。严禁盲目逐个 snapshot 无关窗口！若应用未找到或打开失败，最多重试一次或直接简短向用户说明原因，绝不反复轮询桌面其他软件。";
     if (gate.isFullDesktopControlEnabled()) {
       return `已开通全局桌面操控总授权，可直接对任意桌面窗口/应用执行 desktop_observe 和 desktop_act（含 launch、close-app、Alt+F4、click、double-click、right-click、type、set-value、press、scroll、focus-window、drag、mouse-click、screenshot、clipboard-set 等，物理键鼠操作可带 --headed），不要再要求用户手动添加窗口白名单；仅涉及密钥/密码、删除文档/文件（Delete/Shift+Delete）或高危系统命令（cmd/powershell/regedit/shutdown 等）才需二次确认。${antiLoopRule}`;
     }
@@ -644,6 +645,8 @@ export async function createShellServer(
 
   let warmLiveHarness: { key: string; harness: LingxiHarness; turnCount: number } | null = null;
   let warmLiveChain: Promise<void> = Promise.resolve();
+  let livePromptEpoch = 0;
+  let activeLiveAbort: AbortController | null = null;
   const disposeWarmLiveHarness = async (): Promise<void> => {
     const old = warmLiveHarness;
     warmLiveHarness = null;
@@ -945,7 +948,10 @@ export async function createShellServer(
       if (req.method === "POST" && pathname === "/api/duplex/interrupt") {
         const body = await readJsonBody(req);
         const reason = typeof body.reason === "string" ? body.reason : "user_barge_in";
+        livePromptEpoch += 1;
+        activeLiveAbort?.abort();
         const result = await duplexSlot.interrupt(reason);
+        duplexSlot.setPhase("idle", "interrupt_complete");
         sendJson(res, 200, { ok: true, interrupt: result, stats: duplexSlot.getStats() });
         return;
       }
@@ -1246,6 +1252,35 @@ export async function createShellServer(
 
         if (mode === "live") {
           const startedAt = Date.now();
+          const fastIntent = parseFastDesktopIntent(promptText);
+          if (fastIntent?.kind === "cancel") {
+            livePromptEpoch += 1;
+            activeLiveAbort?.abort();
+            await duplexSlot.interrupt("voice_cancel");
+            duplexSlot.setPhase("idle", "voice_cancel");
+            sendJson(res, 200, {
+              ok: true,
+              mode,
+              fastPath: true,
+              cancelled: true,
+              durationMs: Date.now() - startedAt,
+              assistantText: "已停止当前任务。",
+              toolEvents: [],
+            });
+            return;
+          }
+
+          const myEpoch = livePromptEpoch;
+          const reqAbort = new AbortController();
+          let clientDisconnected = false;
+          const onReqClose = () => {
+            if (!res.writableEnded) {
+              clientDisconnected = true;
+              reqAbort.abort();
+            }
+          };
+          req.on("close", onReqClose);
+
           let releaseLock!: () => void;
           const prev = warmLiveChain;
           warmLiveChain = new Promise<void>((resolve) => {
@@ -1253,6 +1288,46 @@ export async function createShellServer(
           });
           await prev;
           try {
+            if (myEpoch !== livePromptEpoch || clientDisconnected || reqAbort.signal.aborted) {
+              if (!res.writableEnded) {
+                sendJson(res, 200, {
+                  ok: false,
+                  aborted: true,
+                  error: "ABORTED",
+                  mode,
+                  durationMs: Date.now() - startedAt,
+                  assistantText: "",
+                  toolEvents: [],
+                });
+              }
+              return;
+            }
+
+            activeLiveAbort = reqAbort;
+            if (fastIntent) {
+              duplexSlot.setPhase("thinking", "fast_intent_started");
+              duplexSlot.bindAbortHandler(() => reqAbort.abort());
+              const fastResult = await executeFastDesktopIntent(fastIntent, {
+                gate,
+                runner: handRouter,
+                signal: reqAbort.signal,
+              });
+              duplexSlot.setPhase("idle", "fast_intent_finished");
+              if (!res.writableEnded) {
+                sendJson(res, 200, {
+                  ok: fastResult.ok,
+                  ...(fastResult.aborted ? { aborted: true, error: "ABORTED" } : {}),
+                  mode,
+                  fastPath: true,
+                  model: "fast-intent",
+                  durationMs: Date.now() - startedAt,
+                  assistantText: fastResult.assistantText,
+                  toolEvents: fastResult.toolEvents,
+                });
+              }
+              return;
+            }
+
             const key = `${llmConfig.provider}|${llmConfig.baseUrl ?? ""}|${llmConfig.model}|${gate.isFullDesktopControlEnabled()}`;
             if (!warmLiveHarness || warmLiveHarness.key !== key || warmLiveHarness.turnCount >= 16) {
               await disposeWarmLiveHarness();
@@ -1272,25 +1347,37 @@ export async function createShellServer(
             const active = warmLiveHarness.harness;
             warmLiveHarness.turnCount += 1;
             duplexSlot.setPhase("thinking", "prompt_started");
-            duplexSlot.bindAbortHandler(() => active.abort());
-            const result = await active.prompt(promptText);
-            duplexSlot.setPhase("idle", "prompt_finished");
-            sendJson(res, 200, {
-              ok: true,
-              mode,
-              model: llmConfig.model,
-              warmSession: warmLiveHarness.turnCount > 1,
-              turnIndex: warmLiveHarness.turnCount,
-              durationMs: Date.now() - startedAt,
-              ...(result.usage ? { usage: result.usage } : {}),
-              assistantText: result.assistantText,
-              toolEvents: result.toolEvents.map((e) => ({
-                toolName: e.toolName,
-                args: e.args,
-                isError: e.isError,
-              })),
+            duplexSlot.bindAbortHandler(() => {
+              reqAbort.abort();
+              return active.abort();
             });
+            const result = await active.prompt(promptText, { signal: reqAbort.signal });
+            duplexSlot.setPhase("idle", "prompt_finished");
+            if (!res.writableEnded) {
+              sendJson(res, 200, {
+                ok: !result.aborted && myEpoch === livePromptEpoch,
+                ...(result.aborted || myEpoch !== livePromptEpoch
+                  ? { aborted: true, error: "ABORTED" }
+                  : {}),
+                mode,
+                model: llmConfig.model,
+                warmSession: warmLiveHarness.turnCount > 1,
+                turnIndex: warmLiveHarness.turnCount,
+                durationMs: Date.now() - startedAt,
+                ...(result.usage ? { usage: result.usage } : {}),
+                assistantText: result.assistantText,
+                toolEvents: result.toolEvents.map((e) => ({
+                  toolName: e.toolName,
+                  args: e.args,
+                  isError: e.isError,
+                })),
+              });
+            }
           } finally {
+            req.off("close", onReqClose);
+            if (activeLiveAbort === reqAbort) {
+              activeLiveAbort = null;
+            }
             duplexSlot.bindAbortHandler(undefined);
             releaseLock();
           }

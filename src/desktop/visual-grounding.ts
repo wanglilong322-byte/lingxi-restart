@@ -287,6 +287,7 @@ export class VisualGroundingSession {
   async captureScreenshotForVision(
     runner: DesktopRunner,
     windowId?: string,
+    signal?: AbortSignal,
   ): Promise<{
     base64Png: string;
     bounds: ScreenBounds;
@@ -294,8 +295,18 @@ export class VisualGroundingSession {
     height: number;
     usedCrosshair: boolean;
   }> {
+    if (signal?.aborted) {
+      const err = new Error("ABORTED");
+      err.name = "AbortError";
+      throw err;
+    }
     const args = windowId ? ["--window-id", windowId] : ["--screen", "0"];
-    const env = await runner.run("screenshot", args);
+    const env = await runner.run("screenshot", args, signal ? { signal } : {});
+    if (signal?.aborted || env.aborted) {
+      const err = new Error("ABORTED");
+      err.name = "AbortError";
+      throw err;
+    }
     if (!env.ok || !env.data || typeof env.data !== "object") {
       throw new Error(env.error?.message || `SCREENSHOT_FAILED:${env.error?.code ?? "UNKNOWN"}`);
     }
@@ -314,7 +325,7 @@ export class VisualGroundingSession {
     let bounds: ScreenBounds = { x: 0, y: 0, width, height };
     if (windowId) {
       try {
-        const wins = await runner.run("list-windows", []);
+        const wins = await runner.run("list-windows", [], signal ? { signal } : {});
         if (wins.ok && Array.isArray(wins.data)) {
           const hit = (wins.data as Array<Record<string, unknown>>).find(
             (w) => String(w.id ?? "") === windowId,
@@ -337,7 +348,7 @@ export class VisualGroundingSession {
       }
     } else {
       try {
-        const displays = await runner.run("list-displays", []);
+        const displays = await runner.run("list-displays", [], signal ? { signal } : {});
         if (displays.ok && Array.isArray(displays.data)) {
           const list = displays.data as Array<Record<string, unknown>>;
           const primary = list.find((d) => d.is_primary === true) ?? list[0];
@@ -384,18 +395,27 @@ export class VisualGroundingSession {
     llmConfig: LlmConfig,
     base64Png: string,
     prompt: string,
+    signal?: AbortSignal,
   ): Promise<{ content: string; model: string }> {
+    if (signal?.aborted) {
+      const err = new Error("ABORTED");
+      err.name = "AbortError";
+      throw err;
+    }
     if (!llmConfig.baseUrl) {
       throw new Error("LLM_BASE_URL_MISSING");
     }
     const model = llmConfig.visionModel || llmConfig.model;
     const url = `${llmConfig.baseUrl.replace(/\/$/, "")}/chat/completions`;
+    const timeoutSig = AbortSignal.timeout(25_000);
+    const fetchSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
     const res = await fetch(url, {
       method: "POST",
       headers: {
         "Content-Type": "application/json",
         Authorization: `Bearer ${llmConfig.apiKey || "local-no-key"}`,
       },
+      signal: fetchSig,
       body: JSON.stringify({
         model,
         max_tokens: 2048,
@@ -430,8 +450,13 @@ export class VisualGroundingSession {
     windowId?: string;
     runner: DesktopRunner;
     llmConfig: LlmConfig;
+    signal?: AbortSignal;
   }): Promise<VisualLocateResult> {
-    const capture = await this.captureScreenshotForVision(params.runner, params.windowId);
+    const capture = await this.captureScreenshotForVision(
+      params.runner,
+      params.windowId,
+      params.signal,
+    );
     const prompt = [
       `你是一个精准的桌面视觉定位器。请在截图中找到目标元素：「${params.target}」。`,
       "坐标规范：左上角为 (0, 0)，右下角为 (1000, 1000)，x 和 y 为 0..1000 的整数，取目标元素的视觉中心点。",
@@ -449,6 +474,7 @@ export class VisualGroundingSession {
       params.llmConfig,
       capture.base64Png,
       prompt,
+      params.signal,
     );
     const parsed = parseJsonObject(content);
     if (!parsed) {
@@ -508,8 +534,13 @@ export class VisualGroundingSession {
     windowId?: string;
     runner: DesktopRunner;
     llmConfig: LlmConfig;
+    signal?: AbortSignal;
   }): Promise<VisualVerifyResult> {
-    const capture = await this.captureScreenshotForVision(params.runner, params.windowId);
+    const capture = await this.captureScreenshotForVision(
+      params.runner,
+      params.windowId,
+      params.signal,
+    );
     const prompt = [
       `你是一个严格的桌面视觉核验员。请根据截图客观判断以下期望是否真的达成：「${params.expectation}」。`,
       capture.usedCrosshair
@@ -525,6 +556,7 @@ export class VisualGroundingSession {
       params.llmConfig,
       capture.base64Png,
       prompt,
+      params.signal,
     );
     const parsed = parseJsonObject(content);
     if (!parsed) {

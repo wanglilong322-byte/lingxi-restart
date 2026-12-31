@@ -40,9 +40,15 @@ export interface DesktopExtensionOptions {
   gate: HardPermissionGate;
   runner: DesktopRunner;
   getLlmConfig?: () => LlmConfig | null;
+  getRunSignal?: () => AbortSignal | undefined;
   visualSession?: VisualGroundingSession;
   resultTools?: ResultToolPlugin[];
   onToolRegistered?: (name: string, toolDef: ToolDefinition<any, any, any>) => void;
+}
+
+function mergeAbortSignals(a?: AbortSignal, b?: AbortSignal): AbortSignal | undefined {
+  if (a && b) return AbortSignal.any([a, b]);
+  return a ?? b;
 }
 
 const DesktopObserveParams = Type.Object({
@@ -230,7 +236,7 @@ function formatGateResult(
 export function createDesktopExtension(
   options: DesktopExtensionOptions,
 ): ExtensionFactory {
-  const { gate, runner, getLlmConfig, visualSession, resultTools, onToolRegistered } = options;
+  const { gate, runner, getLlmConfig, getRunSignal, visualSession, resultTools, onToolRegistered } = options;
 
   return (pi: ExtensionAPI): void => {
     const observeTool: ToolDefinition<typeof DesktopObserveParams, DesktopToolDetails> = {
@@ -241,6 +247,7 @@ export function createDesktopExtension(
       parameters: DesktopObserveParams,
       annotations: { readOnlyHint: true },
       async execute(_toolCallId, params, signal) {
+        const effSignal = mergeAbortSignals(signal, getRunSignal?.());
         const { decision, result } = await gate.execute(
           {
             command: params.command,
@@ -249,7 +256,7 @@ export function createDesktopExtension(
             targetApp: params.targetApp,
             targetWindow: params.targetWindow,
             source: "pi:desktop_observe",
-            signal,
+            signal: effSignal,
           },
           runner,
         );
@@ -264,6 +271,7 @@ export function createDesktopExtension(
         "Gated Windows desktop action through HardPermissionGate. Prefer structured fields (x/y, windowId, key, targetRef, text, targetApp) over raw CLI flags — delivery flags (--headed/--force/--xy/--stdin) are auto-compiled after gate approval. For text input without a UIA @ref, use desktop_type_at(x, y, text).",
       parameters: DesktopActParams,
       async execute(_toolCallId, params, signal) {
+        const effSignal = mergeAbortSignals(signal, getRunSignal?.());
         const { decision, result } = await gate.execute(
           {
             command: params.command,
@@ -278,7 +286,7 @@ export function createDesktopExtension(
             text: params.text,
             confirmReason: params.confirmReason,
             source: "pi:desktop_act",
-            signal,
+            signal: effSignal,
           },
           runner,
         );
@@ -300,7 +308,8 @@ export function createDesktopExtension(
       parameters: DesktopScreenLocateParams,
       annotations: { readOnlyHint: true },
       async execute(_toolCallId, params, signal) {
-        if (signal?.aborted) {
+        const effSignal = mergeAbortSignals(signal, getRunSignal?.());
+        if (effSignal?.aborted) {
           return {
             content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, found: false, error: "ABORTED" }) }],
             details: {
@@ -335,7 +344,7 @@ export function createDesktopExtension(
         if (!decision.allowed) {
           return formatGateResult(decision, undefined);
         }
-        if (signal?.aborted) {
+        if (effSignal?.aborted) {
           return {
             content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, found: false, error: "ABORTED" }) }],
             details: { blocked: false, aborted: true, decision },
@@ -363,24 +372,27 @@ export function createDesktopExtension(
             ...(params.windowId ? { windowId: params.windowId } : {}),
             runner,
             llmConfig: llmCfg,
+            signal: effSignal,
           });
           return {
             content: [{ type: "text", text: JSON.stringify(located) }],
             details: { blocked: false, decision },
           };
         } catch (err) {
+          const isAbort = Boolean(effSignal?.aborted) || (err instanceof Error && err.name === "AbortError");
           return {
             content: [
               {
                 type: "text",
                 text: JSON.stringify({
                   ok: false,
+                  aborted: isAbort,
                   found: false,
-                  error: err instanceof Error ? err.message : String(err),
+                  error: isAbort ? "ABORTED" : (err instanceof Error ? err.message : String(err)),
                 }),
               },
             ],
-            details: { blocked: false, decision },
+            details: { blocked: false, ...(isAbort ? { aborted: true } : {}), decision },
           };
         }
       },
@@ -392,7 +404,8 @@ export function createDesktopExtension(
       description:
         "Ref-free coordinate click + Chinese UTF-8 clipboard paste (with --headed). Waits for real action completion receipts before each step and stops immediately on failure or abort. Use pressEnter=false first, call desktop_visual_verify to confirm text is in the right input box, then send.",
       parameters: DesktopTypeAtParams,
-      async execute(_toolCallId, params, signal) {
+      async execute(_toolCallId, params, rawSignal) {
+        const signal = mergeAbortSignals(rawSignal, getRunSignal?.());
         const px = Math.round(params.x);
         const py = Math.round(params.y);
         const receipts: Array<{ stage: string; receipt?: DesktopActionReceipt }> = [];
@@ -584,7 +597,8 @@ export function createDesktopExtension(
       parameters: DesktopVisualVerifyParams,
       annotations: { readOnlyHint: true },
       async execute(_toolCallId, params, signal) {
-        if (signal?.aborted) {
+        const effSignal = mergeAbortSignals(signal, getRunSignal?.());
+        if (effSignal?.aborted) {
           return {
             content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, verified: false, observed: "", error: "ABORTED" }) }],
             details: {
@@ -619,7 +633,7 @@ export function createDesktopExtension(
         if (!decision.allowed) {
           return formatGateResult(decision, undefined);
         }
-        if (signal?.aborted) {
+        if (effSignal?.aborted) {
           return {
             content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, verified: false, observed: "", error: "ABORTED" }) }],
             details: { blocked: false, aborted: true, decision },
@@ -648,25 +662,28 @@ export function createDesktopExtension(
             ...(params.windowId ? { windowId: params.windowId } : {}),
             runner,
             llmConfig: llmCfg,
+            signal: effSignal,
           });
           return {
             content: [{ type: "text", text: JSON.stringify(checked) }],
             details: { blocked: false, decision },
           };
         } catch (err) {
+          const isAbort = Boolean(effSignal?.aborted) || (err instanceof Error && err.name === "AbortError");
           return {
             content: [
               {
                 type: "text",
                 text: JSON.stringify({
                   ok: false,
+                  aborted: isAbort,
                   verified: false,
                   observed: "",
-                  error: err instanceof Error ? err.message : String(err),
+                  error: isAbort ? "ABORTED" : (err instanceof Error ? err.message : String(err)),
                 }),
               },
             ],
-            details: { blocked: false, decision },
+            details: { blocked: false, ...(isAbort ? { aborted: true } : {}), decision },
           };
         }
       },
@@ -687,7 +704,8 @@ export function createDesktopExtension(
       description:
         "Execute up to 10 sequential desktop commands in ONE turn (huge speedup & token savings). Supports real event waits (e.g. {command:'wait',args:['--window','记事本','--timeout','3000']} or '--event window-opened') and stops with zero trailing steps on abort. Every step still goes through HardPermissionGate.",
       parameters: DesktopBatchParams,
-      async execute(_toolCallId, params, signal) {
+      async execute(_toolCallId, params, rawSignal) {
+        const signal = mergeAbortSignals(rawSignal, getRunSignal?.());
         const stopOnError = params.stopOnError !== false;
         const steps = params.steps.slice(0, 10);
         const results: Array<Record<string, unknown>> = [];

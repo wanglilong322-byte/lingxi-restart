@@ -15,6 +15,10 @@ import {
   parseEnvelope,
 } from "../src/desktop/agent-desktop-client.ts";
 import {
+  executeFastDesktopIntent,
+  parseFastDesktopIntent,
+} from "../src/desktop/fast-intent.ts";
+import {
   annotateCrosshairOnPng,
   VisualGroundingSession,
 } from "../src/desktop/visual-grounding.ts";
@@ -960,6 +964,138 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
       assert.equal(waitRes.aborted, true);
       assert.equal(waitRes.error && typeof waitRes.error === "object" ? waitRes.error.code : undefined, "ABORTED");
       assert.equal(waitRes.receipt?.delivered, false);
+    }
+  });
+
+  it("Test 16: parseFastDesktopIntent matches single-step commands and defers multi-step prompts to LLM", () => {
+    assert.deepEqual(parseFastDesktopIntent("打开QQ"), {
+      kind: "launch",
+      appName: "QQ",
+      aliases: ["QQ", "QQNT", "腾讯QQ"],
+    });
+    assert.deepEqual(parseFastDesktopIntent("帮我打开一下记事本！"), {
+      kind: "launch",
+      appName: "notepad",
+      aliases: ["记事本", "notepad"],
+    });
+    assert.deepEqual(parseFastDesktopIntent("关闭记事本"), {
+      kind: "close",
+      appName: "notepad",
+      aliases: ["记事本", "notepad"],
+    });
+    assert.deepEqual(parseFastDesktopIntent("取消"), { kind: "cancel" });
+    assert.deepEqual(parseFastDesktopIntent("停一下！"), { kind: "cancel" });
+
+    assert.equal(parseFastDesktopIntent("打开记事本，在里面输入你好"), null);
+    assert.equal(parseFastDesktopIntent("打开QQ然后发消息给朋友"), null);
+    assert.equal(parseFastDesktopIntent("帮我写一段代码"), null);
+    assert.equal(parseFastDesktopIntent("打开不存在的神秘软件XYZ"), null);
+  });
+
+  it("Test 17: executeFastDesktopIntent focuses existing window, launches when closed, and stops cleanly on abort", async () => {
+    const calls: string[] = [];
+    const gate = new HardPermissionGate({
+      allowedApps: [],
+      allowedWindows: [],
+      allowedTier1Actions: ["click", "focus-window", "launch"],
+      fullDesktopControl: true,
+      auditLogPath: TEST_AUDIT_LOG,
+    });
+    const openRunner: DesktopRunner = {
+      async run(command, args = []) {
+        calls.push(`${command}:${args.join(" ")}`);
+        if (command === "list-windows") {
+          return {
+            ok: true,
+            command,
+            data: [{ id: "w-qq-1", title: "QQ", app_name: "QQ.exe" }],
+          };
+        }
+        return { ok: true, command, data: { focused: true } };
+      },
+    };
+    const focusRes = await executeFastDesktopIntent(
+      { kind: "launch", appName: "QQ", aliases: ["QQ", "QQNT"] },
+      { gate, runner: openRunner },
+    );
+    assert.equal(focusRes.ok, true);
+    assert.equal(focusRes.assistantText, "已切换到 QQ。");
+    assert.ok(calls.some((c) => c.startsWith("focus-window:")));
+    assert.equal(calls.some((c) => c.startsWith("launch:")), false);
+
+    const abortCalls: string[] = [];
+    const ac = new AbortController();
+    ac.abort();
+    const abortedRes = await executeFastDesktopIntent(
+      { kind: "launch", appName: "QQ", aliases: ["QQ"] },
+      {
+        gate,
+        runner: {
+          async run(command) {
+            abortCalls.push(command);
+            return { ok: true, command };
+          },
+        },
+        signal: ac.signal,
+      },
+    );
+    assert.equal(abortedRes.aborted, true);
+    assert.equal(abortCalls.length, 0);
+  });
+
+  it("Test 18: VisualGroundingSession aborts vision fetch immediately on AbortSignal", async () => {
+    let visionHit = false;
+    const server = http.createServer((_req, res) => {
+      visionHit = true;
+      setTimeout(() => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: '{"found":false}' } }] }));
+      }, 5000);
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const tinyPng = Buffer.from(
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+      "base64",
+    );
+    const runner: DesktopRunner = {
+      async run(command) {
+        if (command === "screenshot") {
+          return {
+            ok: true,
+            command,
+            data: { data: tinyPng.toString("base64"), width: 1, height: 1 },
+          };
+        }
+        return { ok: true, command, data: [] };
+      },
+    };
+    const vs = new VisualGroundingSession();
+    const ac = new AbortController();
+    const startedAt = Date.now();
+    setTimeout(() => ac.abort(), 80);
+    try {
+      await assert.rejects(() =>
+        vs.locateTargetOnScreen({
+          target: "输入框",
+          runner,
+          llmConfig: {
+            provider: "openai-compatible",
+            api: "openai-completions",
+            baseUrl: `http://127.0.0.1:${addr.port}`,
+            model: "mock-vision",
+            apiKey: "local-no-key",
+            thinkingLevel: "off",
+            source: "env",
+          },
+          signal: ac.signal,
+        }),
+      );
+      const elapsed = Date.now() - startedAt;
+      assert.equal(visionHit, true);
+      assert.ok(elapsed < 1500, `Expected vision fetch abort in <1500ms, got ${elapsed}ms`);
+    } finally {
+      server.close();
     }
   });
 });

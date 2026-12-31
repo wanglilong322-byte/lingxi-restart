@@ -34,6 +34,8 @@ const SUB_W = 680;
 const SUB_H = 148;
 const TOGGLE_HOTKEY = "CommandOrControl+Shift+L";
 const VOICE_HOTKEY = "Alt+Space";
+const STOP_HOTKEY = "CommandOrControl+Shift+X";
+const HOTKEY_DEBOUNCE_MS = 350;
 
 // Keep Electron cache isolated inside gitignored data/
 fs.mkdirSync(USER_DATA_DIR, { recursive: true });
@@ -65,6 +67,10 @@ let subSaveTimer = null;
 let hitTimer = null;
 let hotkeyRegistered = false;
 let voiceHotkeyRegistered = false;
+let stopHotkeyRegistered = false;
+let lastToggleAt = 0;
+let lastVoiceAt = 0;
+let lastStopAt = 0;
 
 function applyIgnoreMouse(nextIgnore) {
   const val = Boolean(nextIgnore);
@@ -366,6 +372,12 @@ function rebuildTrayMenu() {
         sendHostCommand({ type: "toggle-voice" });
       },
     },
+    {
+      label: "急停当前任务 (Ctrl+Shift+X)",
+      click: () => {
+        sendHostCommand({ type: "emergency-stop" });
+      },
+    },
     { type: "separator" },
     {
       label: "展开快捷面板",
@@ -467,6 +479,8 @@ function getEnvInfo() {
     hotkeyRegistered,
     voiceHotkey: VOICE_HOTKEY,
     voiceHotkeyRegistered,
+    stopHotkey: "Ctrl+Shift+X",
+    stopHotkeyRegistered,
   };
 }
 
@@ -785,6 +799,9 @@ if (!gotLock && smokeExitMs === null) {
     createTray();
 
     hotkeyRegistered = globalShortcut.register(TOGGLE_HOTKEY, () => {
+      const now = Date.now();
+      if (now - lastToggleAt < HOTKEY_DEBOUNCE_MS) return;
+      lastToggleAt = now;
       console.log(`[Lingxi Native] HOTKEY_TRIGGERED ${TOGGLE_HOTKEY}`);
       wakeIslandWindow();
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -794,12 +811,26 @@ if (!gotLock && smokeExitMs === null) {
     console.log(`[Lingxi Native] HOTKEY_REGISTER ${TOGGLE_HOTKEY} ok=${hotkeyRegistered}`);
 
     voiceHotkeyRegistered = globalShortcut.register(VOICE_HOTKEY, () => {
+      const now = Date.now();
+      if (now - lastVoiceAt < HOTKEY_DEBOUNCE_MS) return;
+      lastVoiceAt = now;
       console.log(`[Lingxi Native] VOICE_HOTKEY_TRIGGERED ${VOICE_HOTKEY}`);
       if (mainWindow && !mainWindow.isDestroyed()) {
         sendHostCommand({ type: "toggle-voice" });
       }
     });
     console.log(`[Lingxi Native] VOICE_HOTKEY_REGISTER ${VOICE_HOTKEY} ok=${voiceHotkeyRegistered}`);
+
+    stopHotkeyRegistered = globalShortcut.register(STOP_HOTKEY, () => {
+      const now = Date.now();
+      if (now - lastStopAt < HOTKEY_DEBOUNCE_MS) return;
+      lastStopAt = now;
+      console.log(`[Lingxi Native] STOP_HOTKEY_TRIGGERED ${STOP_HOTKEY}`);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        sendHostCommand({ type: "emergency-stop" });
+      }
+    });
+    console.log(`[Lingxi Native] STOP_HOTKEY_REGISTER ${STOP_HOTKEY} ok=${stopHotkeyRegistered}`);
 
     const reposition = () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;

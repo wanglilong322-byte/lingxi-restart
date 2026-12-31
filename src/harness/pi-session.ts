@@ -41,6 +41,7 @@ export interface PromptRunResult {
   assistantText: string;
   toolEvents: PromptToolEvent[];
   usage?: PromptTokenUsage;
+  aborted?: boolean;
 }
 
 export interface LingxiHarnessOptions {
@@ -63,7 +64,7 @@ export interface LingxiHarness {
     params: Record<string, unknown>,
     opts?: { signal?: AbortSignal },
   ): Promise<unknown>;
-  prompt(text: string): Promise<PromptRunResult>;
+  prompt(text: string, opts?: { signal?: AbortSignal }): Promise<PromptRunResult>;
   abort(): Promise<void>;
   dispose(): Promise<void> | void;
 }
@@ -95,6 +96,7 @@ export async function createLingxiHarness(
   const agentDir = path.join(projectRoot, ".pi-runtime");
 
   const registeredTools: RegisteredToolHandler = new Map();
+  let activeRunController: AbortController | null = null;
 
   const settingsManager = SettingsManager.inMemory({
     retry: { enabled: false },
@@ -131,6 +133,7 @@ export async function createLingxiHarness(
         gate: options.gate,
         runner: options.runner,
         getLlmConfig: options.getLlmConfig ?? (options.llmConfig ? () => options.llmConfig ?? null : undefined),
+        getRunSignal: () => activeRunController?.signal,
         visualSession: options.visualSession,
         resultTools: options.resultTools,
         onToolRegistered: (name: string, toolDef: ToolDefinition<any, any, any>) => {
@@ -177,11 +180,27 @@ export async function createLingxiHarness(
         undefined as any,
       );
     },
-    async prompt(text: string): Promise<PromptRunResult> {
+    async prompt(text: string, opts?: { signal?: AbortSignal }): Promise<PromptRunResult> {
       const toolEvents: PromptToolEvent[] = [];
       const eventIndex = new Map<string, PromptToolEvent>();
       const usage: PromptTokenUsage = { input: 0, output: 0, cacheRead: 0, total: 0 };
       let sawUsage = false;
+
+      const runController = new AbortController();
+      activeRunController = runController;
+      const onExternalAbort = () => {
+        if (!runController.signal.aborted) {
+          runController.abort();
+        }
+        void session.abort();
+      };
+      if (opts?.signal) {
+        if (opts.signal.aborted) {
+          activeRunController = null;
+          return { assistantText: "", toolEvents, aborted: true };
+        }
+        opts.signal.addEventListener("abort", onExternalAbort, { once: true });
+      }
 
       const unsubscribe = session.subscribe((event: AgentSessionEvent) => {
         if (event.type === "tool_execution_start") {
@@ -230,12 +249,28 @@ export async function createLingxiHarness(
           assistantText: session.getLastAssistantText() ?? "",
           toolEvents,
           ...(sawUsage ? { usage } : {}),
+          ...(runController.signal.aborted ? { aborted: true } : {}),
         };
+      } catch (err) {
+        if (runController.signal.aborted) {
+          return {
+            assistantText: "",
+            toolEvents,
+            ...(sawUsage ? { usage } : {}),
+            aborted: true,
+          };
+        }
+        throw err;
       } finally {
+        opts?.signal?.removeEventListener("abort", onExternalAbort);
+        if (activeRunController === runController) {
+          activeRunController = null;
+        }
         unsubscribe();
       }
     },
     async abort(): Promise<void> {
+      activeRunController?.abort();
       await session.abort();
     },
     dispose(): Promise<void> | void {

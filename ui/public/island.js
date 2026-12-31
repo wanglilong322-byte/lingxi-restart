@@ -88,6 +88,8 @@ let subtitleHideTimer = null;
 let autoHideTimer = null;
 let lastEscAt = 0;
 let isHoveringIsland = false;
+let activePromptController = null;
+let promptInFlight = false;
 
 function getCombinedTranscript() {
   return [...voiceFinalSegments, voicePartialText].filter(Boolean).join("").trim();
@@ -904,15 +906,39 @@ function toggleVoiceRecording() {
 }
 
 async function emergencyStop() {
+  const hadWork = Boolean(voiceActive || promptInFlight || activePromptController || currentState === "active");
   voiceFinalSegments = [];
   voicePartialText = "";
+  if (activePromptController) {
+    try {
+      activePromptController.abort();
+    } catch {
+      // Ignore
+    }
+    activePromptController = null;
+  }
+  promptInFlight = false;
   stopVoiceRecording({ keepSubtitle: false });
   try {
-    await fetch("/api/duplex/interrupt", { method: "POST" });
+    await fetch("/api/duplex/interrupt", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason: "user_emergency_stop" }),
+    });
   } catch {
     // Ignore
   }
-  setState(returnToState === "drawer" ? "drawer" : "idle");
+  if (workMode === "silent") {
+    if (currentState !== "idle") {
+      setState("idle");
+    }
+    if (hadWork) {
+      pushSubtitle({ visible: true, phase: "error", text: "已停止" });
+      hideSubtitleAfter(1100);
+    }
+  } else {
+    setState(returnToState === "drawer" ? "drawer" : "idle");
+  }
 }
 
 btnIdleMic?.addEventListener("click", (e) => {
@@ -1117,6 +1143,17 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
   const cleanPrompt = String(prompt ?? "").trim();
   if (!cleanPrompt) return;
 
+  if (activePromptController) {
+    try {
+      activePromptController.abort();
+    } catch {
+      // Ignore
+    }
+  }
+  const controller = new AbortController();
+  activePromptController = controller;
+  promptInFlight = true;
+
   if (btnChatSend) btnChatSend.disabled = true;
   if (workMode === "chat") {
     appendChatMessage("user", cleanPrompt);
@@ -1138,8 +1175,13 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ prompt: cleanPrompt, mode }),
+      signal: controller.signal,
     });
     const data = await res.json();
+    if (data.aborted) {
+      if (chatQuiet) chatQuiet.textContent = "已停止";
+      return;
+    }
     if (res.ok && data.ok) {
       const replyText = String(data.assistantText || "已执行完成。").trim();
       if (workMode === "chat") {
@@ -1162,6 +1204,10 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
       }
     }
   } catch (err) {
+    if (controller.signal.aborted || (err instanceof Error && err.name === "AbortError")) {
+      if (chatQuiet) chatQuiet.textContent = "已停止";
+      return;
+    }
     const errMsg = `网络错误：${err instanceof Error ? err.message : String(err)}`;
     if (workMode === "chat") {
       appendChatMessage("assistant", errMsg);
@@ -1171,6 +1217,10 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
       if (chatQuiet) chatQuiet.textContent = "静默工作 · 连接异常";
     }
   } finally {
+    if (activePromptController === controller) {
+      activePromptController = null;
+      promptInFlight = false;
+    }
     if (btnChatSend) btnChatSend.disabled = false;
     if (workMode === "chat") {
       scheduleIdleShrink();
@@ -1330,6 +1380,8 @@ if (nativeApi) {
       setState(currentState === "drawer" ? "idle" : "drawer");
     } else if (cmd.type === "toggle-voice") {
       toggleVoiceRecording();
+    } else if (cmd.type === "emergency-stop") {
+      emergencyStop();
     } else if (cmd.type === "pin-changed") {
       isPinned = Boolean(cmd.value);
       utilPin?.setAttribute("aria-pressed", String(isPinned));
