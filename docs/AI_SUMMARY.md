@@ -4,41 +4,38 @@
 ## 1. 项目定位与硬边界
 - **工作目录**：`F:\新灵犀-新起跑\`（独立 Git 仓，私有远端 `origin`: `https://wanglilong322-byte@github.com/wanglilong322-byte/lingxi-restart.git`）。
 - **产品宗旨**：**灵犀（Lingxi）**——基于开源运行时与桌面无障碍底座独立二次开发的实时双工桌面数字生命助手（开源致谢统一见 `THIRD_PARTY_NOTICES.md`）。四套 WebGL 界面（深海回响 / 浮游之庭 / 城市脉络 0.6.5 / 声音雕塑 0.7.6，统一横向海豚 `crest.js`），实现「一句话直接拿结果」。
-- **禁碰红线**：严禁读取/修改 `F:\新灵犀开发\源码`、`F:\新灵犀开发\隔离工作区\`、`F:\新灵犀赛马\`、`G:\antigravity\新灵犀开发\`、`%APPDATA%\lingxi-agi\`、日常安装版、`~/.pi`、真实密钥/声纹、`D01` 与 `Qwen`/`SenseVoice` 权重。
-- **密钥与隐私边界**：真实 DashScope API Key 仅在 gitignored `.env.local` 中；个人完整对话备份 `docs/memory/*.md`（除 `README.md`）仅保留本机，不推送远端。
+- **禁碰红线**：严禁读取/修改 `F:\新灵犀开发\源码`、`F:\新灵犀开发\隔离工作区\`、`F:\新灵犀赛马\`、`G:\antigravity\新灵犀开发\`、`%APPDATA%\lingxi-agi\`、日常安装版、`~/.pi`、真实密钥/声纹、`D01` 与原始外部权重。
+- **密钥与隐私边界**：真实密钥仅在 gitignored `.env.local` 中；个人完整对话备份 `docs/memory/*.md`（除 `README.md`）仅保留本机，不推送远端。
 
 ## 2. 当前基线（2026-12-31）
 - **在线预览服务**：`http://127.0.0.1:18765/`（`node src/shell/start.ts`，单进程，零构建原生 ESM/WebGL）。
-- **核心基座**：`@earendil-works/pi-coding-agent@1.12.0` (MIT) + `agent-desktop` v1.4.1 (Rust, Apache-2.0) + `qwen3.8-omni-flash` / `qwen3.8-omni-flash-realtime` (DashScope) + `ws`。
+- **远端同步**：`origin/main` 已干净快进同步至 **`5fc0e1b`**（不含任何密钥与个人对话归档）；本地领先提交 **`b15c527`**（实连多代理编排）及本次文档清理。
+- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`AGENT_DESKTOP_HOME` 物理隔离于 `data/agent-desktop-home`）+ 本机 Magpie 快脑 `auto/deepseek-v4.1-flash` + 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）。
 
 ## 3. 已完成进度（详见 `CHARTER.md` 划横线清单）
-- ~~Phase 1–3~~：双底座、单一契约 `src/desktop/contract.ts`、硬权限闸门、离线 stub、三插槽（`duplex`/`memory`/`tools`）。
-- ~~Phase 4~~：4 套 WebGL 界面、`1 主核 + 4 副核` 共享项目、城市脉络 8 项属性测试（`test:ui-invariants`）。
-- ~~Phase 5~~：多代理编排看板（`src/orchestrator/` + `data/board.json` + 灵犀主控 `board_*` 工具 + `Codex`/`Antigravity`/`DSH` 只读探测 + 「派单草案与原文预览确认」`dry-run / 待授权` 弹窗 `#dispatch-preview-modal`）。
-- ~~Phase 6~~：`.env.local` 接入 `qwen3.8-omni-flash`（DashScope `compat` 与 `sk-ws-` 密钥闸门加固）。
-- ~~Phase 7~~：
-  - 接入 `qwen3.8-omni-flash-realtime` 实时双工语音（`src/duplex/realtime-bridge.ts` + `/api/duplex/ws` + `duplex-mic-worklet.js`）与 `getDisplayMedia` 16×9 帧差去重看屏、桌面工具实时函数调用（`e2e:realtime` 通过）。
-  - Windows 应用启动兜底（`src/desktop/win-app-launch.ts`）：自动解析 `.lnk` 快捷方式、中英文别名（QQ/微信/浏览器等）、托盘进程与 `App Paths`。
-  - 顶部实时双工总控浮条 `#lx-duplex-hud`（语音 / 看屏 / 语音+看屏 / 打断 + 实时字幕与桌面步骤进度；小抽屉自动沉底避让）。
-  - 类 macOS「桌面总控制授权」（`fullDesktopControl` 默认全开，持久化 `data/desktop-permissions.json`，设置页第一行可开关）：任意窗口操控、打开与**关闭应用/窗口（`close-app`/`Alt+F4`）直接放行**；仅拦截密钥/受保护路径，删除键（`Delete`/`Shift+Delete`）与危险系统命令（`cmd`/`powershell`/`regedit`/`shutdown` 等）走二次确认。
-  - 安全瘦身（回收 ~2.02 MB，删除重复 `sculpture/icons.js` 统一引用 `/core/icons.js`，测试日志自清理）、规范开源致谢 `THIRD_PARTY_NOTICES.md` 与 GitHub 私有远端建仓。
-- ~~Phase 8A / 8B / 9A / 极简静默提速版~~：移除 `#lx-duplex-hud` 与气泡全部按钮，改为**纯文字悬浮气泡 + 停顿 2.0s 自动执行**（隐藏双击 `Esc` 急停，日志静默后台落盘）；默认切换零思考高速快脑 **`auto/deepseek-v4.1-flash`**（支持设置页切回免费 `workbuddy/hy4.1-flash`），集成 **`desktop_batch` 复合批动作 + 常驻热会话 + 按键前自动 `focus-window` + `agent-desktop` 原生「灵犀 AI」蓝色光标 overlay**；本地物理隔离 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）。实测：记事本全流程（开→输入春风测试→撤销→关）**18.69s**（原 57s），热会话第二轮 **0.96s**（KV-Cache 命中 **97.2%**，仅 255 新输入 token）。
+- ~~Phase 1–5~~：双底座、硬权限闸门、四套 WebGL 皮肤（含城市脉络 8 项属性测试）、多代理看板与 `dry-run` 派单预览底座。
+- ~~Phase 6–8A~~：LLM 闭环、实时双工语音与帧差看屏、Windows 快捷方式/托盘启动兜底、类 macOS「桌面总控制授权」（默认全开，仅拦密钥与删除/危险命令）。
+- ~~极简静默提速版~~：移除 `#lx-duplex-hud` 与气泡全部按钮，改为**纯文字悬浮气泡 + 停顿 2.0s 自动执行**（双击 `Esc` 急停）；默认高速快脑 `auto/deepseek-v4.1-flash` + 常驻热会话 + `desktop_batch` + 按键自动聚焦 + 0.5x 原生 AI 光标；记事本闭环 **18.69s**、热会话续问 **0.96s**（KV-Cache 97.2%）。
+- ~~QQ 实机闭环~~：完成 QQ 打开 → 视觉定位输入 → 粘贴发送 → 关闭全链实测。
+- ~~动作编译器 + 单一权限源 + 隔离状态目录~~：新增 `src/desktop/action-compiler.ts`（结构化 `x`/`y`/`windowId`/`key`/`targetRef`/`text` 归一化，闸门后统一注标 `--headed`/`--force`）；修复 JSON 双反斜杠保护路径检查漏洞；隔离 `data/agent-desktop-home` 规避宿主 DACL `PERM_DENIED`；9 套单测 **63/63 PASS**，`src/**` 行覆盖率 **`88.48%`**。
+- ~~GitHub 远端同步~~：将 17 个本地提交干净压合为 `5fc0e1b` 普通推送 `origin/main`（无强推、零泄密）。
+- ~~Phase 9B — 实连多代理编排（方案 A + 借鉴 B/C）~~：
+  - `src/orchestrator/worktree.ts`：每任务独立 `.worktrees/task-*` 分支隔离 + diff 检查 + 防穿越清理（`.worktrees/` 不入库）。
+  - `src/orchestrator/runner.ts` + `adapters.ts`：`LiveCliAdapter` 保留**「原文预览 → 人工确认」**硬门禁，确认后真拉起本机 `Antigravity`（`agy.exe --output-format stream-json`），已实测 **`exitCode: 0`、`status: "review"`、`LINGXI_AGY_LIVE_OK`**（12.0s）；`Codex` 已接好 `codex exec --json` 待装 CLI 自动启用；`DSH` 保持只读待命。
+  - `pi-board-tools.ts` + `bridge.js`/`bridge.css`：看板新增 `review`（待验收）列、**「实连」**徽章、运行中 **「取消」**、**「通过 / 打回」** 与 **「清分支」**；总控大脑新增 `board_dispatch_preview`（SSE 自动弹确认窗）与 `board_inspect_run`（只读验收）。
 
-## 4. 下一阶段待办（按优先级）
-1. **Phase 8B 实机复测**：登录并显示 QQ 主窗口后，通过指令气泡实测「点我的手机 → 输入『这是一条测试』→ 发送」（当前本机 QQ 无可见会话列表，`未验证`）。
+## 4. 下一阶段待办
+1. **实机体验验收**：用户刷新 `http://127.0.0.1:18765/` 实测「手动/大脑一句话拆单 → 预览确认 → `Antigravity` 执行 → `review` 验收」。
 2. **Phase 8C / 8D**：Windows 无边框透明灵动岛浮窗封装 + 桌面视觉引导覆盖层与移动鼠标即时接管。
-3. **Phase 9B**：按需为单一外部适配器开放受控真派单开关（仍须原文预览+人工确认）。
-4. **远端同步**：按用户指示将本地脱敏后的最新提交推送至 `origin/main`（普通推送或洗白历史重推待拍板）。
+3. **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后即可自动升级 `live-authorized`。
+4. **后续远端同步**：用户确认后再将 `b15c527` 及后续提交推送至 `origin/main`。
 
 ## 5. 关键工程坑点（勿踩）
-- **DashScope realtime 时序**：`input_image_buffer.append` 前必须先发过至少一帧音频（`realtime-bridge.ts` 已自动补发静音帧 `PRIME_SILENCE_B64`）。
-- **Windows `agent-desktop launch`**：原生不查 `.lnk` 快捷方式和托盘进程，已通过 `win-app-launch.ts` 兜底；防模型死循环指令已注入 `buildDesktopPolicyPrompt()`。
-- **WebSocket `ready` 竞态**：`new WebSocket(...)` 后必须同步绑定 `message` 监听，中间不能插 `await`。
-- **测试默认值隔离**：`createShellServer()` 未传白名单时 `fullDesktopControl` 默认 `true`；显式传入 `allowedWindows`/`allowedApps` 的测试（如 `e2e-shell.ts`）自动走严格白名单模式。
-- **UIA 回归顺序跑**：`test:prompt-loop`、`e2e:shell`、`e2e:realtime` 都会拉起 `LingxiGateTestTarget`，严禁并发执行。
-- **Shell 规范**：Windows PowerShell 5.1 禁用 `&&`/`||`，行数统计加 `-Encoding UTF8`。
+- **勿在边界文案里拼写受保护路径字面量**：`DispatchDraftManager.preview()` 会扫描 `payloadText`，自含受保护字面量会误自拦。
+- **`agy.exe` 参数顺序**：`-p` 必须紧跟 prompt，且 `--mode plan` 时不要传 `--disable-slash-commands`。
+- **`AGENT_DESKTOP_HOME` 隐私校验**：宿主 `~/.agent-desktop` 含外部沙箱 ACL，本项目统一使用私有 ACL 的 `data/agent-desktop-home`。
+- **UIA 回归顺序跑**：`test:prompt-loop` 与 `e2e:shell` 都会拉起测试窗口，严禁并发；PowerShell 5.1 禁用 `&&`/`||`。
 
 ## 6. 常用验证命令
-- 并发单测：`npm run test:gate` (11/11)、`test:slots` (5/5)、`test:orchestrator` (8/8)、`test:realtime` (3/3)、`test:ui-invariants` (8/8)
-- 顺序 UIA：`npm run test:prompt-loop` (2/2)、`npm run e2e:shell` (`ok: true`)、`npm run e2e:realtime` (`LIVE_REALTIME_DESKTOP_VERIFIED`)
-- 分类索引：`docs/INDEX.md` | 开源致谢：`THIRD_PARTY_NOTICES.md` | 分存记忆（仅本地，按需检索）：`docs/memory/README.md`
+- 单测（9 套，63/63 PASS）：`npm run test:gate` | `test:desktop` | `test:visual` | `test:asr` | `test:slots` | `test:orchestrator` | `test:realtime` | `test:ui-invariants` | `test:prompt-loop`
+- 端到端：`npm run e2e:shell`（`ok: true`） | 入口：`START_HERE.md` | 索引：`docs/INDEX.md` | 致谢：`THIRD_PARTY_NOTICES.md`

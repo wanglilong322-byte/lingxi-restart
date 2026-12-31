@@ -96,7 +96,7 @@ function checkTextViolation(values: Array<unknown>): string | null {
 }
 
 /**
- * Exposes lightweight Kanban board operations to Lingxi (Pi) as primary orchestrator.
+ * Exposes lightweight Kanban board operations to Lingxi as primary orchestrator.
  * External adapters (Codex / Antigravity / DSH) remain read-only probes.
  */
 export function createBoardResultTools(options: BoardToolsOptions): ResultToolPlugin[] {

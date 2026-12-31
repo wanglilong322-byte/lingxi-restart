@@ -96,7 +96,7 @@ export function parseStreamLine(rawLine: string): { text?: string; progress?: st
       }
     }
 
-    // agy / Claude-like stream-json: result field
+    // NDJSON stream-json: result field
     if (typeof obj.result === "string" && obj.result.trim()) {
       return { text: obj.result.trim(), progress: obj.result.trim().slice(0, 140), isResult: true };
     }

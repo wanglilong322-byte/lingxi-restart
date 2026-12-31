@@ -45,15 +45,17 @@
 - [x] ~~**工程治理与远端建仓**：安全瘦身（回收 ~2.02 MB、合并单源 `/core/icons.js`、测试日志自清理）、开源致谢 `THIRD_PARTY_NOTICES.md` 与 GitHub 私有远端建仓~~
 
 - [x] ~~**Phase 8A — 对标 Skydive 的「静默工作模式（Silent Operator）」**：协议层分离「工作模式（`modalities: ["text"]` + `create_response: false`，默认）」与「陪聊模式（`chat`）」；上线悬浮指令气泡 `#lx-command-bubble`（只录转写、换气不抢话、**手动点「执行」/ 按 `Enter` 触发**）、顶部 HUD 模式切换 `#lx-hud-mode` 与双击 `Esc` 急停~~
-- [x] ~~**Phase 8B — 坐标点击与中文剪贴板粘贴兜底（代码与单测完成；QQ 实机未登录，发送闭环待登录后复测）**：`click`/`type` 遇 `AMBIGUOUS_TARGET` 等自动降级 `mouse-click --headed --xy` / `clipboard-set` + `ctrl+v`；`HardPermissionGate.execute()` 自动补全 `targetRef`/`text`~~
-- [x] ~~**Phase 9A — 看板规范化与诚实约束**：`store.ts` 自动将 `Codex`/`Antigravity`/`DSH`/`Lingxi` 归一化小写；系统提示词与工具描述明确禁止模型谎称外部 `dry-run` 代理已在后台运行~~
+- [x] ~~**Phase 8B — 坐标点击、中文剪贴板粘贴兜底与 QQ 实机闭环**：`click`/`type` 遇 `AMBIGUOUS_TARGET` 等自动降级 `mouse-click --headed --xy` / `clipboard-set` + `ctrl+v`；完成 QQ 打开 → 视觉定位输入 → 粘贴发送 → 关闭全链实测~~
+- [x] ~~**Phase 9A — 看板规范化与诚实约束**：`store.ts` 自动将 `Codex`/`Antigravity`/`DSH`/`Lingxi` 归一化小写；系统提示词与工具描述明确禁止模型谎称未授权代理已在后台运行~~
+- [x] ~~**动作编译器、单一权限源与覆盖率提升（`a5b9740`、`26200ad`）**：新增 `src/desktop/action-compiler.ts` 归一化结构化意图并统一在闸门后注标 `--headed`/`--force`；隔离 `data/agent-desktop-home`；修复 JSON 双反斜杠保护路径检查；9 套单测 **63 / 63 PASS**、`src/**` 行覆盖率 **`88.48%`**~~
+- [x] ~~**远端同步（`5fc0e1b`）**：干净压合本地提交并普通推送至私有 `origin/main`（无强推、零泄密、个人对话归档未入库）~~
+- [x] ~~**Phase 9B — 实连多代理编排（方案 A + 借鉴 B/C，`b15c527`）**：新增 `worktree.ts`（独立分支隔离与清理）与 `runner.ts`（零轮询流式运行器）；`LiveCliAdapter` 保留「原文预览 → 人工确认」硬门禁并打通本机 `Antigravity`（`agy.exe` 只读实测 `LINGXI_AGY_LIVE_OK`），`Codex` 预备就绪；看板新增 `review`（待验收）列、**「取消 / 通过 / 打回 / 清分支」** 与总控工具 `board_dispatch_preview` / `board_inspect_run`~~
 
 ### 未完成 / 下一阶段待办
-- [ ] **Phase 8B 实机复测**：当前本机 QQ 处于未登录/后台托盘态（无可见会话列表）；请在登录并显示 QQ 主窗口后，直接用悬浮指令气泡复测「在 QQ 点我的手机输入『这是一条测试』并发送」。
+- [ ] **实连编排用户实机验收**：在 `http://127.0.0.1:18765/` 实测看板手动派单与一句话大脑拆单 → 预览确认 → `Antigravity` 执行 → `review` 验收闭环。
 - [ ] **Phase 8C — 桌面原生浮窗封装**：将 `18765` WebGL 外壳封装为贴边悬浮无边框 Windows 透明灵动岛窗口 + 全局快捷键呼出/收起（不抢焦点）。
 - [ ] **Phase 8D — 视觉引导覆盖层与即时接管**：执行桌面动作时叠加轻量高亮/动作气泡，支持物理移动鼠标即时接管。
-- [ ] **Phase 9B — 单通道受控真派单（按需）**：在现有「原文预览 + 人工确认」安全底座上，仅在用户显式授权后为单个外部适配器开放真派单通道。
-- [ ] **远端同步**：按用户指示将本地脱敏后的最新提交推送至 `origin/main`。
+- [ ] **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后自动升级 `live-authorized`。
 
 ## 6. 文档入口与验收口径
 - **文档分类引导**：见 `docs/INDEX.md`（区分默认必读文档与 `docs/memory/` 仅本地分存记忆）。
