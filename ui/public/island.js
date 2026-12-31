@@ -1,4 +1,4 @@
-const BUILD_STAMP = "lingxi-island v0.1+53348ab";
+const BUILD_STAMP = "lingxi-island v0.1+479b6aa";
 console.info(`[Lingxi] ${BUILD_STAMP}`);
 
 const islandEl = document.getElementById("island");

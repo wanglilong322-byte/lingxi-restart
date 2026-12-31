@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
-import { describe, it } from "node:test";
+import { after, describe, it } from "node:test";
 import { DesktopHandRouter, type DesktopEnvelope, type DesktopRunner } from "../src/desktop/contract.ts";
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
 import { createLingxiHarness } from "../src/harness/pi-session.ts";
@@ -15,6 +15,10 @@ const PROJECT_ROOT = "F:\\新灵犀-新起跑";
 const TMP_LOG = path.join(PROJECT_ROOT, "logs", "test-slots-audit.jsonl");
 
 describe("Phase 3 Slots & Unified DesktopRunner Contract", () => {
+  after(() => {
+    fs.rmSync(TMP_LOG, { force: true });
+  });
+
   it("Test 1: DesktopHandRouter defaults to primary and routes fallback slot cleanly", async () => {
     const primary: DesktopRunner = {
       handId: "agent-desktop",

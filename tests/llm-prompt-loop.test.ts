@@ -392,6 +392,7 @@ describe("llm-config & session.prompt() closed-loop protocol", () => {
     } finally {
       await harness.dispose();
       server.close();
+      fs.rmSync(AUDIT_LOG_PATH, { force: true });
       if (!targetProc.killed && targetProc.exitCode === null) {
         targetProc.kill("SIGKILL");
       }

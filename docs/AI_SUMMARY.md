@@ -8,9 +8,9 @@
 - **密钥与隐私边界**：真实密钥仅在 gitignored `.env.local` 中；个人完整对话备份 `docs/memory/*.md`（除 `README.md`）仅保留本机，不推送远端。
 
 ## 2. 当前基线（2026-12-31）
-- **在线预览服务**：`http://127.0.0.1:18765/`（`node src/shell/start.ts`，单进程，零构建原生 ESM/WebGL）。
-- **远端同步**：`origin/main` 已干净快进同步至 **`5fc0e1b`**（不含任何密钥与个人对话归档）；本地领先提交 **`b15c527`**（实连多代理编排）及本次文档清理。
-- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`AGENT_DESKTOP_HOME` 物理隔离于 `data/agent-desktop-home`）+ 本机 Magpie 快脑 `auto/deepseek-v4.1-flash` + 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）。
+- **在线服务**：`http://127.0.0.1:18765/`（`node src/shell/start.ts`）+ 原生 Electron 灵动岛（`node scripts/desktop.ts`，含 `subtitleWindow` 与托盘图标）。
+- **远端同步**：`origin/main` 已干净快进同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先提交覆盖多代理实连、完成回执、原生 Electron 灵动岛 Stage 1/2（至 `479b6aa`）及本次清理对齐提交（**未 `git push`**）。
+- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`AGENT_DESKTOP_HOME` 物理隔离于 `data/agent-desktop-home`）+ 本机 Magpie 快脑 `auto/deepseek-v4.1-flash` + 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
 
 ## 3. 已完成进度（详见 `CHARTER.md` 划横线清单）
 - ~~Phase 1–5~~：双底座、硬权限闸门、四套 WebGL 皮肤（含城市脉络 8 项属性测试）、多代理看板与 `dry-run` 派单预览底座。
@@ -23,19 +23,28 @@
   - `src/orchestrator/worktree.ts`：每任务独立 `.worktrees/task-*` 分支隔离 + diff 检查 + 防穿越清理（`.worktrees/` 不入库）。
   - `src/orchestrator/runner.ts` + `adapters.ts`：`LiveCliAdapter` 保留**「原文预览 → 人工确认」**硬门禁，确认后真拉起本机 `Antigravity`（`agy.exe --output-format stream-json`），已实测 **`exitCode: 0`、`status: "review"`、`LINGXI_AGY_LIVE_OK`**（12.0s）；`Codex` 已接好 `codex exec --json` 待装 CLI 自动启用；`DSH` 保持只读待命。
   - `pi-board-tools.ts` + `bridge.js`/`bridge.css`：看板新增 `review`（待验收）列、**「实连」**徽章、运行中 **「取消」**、**「通过 / 打回」** 与 **「清分支」**；总控大脑新增 `board_dispatch_preview`（SSE 自动弹确认窗）与 `board_inspect_run`（只读验收）。
+- ~~动作完成回执与停止零续行（`77b27c2`）~~：新增 `DesktopActionReceipt`、`disposition.delivery` 失败闭环、原生 `agent-desktop wait` 事件等待与端到端 `AbortSignal` 停止零续行；9 套单测升至 **67/67 PASS**。
+- ~~Phase 8C — 原生 Electron 灵动岛与离线字幕气泡（`b15ddea` → `479b6aa`）~~：
+  - 无边框系统级透明可穿透壳（主进程 33ms DIP `hitRect` 追踪）、统一横向海豚与 `desktop/lingxi-island.ico`、桌面快捷方式 `灵犀灵动岛.lnk`、黑曜石玻璃分层与浮动皮肤气泡。
+  - **Stage 1（`b442dd6`）**：原生独立指挥台窗口、抽屉重排（`灵犀 / v0.1` + 右上 `Codex/AGY/DSH` 状态点 + 5 图标 + 底栏 `静默/Chat` 与 `语音`）、互斥「设置 / 体检配对」子面板、灵动岛原地派单/高危确认卡。
+  - **Stage 2（`479b6aa`）**：Skydive 式独立透明可拖拽纯白字幕气泡 `/subtitle`、全局 **`Ctrl+Shift+L`** 显隐与 **`Alt+Space`** 离线 `SenseVoice-Small` 语音（2.0s 自动执行、双击 `Esc` 急停）及 4s 空闲自动隐藏。
 
 ## 4. 下一阶段待办
-1. **实机体验验收**：用户刷新 `http://127.0.0.1:18765/` 实测「手动/大脑一句话拆单 → 预览确认 → `Antigravity` 执行 → `review` 验收」。
-2. **Phase 8C / 8D**：Windows 无边框透明灵动岛浮窗封装 + 桌面视觉引导覆盖层与移动鼠标即时接管。
-3. **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后即可自动升级 `live-authorized`。
-4. **后续远端同步**：用户确认后再将 `b15c527` 及后续提交推送至 `origin/main`。
+1. **端到端实机体验验收**：在原生 Electron 灵动岛实测离线语音字幕 + 桌面操控 + 原地派单确认 → `Antigravity` 执行 → `review` 验收。
+2. **Phase 8D**：桌面视觉引导覆盖层与物理移动鼠标即时接管。
+3. **可选语音口令唤醒**：常驻本地 VAD 监听唤醒词开关（按需启用）。
+4. **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后即可自动升级 `live-authorized`。
+5. **后续远端同步**：用户确认后再将本地领先提交推送至 `origin/main`。
 
 ## 5. 关键工程坑点（勿踩）
+- **勿在透明穿透 Electron 窗口使用 `-webkit-app-region: drag`**：会破坏 `setIgnoreMouseEvents`，统一走纯 JS 增量 `win.setPosition()` + 主进程 33ms DIP 命中框追踪。
+- **本机热键冲突**：`Ctrl+Alt+L` 与 `Ctrl+Alt+X` 已被本机占用（Win32 1409），本项目固定使用 **`Ctrl+Shift+L`**（显隐）与 **`Alt+Space`**（语音），桌面 `.lnk` 勿配重复快捷键。
 - **勿在边界文案里拼写受保护路径字面量**：`DispatchDraftManager.preview()` 会扫描 `payloadText`，自含受保护字面量会误自拦。
 - **`agy.exe` 参数顺序**：`-p` 必须紧跟 prompt，且 `--mode plan` 时不要传 `--disable-slash-commands`。
-- **`AGENT_DESKTOP_HOME` 隐私校验**：宿主 `~/.agent-desktop` 含外部沙箱 ACL，本项目统一使用私有 ACL 的 `data/agent-desktop-home`。
-- **UIA 回归顺序跑**：`test:prompt-loop` 与 `e2e:shell` 都会拉起测试窗口，严禁并发；PowerShell 5.1 禁用 `&&`/`||`。
+- **`AGENT_DESKTOP_HOME` 隐私校验**：宿主 `~/.agent-desktop` 含外部沙箱 ACL，本项目统一使用私有 ACL 的 `data/agent-desktop-home`（清理数据时切勿删除）。
+- **UIA 回归顺序跑 & 日志自清理**：`test:prompt-loop` 与 `e2e:shell` 都会拉起测试窗口，严禁并发；PowerShell 5.1 禁用 `&&`/`||`；测试审计日志已改为 `after`/`finally` 自动清理。
 
 ## 6. 常用验证命令
-- 单测（9 套，63/63 PASS）：`npm run test:gate` | `test:desktop` | `test:visual` | `test:asr` | `test:slots` | `test:orchestrator` | `test:realtime` | `test:ui-invariants` | `test:prompt-loop`
-- 端到端：`npm run e2e:shell`（`ok: true`） | 入口：`START_HERE.md` | 索引：`docs/INDEX.md` | 致谢：`THIRD_PARTY_NOTICES.md`
+- 单测（9 套，**67/67 PASS**）：`npm run test:gate` | `test:desktop` | `test:visual` | `test:asr` | `test:slots` | `test:orchestrator` | `test:realtime` | `test:ui-invariants` | `test:prompt-loop`
+- 端到端：`npm run e2e:shell`（含 `/island`、`/subtitle` 与 4 套皮肤全断言） | 原生壳：`npm run desktop`
+- 入口：`START_HERE.md` | 索引：`docs/INDEX.md` | 致谢：`THIRD_PARTY_NOTICES.md`

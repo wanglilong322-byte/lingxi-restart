@@ -34,12 +34,17 @@
    npm run desktop  # 启动原生无边框透明可穿透灵动岛（Electron 悬浮壳，自动复用或拉起 18765 服务）
    ```
 
-   桌面壳采用 Electron 原生透明无边框窗口（仅 `devDependencies`）：胶囊外区域系统级透明并可点击穿透到底层应用，支持按住顶部拖拽、系统托盘菜单与置顶切换，并按当前显示器 DPI 与工作区自动定位。
+   桌面壳采用 Electron 原生透明无边框窗口（仅 `devDependencies`）：胶囊外区域系统级透明并可点击穿透到底层应用，支持按住顶部拖拽、系统托盘菜单、置顶切换、原生独立指挥台窗口、完整「设置 / 体检配对」子面板、灵动岛原地派单确认与 4s 空闲自动隐藏，并按当前显示器 DPI 与工作区自动定位。
+
+   常用全局快捷键：
+   - `Ctrl + Shift + L`：全局展开 / 收起灵动岛
+   - `Alt + Space`（或展开未打字时单按 `Space`）：全局开始 / 停止离线语音，在桌面底部浮出 Skydive 式纯白可拖拽字幕气泡（`/subtitle`），停顿 2.0s 自动执行
+   - 双击 `Esc`：语音或任务执行中急停并隐藏字幕
 
 ## 离线语音与桌面控制
 
 - **离线 ASR（`SenseVoice-Small`）**：通过 `sherpa-onnx-node` 在本地运行 int8 量化模型与 Silero VAD，无需云端 API。模型文件需自行放置到仓库内 `models/` 目录（不随 Git 分发）。
-- **桌面控制（`agent-desktop`）**：桌面操作经由 `HardPermissionGate` 权限闸门分级审核（只读 / 白名单审计 / 本地硬确认）后执行，高危动作（如关闭应用、触碰受保护路径或密钥）会被强制拦截并要求人工确认。
+- **桌面控制（`agent-desktop`）**：桌面操作经由 `HardPermissionGate` 权限闸门审核后执行。默认开启「桌面总控制授权」单开关，常规窗口操控、打开与关闭应用直接放行并写入审计日志；关闭总开关后恢复严格白名单模式。无论开关状态，真实密钥正则与受保护路径始终无条件拦截，删除文档键与危险系统命令始终需要二次确认。
 
 ## 编排器环境健康检查与派单安全
 
@@ -72,6 +77,7 @@ npm run e2e:realtime
 
 ## 目录说明
 
+- `desktop/`：原生 Electron 灵动岛桌面壳（`main.cjs`、`preload.cjs`、`lingxi-island.ico`）
 - `src/orchestrator/`：多代理适配器、健康检查探测、看板存储、派单草案与 `git worktree` 隔离执行
 - `src/gate/`：硬权限闸门（`HardPermissionGate`）
 - `src/desktop/`：`agent-desktop` 统一执行封装

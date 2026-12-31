@@ -18,7 +18,8 @@
   - `ui/public/sculpture/`：声音雕塑 0.7.6（GLSL 着色器与 `thumb.jpg`，复用 `/core/icons.js`）。
   - `ui/public/vendor/lib/`：Three.js、`camera-controls`、`city-tour` 及原有 MIT 许可证文件（零新增 npm 依赖）。
   - **logo 统一**：四套界面全部采用横向右跃海豚 `crest.js`。
-  - **后端桥接**：`ui/public/bridge.js` + `bridge.css` 接入 REST/SSE、实时双工浮条 `#lx-duplex-hud`、多代理派单预览 `#dispatch-preview-modal` 与确认弹窗 `#approval-modal`。
+  - **原生桌面灵动岛与字幕气泡**：`desktop/main.cjs` + `preload.cjs`（Electron `45.8.3`，仅 `devDependencies`）封装无边框系统级透明可穿透灵动岛（`/island`）、Skydive 式独立透明可拖拽纯白字幕气泡（`/subtitle`）与原生独立指挥台窗口。
+  - **后端桥接**：`ui/public/bridge.js` + `bridge.css` 接入 REST/SSE、多代理派单预览 `#dispatch-preview-modal` 与确认弹窗 `#approval-modal`。
 
 ## 3. 外层三插槽（`src/slots/`）
 1. **`duplex`（实时双工流）**：维护单调递增 `generation` 票据；`interrupt()` 一键停播并触发 `session.abort()`；`ingestFrame()` 做归一化 L1 帧差去重与保活节奏控制，只放行关键帧。
@@ -50,12 +51,15 @@
 - [x] ~~**动作编译器、单一权限源与覆盖率提升（`a5b9740`、`26200ad`）**：新增 `src/desktop/action-compiler.ts` 归一化结构化意图并统一在闸门后注标 `--headed`/`--force`；隔离 `data/agent-desktop-home`；修复 JSON 双反斜杠保护路径检查；9 套单测 **63 / 63 PASS**、`src/**` 行覆盖率 **`88.48%`**~~
 - [x] ~~**远端同步（`5fc0e1b`）**：干净压合本地提交并普通推送至私有 `origin/main`（无强推、零泄密、个人对话归档未入库）~~
 - [x] ~~**Phase 9B — 实连多代理编排（方案 A + 借鉴 B/C，`b15c527`）**：新增 `worktree.ts`（独立分支隔离与清理）与 `runner.ts`（零轮询流式运行器）；`LiveCliAdapter` 保留「原文预览 → 人工确认」硬门禁并打通本机 `Antigravity`（`agy.exe` 只读实测 `LINGXI_AGY_LIVE_OK`），`Codex` 预备就绪；看板新增 `review`（待验收）列、**「取消 / 通过 / 打回 / 清分支」** 与总控工具 `board_dispatch_preview` / `board_inspect_run`~~
+- [x] ~~**动作完成回执与停止零续行（`77b27c2`）**：新增 `DesktopActionReceipt`、`disposition.delivery` 失败闭环、原生 `agent-desktop wait` 事件等待与端到端 `AbortSignal` 停止零续行；9 套单测 **67 / 67 PASS**~~
+- [x] ~~**Phase 8C — 原生 Windows 透明可穿透 Electron 灵动岛与离线字幕气泡（`b15ddea` → `479b6aa`）**：Electron `45.8.3` 无边框透明可穿透悬浮壳、`desktop/lingxi-island.ico` 与桌面快捷方式、全局 `Ctrl+Shift+L` 显隐与 `Alt+Space` 离线语音、黑曜石玻璃质感与统一横向海豚、原生独立指挥台窗口、完整「设置 / 体检配对」互斥子面板、灵动岛原地派单/高危确认、Skydive 式纯白可拖拽字幕气泡 `/subtitle`（`SenseVoice-Small` 停顿 2.0s 自动执行、双击 `Esc` 急停）与 4s 空闲自动隐藏~~
 
 ### 未完成 / 下一阶段待办
-- [ ] **实连编排用户实机验收**：在 `http://127.0.0.1:18765/` 实测看板手动派单与一句话大脑拆单 → 预览确认 → `Antigravity` 执行 → `review` 验收闭环。
-- [ ] **Phase 8C — 桌面原生浮窗封装**：将 `18765` WebGL 外壳封装为贴边悬浮无边框 Windows 透明灵动岛窗口 + 全局快捷键呼出/收起（不抢焦点）。
-- [ ] **Phase 8D — 视觉引导覆盖层与即时接管**：执行桌面动作时叠加轻量高亮/动作气泡，支持物理移动鼠标即时接管。
+- [ ] **端到端实机体验验收**：在原生 Electron 灵动岛中实测离线语音字幕 + 桌面操控 + 原地派单确认 → `Antigravity` 执行 → `review` 验收闭环。
+- [ ] **Phase 8D — 视觉引导覆盖层与即时接管**：执行桌面动作时叠加轻量动作气泡，支持物理移动鼠标即时接管。
+- [ ] **可选语音口令唤醒**：常驻本地 VAD 监听唤醒词开关（默认关闭，按需开启）。
 - [ ] **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后自动升级 `live-authorized`。
+- [ ] **远端同步推送**：待用户确认后将本地领先提交推送至私有 `origin/main`。
 
 ## 6. 文档入口与验收口径
 - **文档分类引导**：见 `docs/INDEX.md`（区分默认必读文档与 `docs/memory/` 仅本地分存记忆）。

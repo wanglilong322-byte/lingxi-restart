@@ -235,6 +235,13 @@ async function main(): Promise<void> {
     const islandJsRes = await fetch(`${shell.url}/island.js`);
     assert.equal(islandJsRes.status, 200);
     assert.ok((await islandJsRes.text()).includes("/api/session/prompt"));
+    const subtitleHtmlRes = await fetch(`${shell.url}/subtitle`);
+    assert.equal(subtitleHtmlRes.status, 200, "Expected 200 for /subtitle");
+    const subtitleHtml = await subtitleHtmlRes.text();
+    assert.ok(subtitleHtml.includes("sub-pill"), "Expected /subtitle to contain sub-pill");
+    assert.ok(subtitleHtml.includes("sub-text"), "Expected /subtitle to contain sub-text");
+    assert.equal((await fetch(`${shell.url}/subtitle.css`)).status, 200);
+    assert.equal((await fetch(`${shell.url}/subtitle.js`)).status, 200);
     assert.equal((await fetch(`${shell.url}/skins.js`)).status, 404);
     assert.equal((await fetch(`${shell.url}/api/ui/skin`)).status, 404);
 

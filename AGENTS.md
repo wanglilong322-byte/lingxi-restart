@@ -5,7 +5,8 @@
 - 所有下载、配置、日志、本地偏好（`data/`）均落在 `F:\新灵犀-新起跑\` 内。
 ## 2. 核心架构（灵犀二次开发架构）
 - **交互形态**：灵犀四套原生 ESM/WebGL 数字生命界面（`ui/public/core/` + `ui/public/sculpture/` + `ui/public/vendor/lib/`）：深海回响 / 浮游之庭 / 城市脉络 0.6.5 / 声音雕塑 0.7.6；**四套 logo 全部统一为横向右跃海豚 `crest.js`**；通过 `ui/public/bridge.js` 非侵入接入后端能力与弹窗。
-- **底座契约**：`DesktopRunner` / `DesktopEnvelope` 唯一定义在 `src/desktop/contract.ts`。主力右手采用开源 `agent-desktop` v1.4.1（Apache-2.0，UIA 无头操控）；预留备用手插槽。
+- **桌面原生壳**：`desktop/main.cjs` + `preload.cjs`（Electron 仅 `devDependencies`）提供无边框系统级透明可穿透灵动岛（`/island`）、独立透明可拖拽字幕气泡（`/subtitle`）与原生独立指挥台窗口。
+- **底座契约**：`DesktopRunner` / `DesktopEnvelope` 唯一定义在 `src/desktop/contract.ts`，含 `DesktopActionReceipt` 动作完成回执与 `AbortSignal` 停止零续行。主力右手采用开源 `agent-desktop` v1.4.1（Apache-2.0，UIA 无头操控）；预留备用手插槽。
 - **运行时基座**：基于开源 Agent 运行时（`@earendil-works/pi-coding-agent@1.12.0`，MIT，致谢见 `THIRD_PARTY_NOTICES.md`）二次开发，外层挂 3 个通用插槽：
   - `src/slots/duplex.ts`：打断联动 `session.abort()` / 停播 + 帧差去重只传关键帧
   - `src/slots/memory.ts`：跨会话习惯/偏好记忆（写入前轻确认，防固化错习惯）
