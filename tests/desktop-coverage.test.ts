@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import path from "node:path";
 import { after, describe, it } from "node:test";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
@@ -23,6 +24,14 @@ import {
 } from "../src/desktop/win-app-launch.ts";
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
 import type { DesktopRunner } from "../src/gate/types.ts";
+import {
+  fetchModelsForProtocol,
+  loadSavedLlmPrefs,
+  maskApiKey,
+  probeLlmConnection,
+  protocolToPiApi,
+  saveLlmPrefs,
+} from "../src/harness/llm-config.ts";
 import { createDesktopExtension, RunLoopGuard } from "../src/harness/pi-desktop-extension.ts";
 
 const TEST_AUDIT_LOG = "F:\\新灵犀-新起跑\\logs\\test-desktop-coverage-audit.jsonl";
@@ -635,5 +644,93 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
       aliases: ["记事本", "notepad"],
     });
     assert.equal(parseFastDesktopIntent("把QQ打开然后发消息"), null);
+  });
+
+  it("Test 22: dual-channel LLM prefs migration, masking, protocol mapping, model fetch & probe", async () => {
+    const tmpDir = path.join(TMP_ROOT, "llm-prefs");
+    fs.mkdirSync(tmpDir, { recursive: true });
+    const legacyPath = path.join(tmpDir, "legacy.json");
+    fs.writeFileSync(legacyPath, JSON.stringify({ model: "auto/glm-5.3-flash" }), "utf8");
+    const migrated = loadSavedLlmPrefs(legacyPath);
+    assert.equal(migrated.channel, "magpie");
+    assert.equal(migrated.magpieModel, "auto/glm-5.3-flash");
+
+    const customPath = path.join(tmpDir, "custom.json");
+    saveLlmPrefs(customPath, {
+      channel: "custom",
+      magpieModel: "auto/glm-5.3-flash",
+      custom: {
+        protocol: "gemini",
+        baseUrl: "https://generativelanguage.googleapis.com/v1beta",
+        apiKey: "test-key-12345678",
+        model: "gemini-2.5-flash",
+      },
+    });
+    const loaded = loadSavedLlmPrefs(customPath);
+    assert.equal(loaded.channel, "custom");
+    assert.equal(loaded.custom?.protocol, "gemini");
+    assert.equal(loaded.custom?.model, "gemini-2.5-flash");
+
+    assert.equal(maskApiKey(""), "");
+    assert.equal(maskApiKey("short"), "****");
+    assert.equal(maskApiKey("test-key-12345678"), "****5678");
+    assert.equal(protocolToPiApi("openai").api, "openai-completions");
+    assert.equal(protocolToPiApi("anthropic").api, "anthropic-messages");
+    assert.equal(protocolToPiApi("gemini").api, "google-generative-ai");
+
+    const server = http.createServer((req, res) => {
+      if (req.method === "GET" && req.url === "/v1/models") {
+        if (req.headers["x-api-key"] === "ant-key") {
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ data: [{ id: "claude-sonnet-4-5", display_name: "Claude Sonnet 4.5" }] }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: [{ id: "gpt-4o-mini" }] }));
+        return;
+      }
+      if (req.method === "GET" && req.url === "/v1beta/models") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ models: [{ name: "models/gemini-2.5-flash", displayName: "Gemini 2.5 Flash" }] }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/chat/completions") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { content: "OK" } }] }));
+        return;
+      }
+      if (req.method === "POST" && req.url === "/v1/messages") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ content: [{ type: "text", text: "OK" }] }));
+        return;
+      }
+      if (req.method === "POST" && req.url?.includes(":generateContent")) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ candidates: [{ content: { parts: [{ text: "OK" }] } }] }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const origin = `http://127.0.0.1:${addr.port}`;
+    try {
+      const oaiModels = await fetchModelsForProtocol({ protocol: "openai", baseUrl: `${origin}/v1`, apiKey: "oai-key" });
+      assert.equal(oaiModels[0]?.id, "gpt-4o-mini");
+      const antModels = await fetchModelsForProtocol({ protocol: "anthropic", baseUrl: origin, apiKey: "ant-key" });
+      assert.equal(antModels[0]?.id, "claude-sonnet-4-5");
+      const gemModels = await fetchModelsForProtocol({ protocol: "gemini", baseUrl: `${origin}/v1beta`, apiKey: "gem-key" });
+      assert.equal(gemModels[0]?.id, "gemini-2.5-flash");
+
+      const pOai = await probeLlmConnection({ provider: "openai-compatible", api: "openai-completions", baseUrl: `${origin}/v1`, model: "gpt-4o-mini", apiKey: "oai-key", thinkingLevel: "off", source: "env" });
+      assert.equal(pOai.ok, true);
+      const pAnt = await probeLlmConnection({ provider: "anthropic-compatible", api: "anthropic-messages", baseUrl: origin, model: "claude-sonnet-4-5", apiKey: "ant-key", thinkingLevel: "off", source: "env" });
+      assert.equal(pAnt.ok, true);
+      const pGem = await probeLlmConnection({ provider: "google-compatible", api: "google-generative-ai", baseUrl: `${origin}/v1beta`, model: "gemini-2.5-flash", apiKey: "gem-key", thinkingLevel: "off", source: "env" });
+      assert.equal(pGem.ok, true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
   });
 });

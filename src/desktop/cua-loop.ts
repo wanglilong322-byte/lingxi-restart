@@ -1,7 +1,7 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import type { HardPermissionGate } from "../gate/hard-gate.ts";
+import { findSecretOrProtectedViolation, type HardPermissionGate } from "../gate/hard-gate.ts";
 import type { DesktopEnvelope, DesktopRunner } from "../gate/types.ts";
 import type { LlmConfig } from "../harness/llm-config.ts";
 import { APP_NAME_ALIASES } from "./win-app-launch.ts";
@@ -314,6 +314,157 @@ function formatGateFailure(
   return { ok: true };
 }
 
+function isLocalOrDashScopeUrl(baseUrl: string): boolean {
+  if (/dashscope|qwencloud/i.test(baseUrl)) return true;
+  try {
+    const h = new URL(baseUrl).hostname;
+    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+  } catch {
+    return false;
+  }
+}
+
+async function callCuaVisionModel(
+  llmConfig: LlmConfig,
+  imgMime: "image/jpeg" | "image/png",
+  base64Img: string,
+  vlmPrompt: string,
+  signal?: AbortSignal,
+): Promise<{ content: string; input: number; output: number; total: number }> {
+  const base = (llmConfig.baseUrl ?? "").replace(/\/$/, "");
+  const model = llmConfig.visionModel || llmConfig.model;
+  const apiKey = llmConfig.apiKey || "local-no-key";
+  const timeoutSig = AbortSignal.timeout(20_000);
+  const fetchSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
+
+  let res: Response;
+  if (llmConfig.api === "anthropic-messages") {
+    const apiBase = /\/v1$/i.test(base) ? base : `${base}/v1`;
+    res = await fetch(`${apiBase}/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      signal: fetchSig,
+      body: JSON.stringify({
+        model,
+        max_tokens: 256,
+        temperature: 0.1,
+        messages: [
+          {
+            role: "user",
+            content: [
+              {
+                type: "image",
+                source: { type: "base64", media_type: imgMime, data: base64Img },
+              },
+              { type: "text", text: vlmPrompt },
+            ],
+          },
+        ],
+      }),
+    });
+  } else if (llmConfig.api === "google-generative-ai") {
+    res = await fetch(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      signal: fetchSig,
+      body: JSON.stringify({
+        contents: [
+          {
+            role: "user",
+            parts: [
+              { text: vlmPrompt },
+              { inlineData: { mimeType: imgMime, data: base64Img } },
+            ],
+          },
+        ],
+        generationConfig: { temperature: 0.1, maxOutputTokens: 256 },
+      }),
+    });
+  } else {
+    const sendNoThink = llmConfig.thinkingLevel === "off" && isLocalOrDashScopeUrl(base);
+    res = await fetch(`${base}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: fetchSig,
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        max_tokens: 256,
+        ...(sendNoThink ? { enable_thinking: false } : {}),
+        messages: [
+          {
+            role: "user",
+            content: [
+              { type: "text", text: vlmPrompt },
+              {
+                type: "image_url",
+                image_url: { url: `data:${imgMime};base64,${base64Img}` },
+              },
+            ],
+          },
+        ],
+      }),
+    });
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`VLM_HTTP_${res.status}:${errText.slice(0, 120)}`);
+  }
+
+  if (llmConfig.api === "anthropic-messages") {
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+      usage?: { input_tokens?: number; output_tokens?: number };
+    };
+    const content = (data.content ?? [])
+      .filter((b) => b && typeof b === "object" && (b.type === "text" || typeof b.text === "string"))
+      .map((b) => String(b.text ?? ""))
+      .join("");
+    const input = Number(data.usage?.input_tokens ?? 0);
+    const output = Number(data.usage?.output_tokens ?? 0);
+    return { content, input, output, total: input + output };
+  }
+
+  if (llmConfig.api === "google-generative-ai") {
+    const data = (await res.json()) as {
+      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
+    };
+    const content = (data.candidates?.[0]?.content?.parts ?? [])
+      .map((p) => String(p?.text ?? ""))
+      .join("");
+    const input = Number(data.usageMetadata?.promptTokenCount ?? 0);
+    const output = Number(data.usageMetadata?.candidatesTokenCount ?? 0);
+    const total = Number(data.usageMetadata?.totalTokenCount ?? input + output);
+    return { content, input, output, total };
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string | null } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  };
+  const content = String(data.choices?.[0]?.message?.content ?? "");
+  const input = Number(data.usage?.prompt_tokens ?? 0);
+  const output = Number(data.usage?.completion_tokens ?? 0);
+  const total = Number(data.usage?.total_tokens ?? input + output);
+  return { content, input, output, total };
+}
+
 export async function runCuaDesktopLoop(
   prompt: string,
   options: CuaLoopOptions,
@@ -348,7 +499,21 @@ export async function runCuaDesktopLoop(
 
   if (signal?.aborted) return abortResult();
 
-  const url = `${(llmConfig.baseUrl ?? "").replace(/\/$/, "")}/chat/completions`;
+  // Hard pre-loop security gate: block protected paths and secret literals BEFORE any screenshot/launch.
+  const preViolation = findSecretOrProtectedViolation(prompt);
+  if (preViolation) {
+    return {
+      ok: false,
+      blocked: true,
+      model,
+      assistantText: "操作已被权限闸门拦截（含受保护路径或密钥字面量）。",
+      steps,
+      usage,
+      toolEvents,
+      error: preViolation,
+    };
+  }
+
   if (!llmConfig.baseUrl) {
     return {
       ok: false,
@@ -454,49 +619,17 @@ export async function runCuaDesktopLoop(
     const vlmT0 = Date.now();
     let rawContent = "";
     try {
-      const timeoutSig = AbortSignal.timeout(20_000);
-      const fetchSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
-      const res = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-          Authorization: `Bearer ${llmConfig.apiKey || "local-no-key"}`,
-        },
-        signal: fetchSig,
-        body: JSON.stringify({
-          model,
-          temperature: 0.1,
-          max_tokens: 256,
-          ...(llmConfig.thinkingLevel === "off" ? { enable_thinking: false } : {}),
-          messages: [
-            {
-              role: "user",
-              content: [
-                { type: "text", text: vlmPrompt },
-                {
-                  type: "image_url",
-                  image_url: { url: `data:${imgMime};base64,${imgBuf.toString("base64")}` },
-                },
-              ],
-            },
-          ],
-        }),
-      });
-      if (!res.ok) {
-        const errText = await res.text().catch(() => "");
-        throw new Error(`VLM_HTTP_${res.status}:${errText.slice(0, 120)}`);
-      }
-      const data = (await res.json()) as {
-        choices?: Array<{ message?: { content?: string | null } }>;
-        usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
-      };
-      rawContent = String(data.choices?.[0]?.message?.content ?? "");
-      const inp = Number(data.usage?.prompt_tokens ?? 0);
-      const out = Number(data.usage?.completion_tokens ?? 0);
-      const tot = Number(data.usage?.total_tokens ?? inp + out);
-      if (Number.isFinite(inp)) usage.input += inp;
-      if (Number.isFinite(out)) usage.output += out;
-      if (Number.isFinite(tot)) usage.total += tot;
+      const vlmOut = await callCuaVisionModel(
+        llmConfig,
+        imgMime,
+        imgBuf.toString("base64"),
+        vlmPrompt,
+        signal,
+      );
+      rawContent = vlmOut.content;
+      if (Number.isFinite(vlmOut.input)) usage.input += vlmOut.input;
+      if (Number.isFinite(vlmOut.output)) usage.output += vlmOut.output;
+      if (Number.isFinite(vlmOut.total)) usage.total += vlmOut.total;
     } catch (err) {
       if (isAbortError(err, signal)) return abortResult();
       const msg = err instanceof Error ? err.message : String(err);

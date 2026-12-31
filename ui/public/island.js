@@ -173,6 +173,7 @@ function setDrawerView(nextView) {
   utilProbe?.classList.toggle("is-active", nextView === "health");
 
   if (nextView === "settings") {
+    fetchLlmConfig();
     fetchModels();
   } else if (nextView === "health") {
     fetchAdapters(true);
@@ -469,6 +470,105 @@ async function fetchStatus() {
     }
   } catch {
     // Ignore transient fetch errors
+  }
+}
+
+const btnChannelMagpie = document.getElementById("btn-channel-magpie");
+const btnChannelCustom = document.getElementById("btn-channel-custom");
+const settingsMagpieBox = document.getElementById("settings-magpie-box");
+const settingsCustomBox = document.getElementById("settings-custom-box");
+const settingCustomProtocol = document.getElementById("setting-custom-protocol");
+const settingProtocolGuide = document.getElementById("setting-protocol-guide");
+const settingCustomUrl = document.getElementById("setting-custom-url");
+const settingCustomKey = document.getElementById("setting-custom-key");
+const settingKeyStatus = document.getElementById("setting-key-status");
+const settingCustomModel = document.getElementById("setting-custom-model");
+const customModelDatalist = document.getElementById("custom-model-datalist");
+const btnCustomFetchModels = document.getElementById("btn-custom-fetch-models");
+const btnCustomTest = document.getElementById("btn-custom-test");
+const btnCustomSave = document.getElementById("btn-custom-save");
+const settingCustomFeedback = document.getElementById("setting-custom-feedback");
+
+const PROTOCOL_GUIDES = {
+  openai: {
+    urlPlaceholder: "https://api.openai.com/v1",
+    modelPlaceholder: "gpt-4o-mini / qwen-vl-max",
+    tip: "填带 /v1 的地址（如 OpenAI、硅基流动、OneAPI、NewAPI 等）。控屏请选择带视觉/看图能力的模型。",
+  },
+  anthropic: {
+    urlPlaceholder: "https://api.anthropic.com",
+    modelPlaceholder: "claude-sonnet-4-5",
+    tip: "填 Anthropic 官方或兼容代理地址（自动补 /v1/messages，使用 x-api-key）。推荐 Claude Sonnet 系列。",
+  },
+  gemini: {
+    urlPlaceholder: "https://generativelanguage.googleapis.com/v1beta",
+    modelPlaceholder: "gemini-2.5-flash",
+    tip: "填 Google Gemini / 反重力标准协议地址（含 /v1beta，使用 x-goog-api-key）。Gemini Flash 速度快、看屏准。",
+  },
+};
+
+let activeChannelMode = "magpie";
+let savedCustomHasKey = false;
+let savedCustomKeyMasked = "";
+
+function updateProtocolGuide(protocol) {
+  const guide = PROTOCOL_GUIDES[protocol] || PROTOCOL_GUIDES.openai;
+  if (settingProtocolGuide) settingProtocolGuide.textContent = guide.tip;
+  if (settingCustomUrl) settingCustomUrl.placeholder = guide.urlPlaceholder;
+  if (settingCustomModel) settingCustomModel.placeholder = guide.modelPlaceholder;
+}
+
+function setChannelTab(channel) {
+  activeChannelMode = channel === "custom" ? "custom" : "magpie";
+  const isCustom = activeChannelMode === "custom";
+  btnChannelMagpie?.classList.toggle("is-active", !isCustom);
+  btnChannelCustom?.classList.toggle("is-active", isCustom);
+  btnChannelMagpie?.setAttribute("aria-selected", String(!isCustom));
+  btnChannelCustom?.setAttribute("aria-selected", String(isCustom));
+  if (settingsMagpieBox) settingsMagpieBox.hidden = isCustom;
+  if (settingsCustomBox) settingsCustomBox.hidden = !isCustom;
+  requestAnimationFrame(() => window.__lingxiReportHitRect?.());
+}
+
+function setCustomFeedback(text, ok) {
+  if (!settingCustomFeedback) return;
+  if (!text) {
+    settingCustomFeedback.hidden = true;
+    settingCustomFeedback.textContent = "";
+    return;
+  }
+  settingCustomFeedback.hidden = false;
+  settingCustomFeedback.textContent = text;
+  settingCustomFeedback.classList.toggle("is-ok", Boolean(ok));
+  settingCustomFeedback.classList.toggle("is-err", !ok);
+}
+
+async function fetchLlmConfig() {
+  try {
+    const res = await fetch("/api/llm/config");
+    if (!res.ok) return;
+    const data = await res.json();
+    setChannelTab(data.channel === "custom" ? "custom" : "magpie");
+    const custom = data.custom || {};
+    const protocol = custom.protocol || "openai";
+    if (settingCustomProtocol) settingCustomProtocol.value = protocol;
+    updateProtocolGuide(protocol);
+    if (settingCustomUrl && !settingCustomUrl.matches(":focus")) {
+      settingCustomUrl.value = custom.baseUrl || "";
+    }
+    if (settingCustomModel && !settingCustomModel.matches(":focus")) {
+      settingCustomModel.value = custom.model || "";
+    }
+    savedCustomHasKey = Boolean(custom.hasApiKey);
+    savedCustomKeyMasked = custom.apiKeyMasked || "";
+    if (settingKeyStatus) {
+      settingKeyStatus.textContent = savedCustomHasKey
+        ? `已保存 (${savedCustomKeyMasked})`
+        : "未保存";
+      settingKeyStatus.classList.toggle("is-saved", savedCustomHasKey);
+    }
+  } catch {
+    // Ignore transient errors
   }
 }
 
@@ -1088,12 +1188,154 @@ settingModelSelect?.addEventListener("change", async () => {
       body: JSON.stringify({ model: nextModel }),
     });
     if (res.ok) {
-      showToast(`已切换模型：${nextModel}`);
+      setChannelTab("magpie");
+      showToast(`已切换号池模型：${nextModel}`);
     } else {
       showToast("切换模型失败");
     }
   } catch {
     showToast("切换模型失败");
+  }
+});
+
+btnChannelMagpie?.addEventListener("click", async () => {
+  setChannelTab("magpie");
+  setCustomFeedback("", true);
+  try {
+    const res = await fetch("/api/llm/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel: "magpie" }),
+    });
+    if (res.ok) {
+      showToast("已切换至 Magpie 号池通道");
+    }
+  } catch {
+    // Ignore
+  }
+});
+
+btnChannelCustom?.addEventListener("click", () => {
+  setChannelTab("custom");
+  updateProtocolGuide(settingCustomProtocol?.value || "openai");
+});
+
+settingCustomProtocol?.addEventListener("change", () => {
+  const p = settingCustomProtocol.value || "openai";
+  updateProtocolGuide(p);
+  setCustomFeedback("", true);
+});
+
+btnCustomFetchModels?.addEventListener("click", async () => {
+  const protocol = settingCustomProtocol?.value || "openai";
+  const baseUrl = (settingCustomUrl?.value || "").trim();
+  const apiKey = (settingCustomKey?.value || "").trim();
+  if (!/^https?:\/\//i.test(baseUrl)) {
+    setCustomFeedback("请先填写正确的 http/https API 地址。", false);
+    return;
+  }
+  btnCustomFetchModels.disabled = true;
+  setCustomFeedback("正在拉取模型列表…", true);
+  try {
+    const res = await fetch("/api/llm/fetch-models", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ protocol, baseUrl, ...(apiKey ? { apiKey } : {}) }),
+    });
+    const data = await res.json();
+    const list = Array.isArray(data.models) ? data.models : [];
+    if (customModelDatalist) {
+      customModelDatalist.innerHTML = "";
+      for (const m of list) {
+        const opt = document.createElement("option");
+        opt.value = m.id;
+        opt.label = m.name || m.id;
+        customModelDatalist.appendChild(opt);
+      }
+    }
+    if (list.length > 0) {
+      setCustomFeedback(`已拉取 ${list.length} 个模型，点击输入框下拉选择。`, true);
+    } else {
+      setCustomFeedback("未拉到模型列表（该代理可能未开放 /models），可直接手填模型名。", false);
+    }
+  } catch {
+    setCustomFeedback("拉取失败，请检查网络或 API 地址。", false);
+  } finally {
+    btnCustomFetchModels.disabled = false;
+  }
+});
+
+btnCustomTest?.addEventListener("click", async () => {
+  const protocol = settingCustomProtocol?.value || "openai";
+  const baseUrl = (settingCustomUrl?.value || "").trim();
+  const model = (settingCustomModel?.value || "").trim();
+  const apiKey = (settingCustomKey?.value || "").trim();
+  if (!/^https?:\/\//i.test(baseUrl) || !model) {
+    setCustomFeedback("请先填写 API 地址和模型名。", false);
+    return;
+  }
+  btnCustomTest.disabled = true;
+  setCustomFeedback("正在测试连通性…", true);
+  try {
+    const res = await fetch("/api/llm/test", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ channel: "custom", protocol, baseUrl, model, ...(apiKey ? { apiKey } : {}) }),
+    });
+    const data = await res.json();
+    if (data.ok) {
+      setCustomFeedback(`连通成功！延迟 ${data.latencyMs} ms（回复：${data.reply || "OK"}）`, true);
+    } else {
+      setCustomFeedback(`测试失败：${data.error || "未知错误"}`, false);
+    }
+  } catch {
+    setCustomFeedback("测试请求失败，请检查服务是否在线。", false);
+  } finally {
+    btnCustomTest.disabled = false;
+  }
+});
+
+btnCustomSave?.addEventListener("click", async () => {
+  const protocol = settingCustomProtocol?.value || "openai";
+  const baseUrl = (settingCustomUrl?.value || "").trim();
+  const model = (settingCustomModel?.value || "").trim();
+  const apiKey = (settingCustomKey?.value || "").trim();
+  if (!/^https?:\/\//i.test(baseUrl) || !model) {
+    setCustomFeedback("请填写有效的 API 地址和模型名。", false);
+    return;
+  }
+  btnCustomSave.disabled = true;
+  try {
+    const res = await fetch("/api/llm/config", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        channel: "custom",
+        protocol,
+        baseUrl,
+        model,
+        ...(apiKey ? { apiKey } : {}),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok || !data.ok) {
+      const msg = data.error === "API_KEY_REQUIRED" ? "首次配置请填写 API Key。" : (data.error || "保存失败");
+      setCustomFeedback(`保存失败：${msg}`, false);
+      return;
+    }
+    if (settingCustomKey) settingCustomKey.value = "";
+    savedCustomHasKey = Boolean(data.custom?.hasApiKey);
+    savedCustomKeyMasked = data.custom?.apiKeyMasked || "";
+    if (settingKeyStatus) {
+      settingKeyStatus.textContent = savedCustomHasKey ? `已保存 (${savedCustomKeyMasked})` : "未保存";
+      settingKeyStatus.classList.toggle("is-saved", savedCustomHasKey);
+    }
+    setCustomFeedback(`已保存并启用指定 API：${model}`, true);
+    showToast(`已切换指定 API：${model}`);
+  } catch {
+    setCustomFeedback("保存请求失败，请检查服务是否在线。", false);
+  } finally {
+    btnCustomSave.disabled = false;
   }
 });
 

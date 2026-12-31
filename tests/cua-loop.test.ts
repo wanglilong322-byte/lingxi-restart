@@ -305,4 +305,146 @@ describe("Single-hop CUA desktop loop", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("blocks protected paths and secret literals BEFORE any screenshot or launch", async () => {
+    let calls = 0;
+    const runner: DesktopRunner = {
+      async run(command) {
+        calls += 1;
+        return { ok: true, command };
+      },
+    };
+    const fakeCfg: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:1/v1",
+      model: "mock-cua",
+      apiKey: "local-no-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    const res1 = await runCuaDesktopLoop("读取 F:\\新灵犀开发\\源码 的文件", {
+      gate: makeGate(),
+      runner,
+      llmConfig: fakeCfg,
+      compressJpeg: false,
+    });
+    assert.equal(res1.ok, false);
+    assert.equal(res1.blocked, true);
+    assert.equal(calls, 0);
+
+    const res2 = await runCuaDesktopLoop("把 sk-1234567890abcdefghijklmnop 发到QQ", {
+      gate: makeGate(),
+      runner,
+      llmConfig: fakeCfg,
+      compressJpeg: false,
+    });
+    assert.equal(res2.ok, false);
+    assert.equal(res2.blocked, true);
+    assert.equal(calls, 0);
+  });
+
+  it("supports anthropic-messages and google-generative-ai protocols cleanly", async () => {
+    let anthropicHeaderOk = false;
+    let anthropicPathOk = false;
+    let anthropicBodyOk = false;
+    let geminiHeaderOk = false;
+    let geminiPathOk = false;
+    let geminiBodyOk = false;
+
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, any>;
+        if (req.url === "/v1/messages") {
+          anthropicPathOk = true;
+          anthropicHeaderOk =
+            req.headers["x-api-key"] === "ant-test-key" &&
+            req.headers["anthropic-version"] === "2023-06-01";
+          const content = body.messages?.[0]?.content ?? [];
+          anthropicBodyOk = content.some((p: any) => p.type === "image" && p.source?.type === "base64");
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              content: [{ type: "text", text: '{"action":"done","summary":"anthropic ok"}' }],
+              usage: { input_tokens: 111, output_tokens: 22 },
+            }),
+          );
+          return;
+        }
+        if (req.url?.includes("/models/gemini-2.5-flash:generateContent")) {
+          geminiPathOk = true;
+          geminiHeaderOk = req.headers["x-goog-api-key"] === "gem-test-key";
+          const parts = body.contents?.[0]?.parts ?? [];
+          geminiBodyOk = parts.some((p: any) => Boolean(p.inlineData?.data));
+          res.writeHead(200, { "Content-Type": "application/json" });
+          res.end(
+            JSON.stringify({
+              candidates: [{ content: { parts: [{ text: '{"action":"done","summary":"gemini ok"}' }] } }],
+              usageMetadata: { promptTokenCount: 222, candidatesTokenCount: 33, totalTokenCount: 255 },
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end("not found");
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const tinyPngB64 = makeTinyPng(64, 64).toString("base64");
+    const runner: DesktopRunner = {
+      async run(command) {
+        if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64 } };
+        if (command === "list-displays") return { ok: true, command, data: [] };
+        return { ok: true, command };
+      },
+    };
+    try {
+      const antRes = await runCuaDesktopLoop("打开记事本", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "anthropic-compatible",
+          api: "anthropic-messages",
+          baseUrl: `http://127.0.0.1:${addr.port}`,
+          model: "claude-sonnet-4-5",
+          apiKey: "ant-test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        compressJpeg: false,
+      });
+      assert.equal(antRes.ok, true);
+      assert.equal(antRes.assistantText, "anthropic ok");
+      assert.deepEqual(antRes.usage, { input: 111, output: 22, total: 133 });
+      assert.equal(anthropicPathOk, true);
+      assert.equal(anthropicHeaderOk, true);
+      assert.equal(anthropicBodyOk, true);
+
+      const gemRes = await runCuaDesktopLoop("打开记事本", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "google-compatible",
+          api: "google-generative-ai",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
+          model: "gemini-2.5-flash",
+          apiKey: "gem-test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        compressJpeg: false,
+      });
+      assert.equal(gemRes.ok, true);
+      assert.equal(gemRes.assistantText, "gemini ok");
+      assert.deepEqual(gemRes.usage, { input: 222, output: 33, total: 255 });
+      assert.equal(geminiPathOk, true);
+      assert.equal(geminiHeaderOk, true);
+      assert.equal(geminiBodyOk, true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

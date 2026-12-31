@@ -18,10 +18,18 @@ import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard
 import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
 import {
   fetchMagpieModels,
+  fetchModelsForProtocol,
   loadLlmConfig,
   loadRealtimeConfig,
+  loadSavedLlmPrefs,
+  maskApiKey,
+  probeLlmConnection,
+  protocolToPiApi,
+  saveLlmPrefs,
   type LlmConfig,
+  type LlmProtocol,
   type RealtimeVoiceConfig,
+  type SavedLlmPrefs,
 } from "../harness/llm-config.ts";
 import { createLingxiHarness } from "../harness/pi-session.ts";
 import { DuplexSlot, type FrameInput } from "../slots/duplex.ts";
@@ -206,23 +214,15 @@ function saveDesktopControl(prefsPath: string, enabled: boolean): void {
   );
 }
 
-function loadSavedLlmModel(prefsPath: string): string | null {
-  if (!fs.existsSync(prefsPath)) return null;
-  try {
-    const parsed = JSON.parse(fs.readFileSync(prefsPath, "utf8")) as { model?: unknown };
-    return typeof parsed.model === "string" && parsed.model.trim() ? parsed.model.trim() : null;
-  } catch {
-    return null;
-  }
-}
+const VALID_PROTOCOLS: ReadonlySet<string> = new Set(["openai", "anthropic", "gemini"]);
 
-function saveLlmModel(prefsPath: string, model: string): void {
-  fs.mkdirSync(path.dirname(prefsPath), { recursive: true });
-  fs.writeFileSync(
-    prefsPath,
-    `${JSON.stringify({ model, updatedAt: new Date().toISOString() }, null, 2)}\n`,
-    "utf8",
-  );
+function isLocalhostHost(urlString: string): boolean {
+  try {
+    const h = new URL(urlString).hostname;
+    return h === "127.0.0.1" || h === "localhost" || h === "::1" || h === "[::1]";
+  } catch {
+    return false;
+  }
 }
 
 const REALTIME_TOOLS: RealtimeToolSchema[] = [
@@ -421,18 +421,71 @@ export async function createShellServer(
   const permissionsPrefsPath =
     options.permissionsPrefsPath ?? path.join(projectRoot, "data", "desktop-permissions.json");
   const llmPrefsPath = options.llmPrefsPath ?? path.join(projectRoot, "data", "llm-prefs.json");
-  let activeModelOverride: string | null = loadSavedLlmModel(llmPrefsPath);
+  let llmPrefs: SavedLlmPrefs = loadSavedLlmPrefs(llmPrefsPath);
   const resolveEffectiveLlmConfig = (): LlmConfig | null => {
+    if (llmPrefs.channel === "custom" && llmPrefs.custom?.baseUrl && llmPrefs.custom?.model) {
+      const protocol = VALID_PROTOCOLS.has(llmPrefs.custom.protocol)
+        ? llmPrefs.custom.protocol
+        : "openai";
+      const mapped = protocolToPiApi(protocol);
+      const baseUrl = llmPrefs.custom.baseUrl.replace(/\/$/, "");
+      const apiKey = llmPrefs.custom.apiKey || (isLocalhostHost(baseUrl) ? "local-no-key" : "");
+      if (apiKey) {
+        return {
+          provider: mapped.provider,
+          api: mapped.api,
+          baseUrl,
+          model: llmPrefs.custom.model,
+          visionModel: llmPrefs.custom.visionModel || llmPrefs.custom.model,
+          supportsImages: true,
+          apiKey,
+          thinkingLevel: "off",
+          source: "dotenv",
+        };
+      }
+    }
     const loaded = loadLlmConfig(projectRoot);
     if (!loaded.config) return null;
-    if (activeModelOverride) {
+    const overrideModel = llmPrefs.magpieModel || llmPrefs.model;
+    if (overrideModel) {
       return {
         ...loaded.config,
-        model: activeModelOverride,
-        visionModel: loaded.config.visionModel || activeModelOverride,
+        model: overrideModel,
+        visionModel: loaded.config.visionModel || overrideModel,
       };
     }
     return loaded.config;
+  };
+  const buildSanitizedLlmConfig = () => {
+    const loaded = loadLlmConfig(projectRoot);
+    const effective = resolveEffectiveLlmConfig();
+    const custom = llmPrefs.custom;
+    const protocol: LlmProtocol =
+      custom && VALID_PROTOCOLS.has(custom.protocol) ? custom.protocol : "openai";
+    return {
+      ok: true,
+      channel: llmPrefs.channel,
+      magpie: {
+        baseUrl: loaded.config?.baseUrl ?? null,
+        model: llmPrefs.magpieModel || llmPrefs.model || loaded.config?.model || null,
+      },
+      custom: {
+        protocol,
+        baseUrl: custom?.baseUrl ?? "",
+        model: custom?.model ?? "",
+        visionModel: custom?.visionModel ?? "",
+        hasApiKey: Boolean(custom?.apiKey),
+        apiKeyMasked: maskApiKey(custom?.apiKey ?? ""),
+      },
+      active: {
+        configured: Boolean(effective),
+        channel: llmPrefs.channel,
+        provider: effective?.provider ?? null,
+        api: effective?.api ?? null,
+        baseUrl: effective?.baseUrl ?? null,
+        model: effective?.model ?? null,
+      },
+    };
   };
   const localAsrEngine = new LocalSenseVoiceEngine(
     options.modelsDir ?? path.join(projectRoot, "models"),
@@ -777,7 +830,9 @@ export async function createShellServer(
           },
           llm: {
             configured: Boolean(effectiveLlm),
+            channel: llmPrefs.channel,
             provider: effectiveLlm?.provider ?? null,
+            api: effectiveLlm?.api ?? null,
             model: effectiveLlm?.model ?? null,
             visionModel: effectiveLlm?.visionModel ?? effectiveLlm?.model ?? null,
             baseUrl: effectiveLlm?.baseUrl ?? null,
@@ -792,9 +847,9 @@ export async function createShellServer(
       }
 
       if (req.method === "GET" && pathname === "/api/llm/models") {
-        const effectiveLlm = resolveEffectiveLlmConfig();
-        const baseUrl = effectiveLlm?.baseUrl ?? "";
-        const currentModel = effectiveLlm?.model ?? null;
+        const magpieLoaded = loadLlmConfig(projectRoot);
+        const baseUrl = magpieLoaded.config?.baseUrl ?? "";
+        const currentModel = llmPrefs.magpieModel || llmPrefs.model || magpieLoaded.config?.model || null;
         const fetched = baseUrl ? await fetchMagpieModels(baseUrl) : [];
         const models = [...fetched];
         if (currentModel && !models.some((m) => m.id === currentModel)) {
@@ -827,10 +882,177 @@ export async function createShellServer(
           sendJson(res, 400, { ok: false, error: "PROTECTED_OR_SECRET_BLOCKED", violation });
           return;
         }
-        activeModelOverride = nextModel;
-        saveLlmModel(llmPrefsPath, nextModel);
-        broadcast("llm_updated", { model: nextModel });
-        sendJson(res, 200, { ok: true, model: nextModel });
+        llmPrefs = {
+          ...llmPrefs,
+          channel: "magpie",
+          magpieModel: nextModel,
+        };
+        saveLlmPrefs(llmPrefsPath, llmPrefs);
+        await disposeWarmLiveHarness();
+        broadcast("llm_updated", { channel: "magpie", model: nextModel });
+        sendJson(res, 200, { ok: true, channel: "magpie", model: nextModel });
+        return;
+      }
+
+      if (req.method === "GET" && pathname === "/api/llm/config") {
+        sendJson(res, 200, buildSanitizedLlmConfig());
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/llm/config") {
+        const body = await readJsonBody(req);
+        const channel = body.channel === "custom" ? "custom" : body.channel === "magpie" ? "magpie" : null;
+        if (!channel) {
+          sendJson(res, 400, { ok: false, error: "INVALID_CHANNEL" });
+          return;
+        }
+        if (channel === "magpie") {
+          const nextMagpieModel =
+            typeof body.magpieModel === "string" && body.magpieModel.trim()
+              ? body.magpieModel.trim()
+              : llmPrefs.magpieModel;
+          if (nextMagpieModel) {
+            const v = findSecretOrProtectedViolation(nextMagpieModel);
+            if (v) {
+              sendJson(res, 400, { ok: false, error: "PROTECTED_OR_SECRET_BLOCKED", violation: v });
+              return;
+            }
+          }
+          llmPrefs = {
+            ...llmPrefs,
+            channel: "magpie",
+            ...(nextMagpieModel ? { magpieModel: nextMagpieModel } : {}),
+          };
+          saveLlmPrefs(llmPrefsPath, llmPrefs);
+          await disposeWarmLiveHarness();
+          const sanitized = buildSanitizedLlmConfig();
+          broadcast("llm_updated", sanitized.active);
+          sendJson(res, 200, sanitized);
+          return;
+        }
+
+        const rawProtocol = typeof body.protocol === "string" ? body.protocol.trim().toLowerCase() : "openai";
+        if (!VALID_PROTOCOLS.has(rawProtocol)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_PROTOCOL" });
+          return;
+        }
+        const protocol = rawProtocol as LlmProtocol;
+        const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/$/, "") : "";
+        const model = typeof body.model === "string" ? body.model.trim() : "";
+        const visionModel = typeof body.visionModel === "string" ? body.visionModel.trim() : "";
+        if (!/^https?:\/\//i.test(baseUrl)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_BASE_URL" });
+          return;
+        }
+        if (!model) {
+          sendJson(res, 400, { ok: false, error: "INVALID_MODEL" });
+          return;
+        }
+        const urlViolation = findSecretOrProtectedViolation(baseUrl);
+        const modelViolation = findSecretOrProtectedViolation(model);
+        if (urlViolation || modelViolation) {
+          sendJson(res, 400, {
+            ok: false,
+            error: "PROTECTED_OR_SECRET_BLOCKED",
+            violation: urlViolation || modelViolation,
+          });
+          return;
+        }
+        const submittedKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const clearApiKey = body.clearApiKey === true;
+        const apiKey = clearApiKey ? "" : (submittedKey || llmPrefs.custom?.apiKey || "");
+        if (!apiKey && !isLocalhostHost(baseUrl)) {
+          sendJson(res, 400, { ok: false, error: "API_KEY_REQUIRED" });
+          return;
+        }
+        llmPrefs = {
+          ...llmPrefs,
+          channel: "custom",
+          custom: {
+            protocol,
+            baseUrl,
+            apiKey,
+            model,
+            ...(visionModel ? { visionModel } : {}),
+          },
+        };
+        saveLlmPrefs(llmPrefsPath, llmPrefs);
+        await disposeWarmLiveHarness();
+        const sanitized = buildSanitizedLlmConfig();
+        broadcast("llm_updated", sanitized.active);
+        sendJson(res, 200, sanitized);
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/llm/fetch-models") {
+        const body = await readJsonBody(req);
+        const rawProtocol = typeof body.protocol === "string" ? body.protocol.trim().toLowerCase() : "openai";
+        if (!VALID_PROTOCOLS.has(rawProtocol)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_PROTOCOL" });
+          return;
+        }
+        const protocol = rawProtocol as LlmProtocol;
+        const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/$/, "") : "";
+        if (!/^https?:\/\//i.test(baseUrl)) {
+          sendJson(res, 400, { ok: false, error: "INVALID_BASE_URL" });
+          return;
+        }
+        const submittedKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+        const apiKey = submittedKey || llmPrefs.custom?.apiKey || "";
+        const models = await fetchModelsForProtocol({ protocol, baseUrl, apiKey, timeoutMs: 8000 });
+        sendJson(res, 200, { ok: true, protocol, baseUrl, models });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/llm/test") {
+        const body = await readJsonBody(req);
+        let testCfg: LlmConfig | null = null;
+        if (body.channel === "magpie") {
+          const loaded = loadLlmConfig(projectRoot);
+          if (loaded.config) {
+            const overrideModel =
+              (typeof body.magpieModel === "string" && body.magpieModel.trim()) ||
+              llmPrefs.magpieModel ||
+              llmPrefs.model ||
+              loaded.config.model;
+            testCfg = { ...loaded.config, model: overrideModel };
+          }
+        } else {
+          const rawProtocol = typeof body.protocol === "string" ? body.protocol.trim().toLowerCase() : "openai";
+          if (!VALID_PROTOCOLS.has(rawProtocol)) {
+            sendJson(res, 400, { ok: false, error: "INVALID_PROTOCOL" });
+            return;
+          }
+          const protocol = rawProtocol as LlmProtocol;
+          const baseUrl = typeof body.baseUrl === "string" ? body.baseUrl.trim().replace(/\/$/, "") : "";
+          const model = typeof body.model === "string" ? body.model.trim() : "";
+          if (!/^https?:\/\//i.test(baseUrl) || !model) {
+            sendJson(res, 400, { ok: false, error: "INVALID_BASE_URL_OR_MODEL" });
+            return;
+          }
+          const submittedKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
+          const apiKey = submittedKey || llmPrefs.custom?.apiKey || (isLocalhostHost(baseUrl) ? "local-no-key" : "");
+          if (!apiKey) {
+            sendJson(res, 400, { ok: false, error: "API_KEY_REQUIRED" });
+            return;
+          }
+          const mapped = protocolToPiApi(protocol);
+          testCfg = {
+            provider: mapped.provider,
+            api: mapped.api,
+            baseUrl,
+            model,
+            apiKey,
+            thinkingLevel: "off",
+            source: "env",
+          };
+        }
+        if (!testCfg) {
+          sendJson(res, 400, { ok: false, error: "LLM_UNCONFIGURED" });
+          return;
+        }
+        const probe = await probeLlmConnection(testCfg, 12_000);
+        sendJson(res, 200, probe);
         return;
       }
 

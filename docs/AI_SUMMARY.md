@@ -28,7 +28,8 @@
   - 无边框系统级透明可穿透壳（主进程 33ms DIP `hitRect` 追踪）、统一横向海豚与 `desktop/lingxi-island.ico`、桌面快捷方式 `灵犀灵动岛.lnk`、黑曜石玻璃分层与浮动皮肤气泡。
   - **Stage 1（`b442dd6`）**：原生独立指挥台窗口、抽屉重排（`灵犀 / v0.1` + 右上 `Codex/AGY/DSH` 状态点 + 5 图标 + 底栏 `静默/Chat` 与 `语音`）、互斥「设置 / 体检配对」子面板、灵动岛原地派单/高危确认卡。
   - **Stage 2（`479b6aa` → `d6df8ec`）**：Skydive 式透明可拖拽纯白字幕气泡 `/subtitle`、静默零打扰（只弹语音与确认按钮，待机动画清零）、7×24 常驻 VAD 连续收音（取消 12s/20s 截断、停顿 2.5s 提交、跨指令不断麦）、全局 `Ctrl+Shift+L` / `Alt+Space` / `Ctrl+Shift+X`（350ms 防抖）。
-- ~~单跳视觉 CUA 换芯（本次提交）~~：拆除旧 `visual-grounding.ts` 与 4 个冗余工具（`pi-desktop-extension.ts` 瘦身至仅保留 `desktop_observe`/`desktop_act`），新增极简 **`src/desktop/cua-loop.ts`**（1280px JPEG 压缩、单跳视觉 7 原子动作、硬闸门与熔断护栏），`server.ts` 接入三路分流（`fast-intent` → `cua-loop` → 瘦身 Pi 编排）并在中止后自动重置热会话；`start.ts` 默认关闭 `enableAiCursorOverlay`（裸速点击，环境变量 `LINGXI_AI_CURSOR=1` 可选开启）；`action-compiler.ts` 自动将坐标 `double-click` 转为 `mouse-click --count 2`。
+- ~~双通道模型设置 + 多协议 CUA + 前置安全闸门（本次提交）~~：保留 **Magpie 号池**通道不变，新增 **指定 API** 通道（支持标准 **OpenAI** / **Anthropic** / **Gemini** 三协议、`llm-config.ts` + `cua-loop.ts` + `/api/llm/{config,test,fetch-models}`），灵动岛设置面板补齐新人引导、协议说明、拉取模型列表与连通性测试（API Key 仅存本机 `data/llm-prefs.json` 且脱敏回显）；`cua-loop.ts` 增加循环前 `findSecretOrProtectedViolation` 硬拦截。
+- ~~单跳视觉 CUA 换芯（`27e6480`）~~：拆除旧 `visual-grounding.ts` 与 4 个冗余工具（`pi-desktop-extension.ts` 瘦身至仅保留 `desktop_observe`/`desktop_act`），新增极简 **`src/desktop/cua-loop.ts`**（1280px JPEG 压缩、单跳视觉 7 原子动作、硬闸门与熔断护栏），`server.ts` 接入三路分流（`fast-intent` → `cua-loop` → 瘦身 Pi 编排）并在中止后自动重置热会话；`start.ts` 默认关闭 `enableAiCursorOverlay`（裸速点击，环境变量 `LINGXI_AI_CURSOR=1` 可选开启）；`action-compiler.ts` 自动将坐标 `double-click` 转为 `mouse-click --count 2`。
 - ~~4 项架构根治 + 冗余清理（`e663c16`）~~：
   - `server.ts`：断连取消改为 **`res.on("close")`**（修复 Node 24 下 `req.on("close")` 提前触发导致旧任务不中止），并启用**新指令抢占旧任务**（零排队延迟）。
   - `llm-config.ts`：对本地 Magpie 透传 `thinkingFormat: "qwen"` 与 **`enable_thinking: false`**（真关隐藏思考，DeepSeek 探针从 `3826ms` 降至 `1349ms`）。

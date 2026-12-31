@@ -232,12 +232,62 @@
               <button type="button" class="sub-back-btn" id="btn-settings-back">返回</button>
             </div>
             <div class="setting-list">
-              <label class="setting-row stacked">
-                <span class="setting-label">大模型通道</span>
-                <select id="setting-model-select" class="setting-select" aria-label="选择大模型">
-                  <option value="">加载中…</option>
-                </select>
-              </label>
+              <div class="setting-row stacked">
+                <span class="setting-label">模型通道模式</span>
+                <div class="channel-tabs" role="tablist" aria-label="切换模型通道">
+                  <button type="button" class="channel-tab is-active" id="btn-channel-magpie" role="tab" aria-selected="true">Magpie 号池</button>
+                  <button type="button" class="channel-tab" id="btn-channel-custom" role="tab" aria-selected="false">指定 API</button>
+                </div>
+              </div>
+
+              <div class="channel-box" id="settings-magpie-box">
+                <label class="setting-row stacked">
+                  <span class="setting-label">号池模型</span>
+                  <select id="setting-model-select" class="setting-select" aria-label="选择大模型">
+                    <option value="">加载中…</option>
+                  </select>
+                </label>
+                <div class="setting-guide">
+                  本机号池代理（免填 Key，即选即用）；高频视觉控屏易触发风控，稳定使用请切换到「指定 API」。
+                </div>
+              </div>
+
+              <div class="channel-box" id="settings-custom-box" hidden>
+                <label class="setting-row stacked">
+                  <span class="setting-label">标准协议</span>
+                  <select id="setting-custom-protocol" class="setting-select" aria-label="选择API协议">
+                    <option value="openai">OpenAI 协议（GPT / DeepSeek / Qwen / 通用中转）</option>
+                    <option value="anthropic">Anthropic 协议（Claude 官方 / 兼容代理）</option>
+                    <option value="gemini">Gemini 协议（Google / 反重力标准协议）</option>
+                  </select>
+                </label>
+                <div class="setting-guide" id="setting-protocol-guide"></div>
+                <label class="setting-row stacked">
+                  <span class="setting-label">API 地址（Base URL）</span>
+                  <input id="setting-custom-url" type="url" class="setting-input" placeholder="https://api.openai.com/v1" autocomplete="off" />
+                </label>
+                <label class="setting-row stacked">
+                  <span class="setting-label-row">
+                    <span class="setting-label">API Key</span>
+                    <span class="setting-key-badge" id="setting-key-status">未保存</span>
+                  </span>
+                  <input id="setting-custom-key" type="password" class="setting-input" placeholder="粘贴 API Key（仅存本机）" autocomplete="new-password" />
+                </label>
+                <label class="setting-row stacked">
+                  <span class="setting-label">模型名（推荐支持看图的视觉模型）</span>
+                  <div class="setting-inline">
+                    <input id="setting-custom-model" type="text" list="custom-model-datalist" class="setting-input" placeholder="gpt-4o-mini" autocomplete="off" />
+                    <datalist id="custom-model-datalist"></datalist>
+                    <button type="button" class="setting-mini-btn" id="btn-custom-fetch-models">拉取列表</button>
+                  </div>
+                </label>
+                <div class="setting-actions">
+                  <button type="button" class="setting-mini-btn" id="btn-custom-test">测试连通</button>
+                  <button type="button" class="setting-mini-btn primary" id="btn-custom-save">保存并切换</button>
+                </div>
+                <div class="setting-feedback" id="setting-custom-feedback" hidden></div>
+              </div>
+
               <div class="setting-row">
                 <span>交互模式</span>
                 <button type="button" class="toggle-pill" id="btn-setting-mode">静默工作</button>
