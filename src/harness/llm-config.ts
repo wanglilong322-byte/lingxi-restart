@@ -154,20 +154,6 @@ export interface LoadLlmConfigResult {
   envPath: string;
 }
 
-export interface RealtimeVoiceConfig {
-  model: string;
-  wsUrl: string;
-  voice: string;
-  apiKey: string;
-  source: "env" | "dotenv" | "mixed";
-}
-
-export interface LoadRealtimeConfigResult {
-  config: RealtimeVoiceConfig | null;
-  missing: string[];
-  envPath: string;
-}
-
 const VALID_THINKING_LEVELS: ReadonlySet<string> = new Set([
   "off",
   "minimal",
@@ -185,107 +171,6 @@ const LLM_KEYS = [
   "LINGXI_LLM_API_KEY",
   "LINGXI_LLM_THINKING",
 ] as const;
-
-const REALTIME_KEYS = [
-  "LINGXI_REALTIME_ENABLED",
-  "LINGXI_REALTIME_MODEL",
-  "LINGXI_REALTIME_URL",
-  "LINGXI_REALTIME_VOICE",
-  "LINGXI_REALTIME_API_KEY",
-  "LINGXI_LLM_BASE_URL",
-  "LINGXI_LLM_API_KEY",
-] as const;
-
-export function deriveRealtimeWsUrl(baseUrl: string | undefined, model: string): string {
-  const encodedModel = encodeURIComponent(model);
-  const raw = (baseUrl ?? "").trim();
-  if (/^wss?:\/\//i.test(raw)) {
-    return /([?&])model=/i.test(raw)
-      ? raw
-      : `${raw}${raw.includes("?") ? "&" : "?"}model=${encodedModel}`;
-  }
-  if (/dashscope-intl\.aliyuncs\.com/i.test(raw)) {
-    return `wss://dashscope-intl.aliyuncs.com/api-ws/v1/realtime?model=${encodedModel}`;
-  }
-  if (/dashscope\.aliyuncs\.com/i.test(raw) || (!raw && /^qwen.*realtime/i.test(model))) {
-    return `wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=${encodedModel}`;
-  }
-  return "";
-}
-
-export function loadRealtimeConfig(
-  projectRoot = "F:\\新灵犀-新起跑",
-  envFilePath?: string,
-  env: Record<string, string | undefined> = process.env,
-): LoadRealtimeConfigResult {
-  const envPath = envFilePath ?? path.join(projectRoot, ".env.local");
-  const fileValues: Record<string, string> = existsSync(envPath)
-    ? parseDotEnv(readFileSync(envPath, "utf8"))
-    : {};
-
-  let usedEnv = false;
-  let usedDotenv = false;
-
-  const getVal = (key: (typeof REALTIME_KEYS)[number]): string => {
-    const envVal = env[key];
-    if (envVal !== undefined && envVal.trim() !== "") {
-      usedEnv = true;
-      return envVal.trim();
-    }
-    const fileVal = fileValues[key];
-    if (fileVal !== undefined && fileVal.trim() !== "") {
-      usedDotenv = true;
-      return fileVal.trim();
-    }
-    return "";
-  };
-
-  const realtimeEnabledRaw = getVal("LINGXI_REALTIME_ENABLED").toLowerCase();
-  if (realtimeEnabledRaw === "0" || realtimeEnabledRaw === "false" || realtimeEnabledRaw === "off") {
-    return { config: null, missing: ["LINGXI_REALTIME_DISABLED"], envPath };
-  }
-
-  const explicitUrl = getVal("LINGXI_REALTIME_URL");
-  const llmBaseUrl = getVal("LINGXI_LLM_BASE_URL");
-  const explicitModel = getVal("LINGXI_REALTIME_MODEL");
-  const isDashScope = /dashscope/i.test(llmBaseUrl);
-  const model = explicitModel || (isDashScope || explicitUrl ? "qwen3.8-omni-flash-realtime" : "");
-  const voice = getVal("LINGXI_REALTIME_VOICE") || "Tina";
-  const wsUrl = deriveRealtimeWsUrl(explicitUrl || llmBaseUrl, model);
-  const rawApiKey = getVal("LINGXI_REALTIME_API_KEY") || getVal("LINGXI_LLM_API_KEY");
-  const localhostNoKeyAllowed = wsUrl.length > 0 && isLocalhostUrl(wsUrl.replace(/^ws/i, "http"));
-  const apiKey = rawApiKey || (localhostNoKeyAllowed ? "local-no-key" : "");
-
-  const missing: string[] = [];
-  if (!model) {
-    missing.push("LINGXI_REALTIME_MODEL");
-  }
-  if (!wsUrl) {
-    missing.push("LINGXI_REALTIME_URL");
-  }
-  if (!apiKey) {
-    missing.push("LINGXI_REALTIME_API_KEY");
-  }
-
-  if (missing.length > 0) {
-    return { config: null, missing, envPath };
-  }
-
-  const source: RealtimeVoiceConfig["source"] =
-    usedEnv && usedDotenv ? "mixed" : usedEnv ? "env" : "dotenv";
-
-  return {
-    config: {
-      model,
-      wsUrl,
-      voice,
-      apiKey,
-      source,
-    },
-    missing: [],
-    envPath,
-  };
-}
 
 export function parseDotEnv(content: string): Record<string, string> {
   const result: Record<string, string> = {};

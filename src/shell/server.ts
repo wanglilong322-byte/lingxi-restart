@@ -10,19 +10,12 @@ import { executeFastDesktopIntent, parseFastDesktopIntent } from "../desktop/fas
 import { disposeDefaultJpegWorker } from "../desktop/jpeg-worker.ts";
 import { CuaMacroCache } from "../desktop/macro-cache.ts";
 import { LocalSenseVoiceEngine } from "../duplex/local-asr.ts";
-import {
-  QwenOmniRealtimeSession,
-  type RealtimeSessionMode,
-  type RealtimeToolSchema,
-  type WebSocketLike,
-} from "../duplex/realtime-bridge.ts";
 import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard-gate.ts";
 import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
 import {
   fetchMagpieModels,
   fetchModelsForProtocol,
   loadLlmConfig,
-  loadRealtimeConfig,
   loadSavedLlmPrefs,
   maskApiKey,
   normalizeProtocolBaseUrl,
@@ -31,7 +24,6 @@ import {
   saveLlmPrefs,
   type LlmConfig,
   type LlmProtocol,
-  type RealtimeVoiceConfig,
   type SavedLlmPrefs,
 } from "../harness/llm-config.ts";
 import { createLingxiHarness } from "../harness/pi-session.ts";
@@ -81,8 +73,6 @@ export interface ShellServerOptions {
   fallbackRunner?: DesktopRunner;
   resultTools?: ResultToolPlugin[];
   adapters?: AgentAdapter[];
-  realtimeConfigOverride?: RealtimeVoiceConfig;
-  createRealtimeWebSocket?: (url: string, options: { headers: Record<string, string> }) => WebSocketLike;
 }
 
 export interface PendingApprovalRecord {
@@ -228,180 +218,6 @@ function isLocalhostHost(urlString: string): boolean {
   }
 }
 
-const REALTIME_TOOLS: RealtimeToolSchema[] = [
-  {
-    type: "function",
-    name: "desktop_observe",
-    description:
-      "Read-only Windows desktop observation through HardPermissionGate. Examples: command='list-windows' args=[]; command='snapshot' args=['--window-id','w-123','-i'] targetWindow='Title'.",
-    parameters: {
-      type: "object",
-      properties: {
-        command: { type: "string", description: "list-windows, snapshot, status, find, get" },
-        args: { type: "array", items: { type: "string" } },
-        targetApp: { type: "string" },
-        targetWindow: { type: "string" },
-      },
-      required: ["command"],
-    },
-  },
-  {
-    type: "function",
-    name: "desktop_act",
-    description:
-      "Gated Windows desktop action through HardPermissionGate. Use command='launch' args=['QQ'] to open desktop apps and command='close-app' args=['notepad.exe'] to close apps (both allowed directly when full desktop control is enabled). Only secrets/passwords, protected paths, destructive delete keys (Delete/Shift+Delete), and dangerous system launchers require confirmation.",
-    parameters: {
-      type: "object",
-      properties: {
-        command: { type: "string", description: "launch, click, set-value, focus, scroll, close-app, etc." },
-        args: { type: "array", items: { type: "string" } },
-        targetApp: { type: "string" },
-        targetWindow: { type: "string" },
-        targetRef: { type: "string" },
-        text: { type: "string" },
-        confirmReason: { type: "string" },
-      },
-      required: ["command"],
-    },
-  },
-  {
-    type: "function",
-    name: "desktop_batch",
-    description:
-      "Execute up to 10 sequential desktop commands in ONE turn (fast & low-token). Every step still passes HardPermissionGate.",
-    parameters: {
-      type: "object",
-      properties: {
-        steps: {
-          type: "array",
-          items: {
-            type: "object",
-            properties: {
-              command: { type: "string" },
-              args: { type: "array", items: { type: "string" } },
-              targetWindow: { type: "string" },
-              targetRef: { type: "string" },
-              text: { type: "string" },
-              waitMs: { type: "number" },
-            },
-            required: ["command"],
-          },
-        },
-        stopOnError: { type: "boolean" },
-      },
-      required: ["steps"],
-    },
-  },
-  {
-    type: "function",
-    name: "desktop_screen_locate",
-    description:
-      "Visual GUI grounding on a fresh screenshot. Returns exact screen pixel coordinates (x, y) for Electron/self-drawn apps like QQ/WeChat.",
-    parameters: {
-      type: "object",
-      properties: {
-        target: { type: "string" },
-        windowId: { type: "string" },
-        targetWindow: { type: "string" },
-      },
-      required: ["target"],
-    },
-  },
-  {
-    type: "function",
-    name: "desktop_type_at",
-    description:
-      "Ref-free coordinate click + Chinese UTF-8 clipboard paste (with --headed). Set pressEnter=false first, verify via desktop_visual_verify, then send.",
-    parameters: {
-      type: "object",
-      properties: {
-        x: { type: "number" },
-        y: { type: "number" },
-        text: { type: "string" },
-        targetWindow: { type: "string" },
-        windowId: { type: "string" },
-        pressEnter: { type: "boolean" },
-      },
-      required: ["x", "y", "text"],
-    },
-  },
-  {
-    type: "function",
-    name: "desktop_visual_verify",
-    description:
-      "Take a fresh screenshot and objectively verify whether the expected visual state is actually true.",
-    parameters: {
-      type: "object",
-      properties: {
-        expectation: { type: "string" },
-        windowId: { type: "string" },
-        targetWindow: { type: "string" },
-      },
-      required: ["expectation"],
-    },
-  },
-  {
-    type: "function",
-    name: "board_list",
-    description: "List multi-agent Kanban tasks and read-only adapter states.",
-    parameters: {
-      type: "object",
-      properties: {
-        assignee: { type: "string" },
-        status: { type: "string" },
-        projectId: { type: "string" },
-      },
-    },
-  },
-  {
-    type: "function",
-    name: "board_create_task",
-    description: "Create a Kanban task card on the shared orchestrator board.",
-    parameters: {
-      type: "object",
-      properties: {
-        title: { type: "string" },
-        projectId: { type: "string" },
-        assignee: { type: "string" },
-        summary: { type: "string" },
-      },
-      required: ["title"],
-    },
-  },
-  {
-    type: "function",
-    name: "board_update_task",
-    description: "Update status or summary of an existing Kanban task.",
-    parameters: {
-      type: "object",
-      properties: {
-        id: { type: "string" },
-        status: { type: "string", description: "queued, running, blocked, or done" },
-        assignee: { type: "string" },
-        summary: { type: "string" },
-      },
-      required: ["id"],
-    },
-  },
-];
-
-function extractHarnessToolText(result: unknown): { output: string; blocked: boolean } {
-  const details = (result as { details?: { blocked?: unknown } } | undefined)?.details;
-  const blocked = Boolean(details?.blocked);
-  const content = (result as { content?: unknown } | undefined)?.content;
-  if (Array.isArray(content)) {
-    const parts: string[] = [];
-    for (const part of content) {
-      if (part && typeof part === "object" && (part as { type?: unknown }).type === "text") {
-        const text = (part as { text?: unknown }).text;
-        if (typeof text === "string") parts.push(text);
-      }
-    }
-    if (parts.length > 0) return { output: parts.join("\n"), blocked };
-  }
-  return { output: JSON.stringify(result ?? { ok: false }), blocked };
-}
-
 function findBoardPayloadViolation(body: Record<string, unknown>): string | null {
   const combined = [body.title, body.projectId, body.assignee, body.summary]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
@@ -521,7 +337,6 @@ export async function createShellServer(
 
   const sseClients = new Set<http.ServerResponse>();
   const pendingApprovals = new Map<string, PendingApprovalEntry>();
-  const activeRealtimeSessions = new Set<QwenOmniRealtimeSession>();
   const wss = new WebSocketServer({ noServer: true });
   let stubServer: OfflineStubServer | undefined;
 
@@ -794,9 +609,6 @@ export async function createShellServer(
       if (req.method === "GET" && pathname === "/api/status") {
         const llmState = loadLlmConfig(projectRoot);
         const effectiveLlm = resolveEffectiveLlmConfig();
-        const rtState = options.realtimeConfigOverride
-          ? { config: options.realtimeConfigOverride, missing: [] as string[] }
-          : loadRealtimeConfig(projectRoot);
         sendJson(res, 200, {
           ok: true,
           activeTools: primaryHarness.activeTools,
@@ -809,16 +621,10 @@ export async function createShellServer(
           duplex: duplexSlot.getStats(),
           cuaMacroCacheCount: cuaMacroCache.size(),
           realtime: {
-            configured: Boolean(rtState.config),
-            model: rtState.config?.model ?? null,
-            voice: rtState.config?.voice ?? null,
-            defaultMode: "work",
-            wsPath: "/api/duplex/ws",
-            tools: REALTIME_TOOLS.map((t) => t.name),
-            activeConnections: activeRealtimeSessions.size,
+            configured: false,
           },
           voice: {
-            realtimeConfigured: Boolean(rtState.config),
+            localAsrAvailable: localAsrEngine.getStatus().available,
             browserSpeechFallback: true,
           },
           localAsr: {
@@ -1792,129 +1598,8 @@ export async function createShellServer(
       return;
     }
 
-    if (reqUrl.pathname !== "/api/duplex/ws") {
-      socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
-      socket.destroy();
-      return;
-    }
-
-    wss.handleUpgrade(req, socket, head, (clientWs) => {
-      const rtConfig =
-        options.realtimeConfigOverride ?? loadRealtimeConfig(projectRoot).config;
-      if (!rtConfig) {
-        clientWs.send(
-          JSON.stringify({
-            type: "error",
-            code: "REALTIME_UNCONFIGURED",
-            message: "Realtime voice model is not configured in .env.local",
-          }),
-        );
-        clientWs.close(1008, "unconfigured");
-        return;
-      }
-
-      const initialMode: RealtimeSessionMode =
-        reqUrl.searchParams.get("mode") === "chat" ? "chat" : "work";
-      const habitPrompt = memorySlot.formatForSystemPrompt();
-      const rtInstructions = [
-        "你是灵犀（Lingxi），运行在桌面上的实时双工助手。工作模式下请全程静默直接调用工具干活，完成后用 1 句话简洁汇报真实结果，不寒暄、不反问。",
-        "操控 Windows 界面：先 list-windows -> 对目标窗口 snapshot 或 find（find 必须传 --window-id <id> 避免搜到别的窗口同名文字）。click 和 type 已内置坐标点击与中文剪贴板粘贴兜底，也支持直接调用 mouse-click --headed --xy x,y、clipboard-set、press --headed ctrl+v、press --headed return 操作 QQ / 微信等自绘软件。",
-        buildDesktopPolicyPrompt(),
-        "看板规则：外部代理（codex / antigravity / dsh）目前都是 dry-run / 待授权，建卡只会记录在看板上、不会自动在后台执行。严禁谎称 Codex/Antigravity 正在处理或马上开始，请如实告知用户到看板点「派单」预览确认。",
-        habitPrompt,
-      ]
-        .filter(Boolean)
-        .join("\n\n");
-
-      let rtToolAbort = new AbortController();
-      const rtSession = new QwenOmniRealtimeSession({
-        config: rtConfig,
-        duplexSlot,
-        instructions: rtInstructions,
-        mode: initialMode,
-        tools: REALTIME_TOOLS,
-        onToolCall: async (call) => {
-          const outcome = await primaryHarness.invokeTool(call.name, call.args, {
-            signal: rtToolAbort.signal,
-          });
-          const { output, blocked } = extractHarnessToolText(outcome);
-          return { output, blocked, isError: false };
-        },
-        ...(options.createRealtimeWebSocket
-          ? { createWebSocket: options.createRealtimeWebSocket }
-          : {}),
-        onClientEvent: (event) => {
-          if (clientWs.readyState === 1) {
-            clientWs.send(JSON.stringify(event));
-          }
-        },
-        onClose: () => {
-          activeRealtimeSessions.delete(rtSession);
-          if (clientWs.readyState === 1) {
-            clientWs.close(1000, "upstream_closed");
-          }
-        },
-      });
-
-      activeRealtimeSessions.add(rtSession);
-      rtSession.connect();
-
-      clientWs.on("message", async (data, isBinary) => {
-        if (isBinary) {
-          const buf = Buffer.isBuffer(data)
-            ? data
-            : Buffer.from(data as ArrayBuffer);
-          rtSession.appendAudioBuffer(buf);
-          return;
-        }
-        let msg: Record<string, unknown>;
-        try {
-          msg = JSON.parse(data.toString()) as Record<string, unknown>;
-        } catch {
-          return;
-        }
-        const msgType = String(msg.type ?? "");
-        if (msgType === "audio" && typeof msg.data === "string") {
-          rtSession.appendAudioBase64(msg.data);
-        } else if (msgType === "image" && typeof msg.data === "string") {
-          const decision = rtSession.appendImageFrame({
-            imageBase64: msg.data,
-            ...(Array.isArray(msg.samples) ? { samples: msg.samples as number[] } : {}),
-            ...(typeof msg.hash === "string" ? { hash: msg.hash } : {}),
-            ...(typeof msg.force === "boolean" ? { force: msg.force } : {}),
-            ...(typeof msg.timestampMs === "number" ? { timestampMs: msg.timestampMs } : {}),
-            source: typeof msg.source === "string" ? msg.source : "browser_screen",
-          });
-          if (clientWs.readyState === 1) {
-            clientWs.send(JSON.stringify({ type: "frame_decision", decision }));
-          }
-        } else if (msgType === "text" && typeof msg.text === "string") {
-          rtSession.sendTextTurn(msg.text);
-        } else if (msgType === "execute_command" && typeof msg.text === "string") {
-          rtSession.executeCommand(msg.text);
-        } else if (msgType === "set_mode") {
-          rtSession.setMode(msg.mode === "chat" ? "chat" : "work");
-        } else if (msgType === "interrupt") {
-          rtToolAbort.abort();
-          rtToolAbort = new AbortController();
-          await rtSession.interrupt(
-            typeof msg.reason === "string" ? msg.reason : "client_barge_in",
-          );
-        } else if (msgType === "commit") {
-          rtSession.commitAudio();
-        } else if (msgType === "ping" && clientWs.readyState === 1) {
-          clientWs.send(JSON.stringify({ type: "pong", ts: Date.now() }));
-        }
-      });
-
-      const cleanup = () => {
-        rtToolAbort.abort();
-        rtSession.close();
-        activeRealtimeSessions.delete(rtSession);
-      };
-      clientWs.on("close", cleanup);
-      clientWs.on("error", cleanup);
-    });
+    socket.write("HTTP/1.1 404 Not Found\r\n\r\n");
+    socket.destroy();
   });
 
   await new Promise<void>((resolve) => server.listen(requestedPort, host, () => resolve()));
@@ -1928,10 +1613,6 @@ export async function createShellServer(
     port: address.port,
     activeTools: primaryHarness.activeTools,
     async close(): Promise<void> {
-      for (const rt of [...activeRealtimeSessions]) {
-        rt.close();
-      }
-      activeRealtimeSessions.clear();
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       for (const entry of [...pendingApprovals.values()]) {
         entry.resolve(false);

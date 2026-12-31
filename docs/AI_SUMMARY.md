@@ -35,6 +35,10 @@
   - `llm-config.ts`：对本地 Magpie 透传 `thinkingFormat: "qwen"` 与 **`enable_thinking: false`**（真关隐藏思考，DeepSeek 探针从 `3826ms` 降至 `1349ms`）。
   - `pi-desktop-extension.ts` / `pi-session.ts`：新增 **`RunLoopGuard`**（`maxToolCalls: 8`、`maxRunMs: 35s`、同应用 `launch` ≥3 次与同坐标 `mouse-click` ≥3 次熔断）。
   - `agent-desktop-client.ts` / `fast-intent.ts`：修复 `focus-window` 对已聚焦非最小化窗口误报 `NOT_DELIVERED`；快通道支持「把 QQ 打开 / 帮我把 QQ 打开一下 / 把记事本关掉」；移除废弃云端脚本 `scripts/e2e-realtime.ts` 与死代码。
+- ~~A/B/C 工程强化（`d930e5a` → `479a41b` → Stage C）~~：
+  - **阶段 A（不变量与属性测试）**：根治 `I1–I5`/`I7`/`I9` 共 7 处真实反例（`maxRunMs` 硬截止、`PROTECTED_PATH_PATTERNS` + 全局斜杠折叠 + `visionModel` 校验、`canonicalizeKeyCombo`、`type(x,y)` 点击熔断、`mapNormalizedToScreenCoords` 有界钳制、`normalizeProtocolBaseUrl` 多尾斜杠幂等、VAD `flush()` 配平），新增零依赖 `tests/properties.test.ts`（`P1–P15`）与 `docs/INVARIANTS.md`。
+  - **阶段 B（提速三件套）**：新增常驻内存 JPEG+红十字 Worker（`src/desktop/jpeg-worker.ts`，真机 `168ms → 10ms`，**17.4×**）、活动窗口精准截屏（含 DWM 边框校正）、以及 0-VLM 宏重放缓存（`src/desktop/macro-cache.ts`，支持 `{{TEXT_0}}` 槽位与窗口挪位自适应）。
+  - **阶段 C（深度瘦身）**：移除停用的云端 `src/duplex/realtime-bridge.ts`、`tests/realtime-duplex.test.ts`、`/api/duplex/ws`、`REALTIME_TOOLS` 与 `bridge.js`/`bridge.css` 旧云端双工残余，全量回归零功能损失。
 
 ## 4. 下一阶段待办
 1. **端到端实机体验验收**：在原生 Electron 灵动岛实测离线语音字幕 + 桌面操控 + 原地派单确认 → `Antigravity` 执行 → `review` 验收。
@@ -50,4 +54,4 @@
 - **`agy.exe` 参数顺序**：`-p` 必须紧跟 prompt，且 `--mode plan` 时不要传 `--disable-slash-commands`。
 - **`AGENT_DESKTOP_HOME` 隐私校验**：宿主 `~/.agent-desktop` 含外部沙箱 ACL，本项目统一使用私有 ACL 的 `data/agent-desktop-home`（清理数据时切勿删除）。
 - **Node 24 断连取消监听**：`req.on("close")` 在读完 JSON 请求体后即触发，真实客户端中止必须监听 **`res.on("close")`**。
-- **常用验证命令**：9 套单测 `test:gate` | `test:desktop` | `test:cua` | `test:asr` | `test:slots` | `test:orchestrator` | `test:realtime` | `test:ui-invariants` | `test:prompt-loop`；端到端 `npm run e2e:shell` | 原生壳 `npm run desktop` | 入口 `START_HERE.md` | 索引 `docs/INDEX.md` | 致谢 `THIRD_PARTY_NOTICES.md`
+- **常用验证命令**：9 套单测 `test:props` | `test:gate` | `test:desktop` | `test:cua` | `test:asr` | `test:slots` | `test:orchestrator` | `test:ui-invariants` | `test:prompt-loop`；端到端 `npm run e2e:shell` | 原生壳 `npm run desktop` | 入口 `START_HERE.md` | 索引 `docs/INDEX.md` | 致谢 `THIRD_PARTY_NOTICES.md`

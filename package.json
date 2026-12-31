@@ -10,7 +10,6 @@
     "test:slots": "node --test tests/slots.test.ts",
     "test:orchestrator": "node --test tests/orchestrator.test.ts",
     "test:ui-invariants": "node --test tests/city-pulse-invariants.test.ts",
-    "test:realtime": "node --test tests/realtime-duplex.test.ts",
     "test:props": "node --test tests/properties.test.ts",
     "test:prompt-loop": "node --test tests/llm-prompt-loop.test.ts",
     "shell": "node src/shell/start.ts",

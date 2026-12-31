@@ -736,14 +736,6 @@ body:not(.native):is([data-mode="island"], [data-mode="edge"], [data-mode="recor
   display: none !important;
 }
 
-.lx-screen-btn.on,
-.low.capsule .solo.startScreen.on,
-.dbase .solo.startScreen.on {
-  color: #a5f3fc !important;
-  background: rgba(34, 211, 238, 0.2) !important;
-  box-shadow: 0 0 0 1px rgba(103, 232, 249, 0.55), 0 0 14px rgba(34, 211, 238, 0.35);
-}
-
 /* Ultra-minimal pure-text floating command bubble (2.0s silence auto-execute, zero buttons) */
 .lx-command-bubble {
   position: fixed;

@@ -868,9 +868,7 @@ export function createLingxiBridge(hooks = {}) {
     if (!cachedStatus) await refreshStatus();
     const mode = cachedStatus?.llm?.configured ? "live" : "stub";
     activePromptCount += 1;
-    hudPhase = "thinking";
-    setHudCaption(`正在执行：${text}`, "tool");
-    if (bubbleOpen) setBubbleStatus(`正在执行：${text}`, "tool");
+    syncBubbleView();
     try {
       const res = await fetch("/api/session/prompt", {
         method: "POST",
@@ -879,20 +877,13 @@ export function createLingxiBridge(hooks = {}) {
       });
       const data = await res.json();
       await refreshStatus();
-      const reply = data?.ok ? (data.assistantText || "执行完成") : `执行失败：${data?.error || "unknown"}`;
-      hudPhase = "idle";
-      setHudCaption(data?.ok ? `灵犀：${reply}` : reply, data?.ok ? "assistant" : "warn");
-      if (bubbleOpen) setBubbleStatus(reply, data?.ok ? "done" : "warn");
       return { ...data, mode };
     } catch (err) {
       const errMsg = err instanceof Error ? err.message : String(err);
-      hudPhase = "idle";
-      setHudCaption(`执行失败：${errMsg}`, "warn");
-      if (bubbleOpen) setBubbleStatus(`执行失败：${errMsg}`, "warn");
       return { ok: false, mode, error: errMsg };
     } finally {
       activePromptCount = Math.max(0, activePromptCount - 1);
-      updateDuplexHud();
+      syncBubbleView();
     }
   }
 
@@ -947,11 +938,9 @@ export function createLingxiBridge(hooks = {}) {
 
   let voiceActive = false;
   let voiceMode = "work";
-  let voiceTransport = "none"; // "none" | "local_asr" | "realtime" | "browser_speech"
+  let voiceTransport = "none"; // "none" | "local_asr" | "browser_speech"
   let browserSpeechRec = null;
   let browserSpeechActive = false;
-  let screenActive = false;
-  let screenStats = { accepted: 0, dropped: 0, lastDiffRatio: 0 };
 
   // Ultra-minimal pure-text floating command bubble (2.0s silence auto-execute, zero buttons).
   const AUTO_EXEC_DELAY_MS = 2000;
@@ -962,8 +951,6 @@ export function createLingxiBridge(hooks = {}) {
   let bubbleLastEscAt = 0;
   let bubbleAutoTimer = null;
   let bubbleFadeTimer = null;
-  let bubbleTimerKey = 0;
-  let hudPhase = "idle";
 
   function clearBubbleAutoTimer() {
     if (bubbleAutoTimer) {
@@ -1003,7 +990,6 @@ export function createLingxiBridge(hooks = {}) {
       void fill.offsetWidth;
       fill.style.animation = `lx-bubble-drain ${AUTO_EXEC_DELAY_MS}ms linear forwards`;
     }
-    bubbleTimerKey += 1;
   }
 
   function scheduleBubbleAutoExec() {
@@ -1035,11 +1021,6 @@ export function createLingxiBridge(hooks = {}) {
     }, delayMs);
   }
 
-  function setBubbleStatus(_text, _kind = "info") {
-    // Minimal UI: keep execution feedback silent in background; bubble shows spoken text only.
-    syncBubbleView();
-  }
-
   function appendTranscriptToBubble(text, isFinal) {
     const clean = String(text || "").trim();
     if (!clean) return;
@@ -1054,27 +1035,10 @@ export function createLingxiBridge(hooks = {}) {
     scheduleBubbleAutoExec();
   }
 
-  function updateDuplexHud() {
-    // Minimal UI: top HUD bar intentionally removed.
-    syncBubbleView();
-  }
-
-  function setHudCaption(_text, _kind = "info") {
-    // Minimal UI: silent background execution without top caption bar.
-    syncBubbleView();
-  }
-
   function setVoiceMode(nextMode) {
-    const normalized = nextMode === "chat" ? "chat" : "work";
-    voiceMode = normalized;
-    if (voiceWs && voiceWs.readyState === WebSocket.OPEN) {
-      voiceWs.send(JSON.stringify({ type: "set_mode", mode: normalized }));
-    }
-    if (normalized === "work") {
-      flushVoicePlayback();
-    }
+    voiceMode = nextMode === "chat" ? "chat" : "work";
     syncBubbleView();
-    return normalized;
+    return voiceMode;
   }
 
   function executeVoiceCommand(rawText) {
@@ -1088,12 +1052,6 @@ export function createLingxiBridge(hooks = {}) {
     bubbleRunning = true;
     syncBubbleView();
 
-    if (voiceTransport === "realtime" && voiceReady && voiceWs && voiceWs.readyState === WebSocket.OPEN) {
-      voiceWs.send(JSON.stringify({ type: "execute_command", text }));
-      bubbleDraft = "";
-      fadeOutBubbleSoon(600);
-      return Promise.resolve({ ok: true, via: "realtime" });
-    }
     return sendPrompt(text).then((res) => {
       bubbleDraft = "";
       bubbleInterim = "";
@@ -1121,20 +1079,17 @@ export function createLingxiBridge(hooks = {}) {
 
   async function startDuplexAll() {
     if (!voiceActive) await startVoice();
-    if (!screenActive) await startScreenShare({ skipMic: true });
     syncBubbleView();
   }
 
   function stopDuplexAll(reason = "esc_stop") {
     clearBubbleAutoTimer();
     clearBubbleFadeTimer();
-    if (screenActive) stopScreenShare(reason);
     if (voiceActive) stopVoice(reason);
     bubbleDraft = "";
     bubbleInterim = "";
     bubbleRunning = false;
     bubbleOpen = false;
-    hudPhase = "idle";
     syncBubbleView();
   }
 
@@ -1144,7 +1099,7 @@ export function createLingxiBridge(hooks = {}) {
     document.addEventListener("keydown", (e) => {
       if (e.key !== "Escape" || e.repeat) return;
       const now = Date.now();
-      const active = voiceActive || screenActive || bubbleRunning || activePromptCount > 0 || bubbleOpen;
+      const active = voiceActive || bubbleRunning || activePromptCount > 0 || bubbleOpen;
       if (active && now - bubbleLastEscAt <= 1000) {
         bubbleLastEscAt = 0;
         e.preventDefault();
@@ -1243,7 +1198,7 @@ export function createLingxiBridge(hooks = {}) {
     // ignore SSE init errors
   }
 
-  // Realtime duplex voice controller (qwen3.8-omni-flash-realtime via backend /api/duplex/ws relay).
+  // Local offline voice controller (SenseVoice-Small + Silero VAD via /api/asr/ws, browser Speech fallback).
   let voiceWs = null;
   let voiceReady = false;
   let voicePhase = "idle";
@@ -1253,11 +1208,7 @@ export function createLingxiBridge(hooks = {}) {
   let voiceMicCtx = null;
   let voiceMicNode = null;
   let voiceMicSource = null;
-  let voicePlayCtx = null;
-  let voiceNextPlayTime = 0;
-  let voicePlaySources = [];
   let voicePreReadyQueue = [];
-  let voiceAssistantBuf = "";
   let voiceEpoch = 0;
 
   function getVoiceState() {
@@ -1269,9 +1220,9 @@ export function createLingxiBridge(hooks = {}) {
       generation: voiceGeneration,
       level: voiceLevel,
       browserSpeech: browserSpeechActive,
-      configured: Boolean(cachedStatus?.realtime?.configured),
-      model: cachedStatus?.realtime?.model || null,
-      voice: cachedStatus?.realtime?.voice || null,
+      configured: false,
+      model: null,
+      voice: null,
     };
   }
 
@@ -1298,11 +1249,9 @@ export function createLingxiBridge(hooks = {}) {
   function startBrowserSpeech() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      const msg = "当前浏览器不支持原生语音转写，请直接在指令气泡打字并按 Enter 执行";
       bubbleOpen = true;
-      setBubbleStatus(msg, "warn");
-      setHudCaption(msg, "warn");
-      return { ok: false, error: "SPEECH_UNSUPPORTED", message: msg };
+      syncBubbleView();
+      return { ok: false, error: "SPEECH_UNSUPPORTED", message: "当前浏览器不支持原生语音转写，请直接在指令气泡打字并按 Enter 执行" };
     }
     stopBrowserSpeech();
     voiceActive = true;
@@ -1327,14 +1276,12 @@ export function createLingxiBridge(hooks = {}) {
         if (!transcript) continue;
         if (res.isFinal) {
           appendTranscriptToBubble(transcript, true);
-          setHudCaption(`我：${transcript}`, "user");
         } else {
           interim = interim ? `${interim} ${transcript}` : transcript;
         }
       }
       if (interim) {
         appendTranscriptToBubble(interim, false);
-        setHudCaption(`正在收音：${interim}`, "voice");
       }
     };
 
@@ -1342,11 +1289,8 @@ export function createLingxiBridge(hooks = {}) {
       const errCode = String(event?.error || "speech_error");
       if (errCode === "no-speech" || errCode === "aborted") return;
       if (errCode === "not-allowed" || errCode === "service-not-allowed") {
-        setBubbleStatus("麦克风权限未开启，可直接打字按 Enter 执行", "warn");
         stopVoice("mic_denied");
-        return;
       }
-      setHudCaption(`语音转写提示：${errCode}`, "warn");
     };
 
     rec.onend = () => {
@@ -1361,14 +1305,11 @@ export function createLingxiBridge(hooks = {}) {
 
     try {
       rec.start();
-      setHudCaption("静默工作 · 免费本地语音转写中（说进气泡，点执行/回车）", "voice");
-      setBubbleStatus("免费语音转写已开启，说完后点「执行」或按 Enter", "info");
-      updateDuplexHud();
+      syncBubbleView();
       return { ok: true, via: "browser_speech" };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       stopVoice("speech_start_failed");
-      setBubbleStatus(`语音启动失败：${msg}`, "warn");
       return { ok: false, error: msg };
     }
   }
@@ -1392,285 +1333,23 @@ export function createLingxiBridge(hooks = {}) {
   }
 
   function emitVoiceState(extra = {}) {
-    hudPhase = voicePhase || "idle";
-    if (extra.event === "connecting") setHudCaption("正在连接实时双工…", "info");
-    else if (extra.event === "ready") {
-      setHudCaption(
-        voiceMode === "work"
-          ? "静默工作已连接 · 说话转写进气泡，点执行/回车"
-          : `陪聊模式已连接（${extra.model || "qwen3.8-omni-flash-realtime"}）· 可随时打断`,
-        "voice",
-      );
-    } else if (extra.event === "speech_started") {
-      syncBubbleView();
-      setHudCaption("正在收音转写…", "voice");
-    } else if (extra.event === "user_transcript" && extra.text) {
-      if (voiceMode === "work") appendTranscriptToBubble(extra.text, Boolean(extra.isFinal));
-      setHudCaption(`我：${extra.text}`, "user");
-    } else if (extra.event === "assistant_transcript_delta" && extra.text) {
-      setHudCaption(`灵犀：${extra.text}`, "assistant");
-      if (voiceMode === "work") setBubbleStatus(`灵犀：${extra.text}`, "tool");
-    } else if (extra.event === "assistant_transcript_done" && extra.text) {
-      setHudCaption(`灵犀：${extra.text}`, "assistant");
-      if (voiceMode === "work") setBubbleStatus(extra.text, "done");
-    } else if (extra.event === "tool_call_start") {
-      setHudCaption(`正在执行：${extra.name || ""}…`, "tool");
-      setBubbleStatus(`正在执行：${extra.name || ""}…`, "tool");
-    } else if (extra.event === "tool_call_end") {
-      const msg = extra.blocked ? `已拦截：${extra.name || ""}` : `完成：${extra.name || ""}`;
-      setHudCaption(msg, extra.blocked ? "warn" : "tool");
-      setBubbleStatus(msg, extra.blocked ? "warn" : "tool");
-    } else if (extra.event === "response_done") {
-      if (!extra.hasToolCalls) bubbleRunning = false;
-      updateDuplexHud();
-    } else if (extra.event === "mode_changed") {
-      updateDuplexHud();
-    } else if (extra.event === "interrupt") {
-      bubbleRunning = false;
-      setHudCaption("已打断，继续待命", "voice");
-    } else if (extra.event === "error" && extra.message) {
-      bubbleRunning = false;
-      setHudCaption(`语音异常：${extra.message}`, "warn");
-      setBubbleStatus(`异常：${extra.message}`, "warn");
-    } else if (extra.event === "stopped") {
-      bubbleRunning = false;
-      setHudCaption("已停止实时语音", "idle");
-    } else updateDuplexHud();
+    syncBubbleView();
     hooks.onVoiceStateChange?.({ ...getVoiceState(), ...extra });
   }
 
-  function flushVoicePlayback() {
-    for (const src of voicePlaySources) {
-      try {
-        src.stop();
-        src.disconnect();
-      } catch {
-        // ignore stopped node
-      }
-    }
-    voicePlaySources = [];
-    voiceNextPlayTime = 0;
-  }
-
-  function decodeBase64Pcm24(base64) {
-    const bin = atob(base64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i += 1) {
-      bytes[i] = bin.charCodeAt(i);
-    }
-    const int16 = new Int16Array(bytes.buffer);
-    const float32 = new Float32Array(int16.length);
-    for (let i = 0; i < int16.length; i += 1) {
-      float32[i] = int16[i] / 32768;
-    }
-    return float32;
-  }
-
-  function playPcm24Base64(base64, generation) {
-    if (!voicePlayCtx || voicePlayCtx.state === "closed") return;
-    if (typeof generation === "number" && generation < voiceGeneration) return;
-    const samples = decodeBase64Pcm24(base64);
-    if (samples.length === 0) return;
-    const buf = voicePlayCtx.createBuffer(1, samples.length, 24000);
-    buf.getChannelData(0).set(samples);
-    const src = voicePlayCtx.createBufferSource();
-    src.buffer = buf;
-    src.connect(voicePlayCtx.destination);
-    const startAt = Math.max(voicePlayCtx.currentTime + 0.02, voiceNextPlayTime);
-    voiceNextPlayTime = startAt + buf.duration;
-    voicePlaySources.push(src);
-    src.onended = () => {
-      voicePlaySources = voicePlaySources.filter((n) => n !== src);
-    };
-    src.start(startAt);
-  }
-
-  // Realtime screen-share keyframe controller (getDisplayMedia -> 16x9 luma dedup -> /api/duplex/ws image).
-  let screenStream = null;
-  let screenVideo = null;
-  let screenTimer = null;
-  let screenCaptureCanvas = null;
-  let screenSampleCanvas = null;
-  let screenLastSamples = null;
-  let screenLastSentTs = 0;
-  let screenPendingFirstFrame = false;
-
+  // Compatibility stubs: screen vision is now on-demand inside single-hop CUA loop.
   function getScreenState() {
+    return { active: false, accepted: 0, dropped: 0, lastDiffRatio: 0 };
+  }
+
+  function stopScreenShare() {}
+
+  async function startScreenShare() {
     return {
-      active: screenActive,
-      accepted: screenStats.accepted,
-      dropped: screenStats.dropped,
-      lastDiffRatio: screenStats.lastDiffRatio,
+      ok: false,
+      error: "ON_DEMAND_VISION",
+      message: "已启用按需视觉看屏：发指令时自动截屏定位，无需持续共享屏幕",
     };
-  }
-
-  function emitScreenState(extra = {}) {
-    if (extra.event === "started") setHudCaption("已开启屏幕共享（关键帧去重实时看屏）", "voice");
-    else if (extra.event === "stopped") setHudCaption(voiceActive ? "已停止共享屏幕（保持语音中）" : "已停止共享屏幕", "idle");
-    else if (extra.event === "error" && extra.message) setHudCaption(`看屏异常：${extra.message}`, "warn");
-    else updateDuplexHud();
-    hooks.onScreenStateChange?.({ ...getScreenState(), ...extra });
-  }
-
-  function computeSamplesAndDiff(video) {
-    if (!screenSampleCanvas) {
-      screenSampleCanvas = document.createElement("canvas");
-      screenSampleCanvas.width = 16;
-      screenSampleCanvas.height = 9;
-    }
-    const ctx = screenSampleCanvas.getContext("2d", { willReadFrequently: true });
-    if (!ctx) return { samples: null, diffRatio: 1 };
-    ctx.drawImage(video, 0, 0, 16, 9);
-    const data = ctx.getImageData(0, 0, 16, 9).data;
-    const samples = new Array(144);
-    let totalDiff = 0;
-    for (let i = 0; i < 144; i += 1) {
-      const idx = i * 4;
-      const lum = Math.round(data[idx] * 0.299 + data[idx + 1] * 0.587 + data[idx + 2] * 0.114);
-      samples[i] = lum;
-      if (screenLastSamples) {
-        totalDiff += Math.abs(lum - screenLastSamples[i]) / 255;
-      }
-    }
-    const diffRatio = screenLastSamples ? Number((totalDiff / 144).toFixed(4)) : 1;
-    return { samples, diffRatio };
-  }
-
-  function captureAndSendScreenFrame(force = false) {
-    if (!screenActive || !screenVideo) return false;
-    if (screenVideo.readyState < 2 || !screenVideo.videoWidth || !screenVideo.videoHeight) return false;
-    if (!voiceReady || !voiceWs || voiceWs.readyState !== WebSocket.OPEN) {
-      if (force) screenPendingFirstFrame = true;
-      return false;
-    }
-    const now = Date.now();
-    const { samples, diffRatio } = computeSamplesAndDiff(screenVideo);
-    const keepaliveDue = now - screenLastSentTs >= 10000;
-    if (!force && screenLastSamples && diffRatio < 0.06 && !keepaliveDue) {
-      screenStats.dropped += 1;
-      screenStats.lastDiffRatio = diffRatio;
-      emitScreenState({ event: "frame_dropped" });
-      return false;
-    }
-    const maxW = 1024;
-    const maxH = 640;
-    const scale = Math.min(1, maxW / screenVideo.videoWidth, maxH / screenVideo.videoHeight);
-    const w = Math.max(1, Math.round(screenVideo.videoWidth * scale));
-    const h = Math.max(1, Math.round(screenVideo.videoHeight * scale));
-    if (!screenCaptureCanvas) screenCaptureCanvas = document.createElement("canvas");
-    if (screenCaptureCanvas.width !== w || screenCaptureCanvas.height !== h) {
-      screenCaptureCanvas.width = w;
-      screenCaptureCanvas.height = h;
-    }
-    const ctx = screenCaptureCanvas.getContext("2d", { alpha: false });
-    if (!ctx) return false;
-    ctx.drawImage(screenVideo, 0, 0, w, h);
-    const dataUrl = screenCaptureCanvas.toDataURL("image/jpeg", 0.72);
-    const b64 = dataUrl.replace(/^data:image\/[^;]+;base64,/i, "");
-    screenLastSamples = samples;
-    screenLastSentTs = now;
-    screenPendingFirstFrame = false;
-    screenStats.lastDiffRatio = diffRatio;
-    voiceWs.send(
-      JSON.stringify({
-        type: "image",
-        data: b64,
-        ...(samples ? { samples } : {}),
-        width: w,
-        height: h,
-        timestampMs: now,
-        force: Boolean(force),
-        source: "browser_screen",
-      }),
-    );
-    return true;
-  }
-
-  function stopScreenShare(reason = "") {
-    const wasActive = screenActive;
-    screenActive = false;
-    screenPendingFirstFrame = false;
-    if (screenTimer) {
-      clearInterval(screenTimer);
-      screenTimer = null;
-    }
-    if (screenStream) {
-      for (const track of screenStream.getTracks()) {
-        track.onended = null;
-        track.stop();
-      }
-      screenStream = null;
-    }
-    if (screenVideo) {
-      screenVideo.pause();
-      screenVideo.srcObject = null;
-      screenVideo = null;
-    }
-    screenLastSamples = null;
-    screenLastSentTs = 0;
-    if (wasActive) {
-      emitScreenState({ event: "stopped", ...(reason ? { reason } : {}) });
-    }
-  }
-
-  async function startScreenShare(opts = {}) {
-    if (screenActive) return { ok: true, alreadyActive: true };
-    if (!cachedStatus) await refreshStatus();
-    if (!cachedStatus?.realtime?.configured) {
-      const msg = "已启用按需视觉看屏：发指令时自动截屏定位，无需持续共享屏幕";
-      bubbleOpen = true;
-      setHudCaption(msg, "info");
-      setBubbleStatus(msg, "info");
-      return { ok: false, error: "ON_DEMAND_VISION", message: msg };
-    }
-    if (!navigator.mediaDevices?.getDisplayMedia) {
-      const msg = "当前环境不支持屏幕共享（getDisplayMedia）";
-      emitScreenState({ event: "error", message: msg });
-      return { ok: false, error: "UNSUPPORTED", message: msg };
-    }
-    try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        audio: false,
-        video: { frameRate: { max: 4 }, width: { max: 1280 }, height: { max: 720 } },
-      });
-      screenStream = stream;
-      screenActive = true;
-      screenStats = { accepted: 0, dropped: 0, lastDiffRatio: 0 };
-      screenLastSamples = null;
-      screenLastSentTs = 0;
-
-      const video = document.createElement("video");
-      video.muted = true;
-      video.playsInline = true;
-      video.srcObject = stream;
-      screenVideo = video;
-      await video.play().catch(() => {});
-
-      const track = stream.getVideoTracks()[0];
-      if (track) {
-        track.onended = () => {
-          if (screenActive) stopScreenShare("track_ended");
-        };
-      }
-
-      if (!voiceActive) {
-        await startVoice({ skipMic: Boolean(opts.skipMic) });
-      }
-
-      screenPendingFirstFrame = true;
-      captureAndSendScreenFrame(true);
-      screenTimer = setInterval(() => {
-        if (screenActive) captureAndSendScreenFrame(screenPendingFirstFrame);
-      }, 800);
-
-      emitScreenState({ event: "started" });
-      return { ok: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      stopScreenShare("start_failed");
-      emitScreenState({ event: "error", message: msg });
-      return { ok: false, error: msg };
-    }
   }
 
   async function startLocalAsrVoice() {
@@ -1682,8 +1361,6 @@ export function createLingxiBridge(hooks = {}) {
     voiceTransport = "local_asr";
     voicePreReadyQueue = [];
     bubbleOpen = true;
-    setHudCaption("正在加载本机 SenseVoice 离线语音引擎…", "info");
-    setBubbleStatus("正在初始化本机 SenseVoice-Small + Silero VAD…", "info");
     emitVoiceState({ event: "connecting", transport: "local_asr" });
 
     try {
@@ -1708,28 +1385,19 @@ export function createLingxiBridge(hooks = {}) {
             if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
           }
           voicePreReadyQueue = [];
-          setHudCaption("静默工作 · 本机 SenseVoice 离线语音就绪（说进气泡，点执行/回车）", "voice");
-          setBubbleStatus("本机离线语音已就绪（零云端额度），说完后点「执行」或按 Enter", "info");
-          updateDuplexHud();
-          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "ready", transport: "local_asr" });
+          emitVoiceState({ event: "ready", transport: "local_asr" });
         } else if (msg.type === "speech_started") {
           voicePhase = "listening";
-          setHudCaption("本机 SenseVoice 正在听你说话…", "voice");
-          syncBubbleView();
-          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "speech_started", transport: "local_asr" });
+          emitVoiceState({ event: "speech_started", transport: "local_asr" });
         } else if (msg.type === "user_transcript" && msg.text) {
           appendTranscriptToBubble(msg.text, Boolean(msg.isFinal));
-          setHudCaption(`我：${msg.text}`, "user");
-          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "user_transcript", text: msg.text, isFinal: Boolean(msg.isFinal), transport: "local_asr" });
+          emitVoiceState({ event: "user_transcript", text: msg.text, isFinal: Boolean(msg.isFinal), transport: "local_asr" });
         } else if (msg.type === "speech_stopped") {
           voicePhase = "listening";
-          updateDuplexHud();
-          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "speech_stopped", transport: "local_asr" });
+          emitVoiceState({ event: "speech_stopped", transport: "local_asr" });
         } else if (msg.type === "error") {
           const errText = msg.message || msg.code || "本机离线语音错误";
-          setHudCaption(`本机语音提示：${errText}`, "warn");
-          setBubbleStatus(`本机语音异常：${errText}`, "warn");
-          hooks.onVoiceStateChange?.({ ...getVoiceState(), event: "error", message: errText, transport: "local_asr" });
+          emitVoiceState({ event: "error", message: errText, transport: "local_asr" });
         }
       });
 
@@ -1792,7 +1460,6 @@ export function createLingxiBridge(hooks = {}) {
         if (track) {
           track.onended = () => {
             if (epoch === voiceEpoch) {
-              setBubbleStatus("麦克风已断开", "warn");
               stopVoice("mic_ended");
             }
           };
@@ -1801,24 +1468,15 @@ export function createLingxiBridge(hooks = {}) {
       return { ok: true, via: "local_asr" };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      const errName = err instanceof Error ? err.name : "";
       stopVoice("local_asr_failed");
       bubbleOpen = true;
-      if (errName === "NotAllowedError" || errName === "NotFoundError" || /permission|denied|not found/i.test(msg)) {
-        const hint = "侧栏未获麦克风权限：可直接在此打字按 Enter 执行，或在系统浏览器打开 http://127.0.0.1:18765/ 开麦";
-        setHudCaption(hint, "warn");
-        setBubbleStatus(hint, "warn");
-        syncBubbleView();
-      } else {
-        setBubbleStatus(`本机语音启动失败：${msg}`, "warn");
-      }
+      syncBubbleView();
       return { ok: false, error: msg };
     }
   }
 
   function stopVoice(reason = "") {
     stopBrowserSpeech();
-    if (screenActive) stopScreenShare("voice_stopped");
     voiceEpoch += 1;
     voiceActive = false;
     voiceReady = false;
@@ -1826,8 +1484,6 @@ export function createLingxiBridge(hooks = {}) {
     voiceTransport = "none";
     voiceLevel = 0;
     voicePreReadyQueue = [];
-    voiceAssistantBuf = "";
-    flushVoicePlayback();
     if (voiceMicStream) {
       for (const track of voiceMicStream.getTracks()) {
         track.onended = null;
@@ -1847,10 +1503,6 @@ export function createLingxiBridge(hooks = {}) {
       voiceMicCtx.close().catch(() => {});
     }
     voiceMicCtx = null;
-    if (voicePlayCtx && voicePlayCtx.state !== "closed") {
-      voicePlayCtx.close().catch(() => {});
-    }
-    voicePlayCtx = null;
     if (voiceWs) {
       const ws = voiceWs;
       voiceWs = null;
@@ -1859,214 +1511,38 @@ export function createLingxiBridge(hooks = {}) {
     emitVoiceState({ event: "stopped", ...(reason ? { reason } : {}) });
   }
 
-  async function startVoice(opts = {}) {
+  async function startVoice() {
     if (voiceActive) return { ok: true, alreadyActive: true };
     if (!cachedStatus) await refreshStatus();
-    if (cachedStatus?.localAsr?.available && (!cachedStatus?.realtime?.configured || voiceMode === "work")) {
+    if (cachedStatus?.localAsr?.available) {
       return startLocalAsrVoice();
     }
-    if (!cachedStatus?.realtime?.configured) {
-      if (hasBrowserSpeech()) {
-        return startBrowserSpeech();
-      }
-      const errMsg = "已切换免费通道：请直接在指令气泡打字并按 Enter 执行（未检测到本机离线语音模型）";
-      bubbleOpen = true;
-      setBubbleStatus(errMsg, "info");
-      emitVoiceState({ event: "error", message: errMsg });
-      return { ok: false, error: "REALTIME_UNCONFIGURED", message: errMsg };
+    if (hasBrowserSpeech()) {
+      return startBrowserSpeech();
     }
-    const epoch = ++voiceEpoch;
-    voiceActive = true;
-    voiceReady = false;
-    voicePhase = "connecting";
-    voiceTransport = "realtime";
-    voiceAssistantBuf = "";
-    voicePreReadyQueue = [];
-    emitVoiceState({ event: "connecting" });
-
-    try {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      voicePlayCtx = new AudioCtx({ sampleRate: 24000, latencyHint: "interactive" });
-      await voicePlayCtx.resume().catch(() => {});
-      if (epoch !== voiceEpoch) {
-        stopVoice();
-        return { ok: false, error: "CANCELLED" };
-      }
-
-      const proto = location.protocol === "https:" ? "wss:" : "ws:";
-      const ws = new WebSocket(`${proto}//${location.host}/api/duplex/ws?mode=${encodeURIComponent(voiceMode)}`);
-      ws.binaryType = "arraybuffer";
-      voiceWs = ws;
-
-      ws.addEventListener("message", (ev) => {
-        if (epoch !== voiceEpoch) return;
-        let msg;
-        try {
-          msg = JSON.parse(String(ev.data || "{}"));
-        } catch {
-          return;
-        }
-        if (msg.type === "ready") {
-          voiceReady = true;
-          voicePhase = "listening";
-          if (typeof msg.generation === "number") voiceGeneration = msg.generation;
-          for (const chunk of voicePreReadyQueue) {
-            if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
-          }
-          voicePreReadyQueue = [];
-          emitVoiceState({ event: "ready", model: msg.model, voice: msg.voice });
-          if (screenActive) captureAndSendScreenFrame(true);
-        } else if (msg.type === "frame_decision") {
-          const d = msg.decision;
-          if (d) {
-            if (d.accepted) screenStats.accepted += 1;
-            else screenStats.dropped += 1;
-            if (typeof d.diffRatio === "number") screenStats.lastDiffRatio = d.diffRatio;
-            emitScreenState({ event: "frame_decision", decision: d });
-          }
-        } else if (msg.type === "tool_call_start") {
-          emitVoiceState({ event: "tool_call_start", name: msg.name, callId: msg.callId, args: msg.args });
-        } else if (msg.type === "tool_call_end") {
-          emitVoiceState({
-            event: "tool_call_end",
-            name: msg.name,
-            callId: msg.callId,
-            blocked: Boolean(msg.blocked),
-            isError: Boolean(msg.isError),
-            summary: msg.summary || "",
-          });
-        } else if (msg.type === "barge_in" || msg.type === "interrupt") {
-          if (typeof msg.generation === "number") voiceGeneration = msg.generation;
-          else voiceGeneration += 1;
-          voiceAssistantBuf = "";
-          voicePhase = "listening";
-          flushVoicePlayback();
-          emitVoiceState({ event: "interrupt", reason: msg.reason });
-        } else if (msg.type === "speech_started") {
-          emitVoiceState({ event: "speech_started" });
-        } else if (msg.type === "mode_changed") {
-          if (msg.mode === "work" || msg.mode === "chat") voiceMode = msg.mode;
-          emitVoiceState({ event: "mode_changed", mode: voiceMode });
-        } else if (msg.type === "speech_stopped") {
-          voicePhase = voiceMode === "work" ? "listening" : "thinking";
-          emitVoiceState({ event: "speech_stopped" });
-        } else if (msg.type === "user_transcript") {
-          emitVoiceState({ event: "user_transcript", text: msg.text, isFinal: Boolean(msg.isFinal) });
-        } else if (msg.type === "assistant_transcript_delta") {
-          voiceAssistantBuf += msg.delta || "";
-          emitVoiceState({ event: "assistant_transcript_delta", delta: msg.delta || "", text: voiceAssistantBuf });
-        } else if (msg.type === "assistant_transcript_done") {
-          const text = msg.text || voiceAssistantBuf;
-          voiceAssistantBuf = "";
-          emitVoiceState({ event: "assistant_transcript_done", text });
-        } else if (msg.type === "audio_delta") {
-          if (voiceMode === "work") return;
-          voicePhase = "speaking";
-          playPcm24Base64(msg.audio, msg.generation);
-          emitVoiceState({ event: "audio_delta" });
-        } else if (msg.type === "response_done") {
-          voicePhase = "listening";
-          emitVoiceState({ event: "response_done", status: msg.status, hasToolCalls: Boolean(msg.hasToolCalls) });
-        } else if (msg.type === "error") {
-          emitVoiceState({ event: "error", message: msg.message || msg.code || "实时语音错误" });
-        }
-      });
-
-      ws.addEventListener("close", () => {
-        if (epoch === voiceEpoch && voiceActive) {
-          stopVoice("closed");
-        }
-      });
-
-      ws.addEventListener("error", () => {
-        if (epoch === voiceEpoch) {
-          emitVoiceState({ event: "error", message: "实时双工 WebSocket 连接失败" });
-        }
-      });
-
-      if (!opts.skipMic && navigator.mediaDevices?.getUserMedia) {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          audio: {
-            channelCount: 1,
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-          },
-          video: false,
-        });
-        if (epoch !== voiceEpoch) {
-          for (const t of stream.getTracks()) t.stop();
-          return { ok: false, error: "CANCELLED" };
-        }
-        voiceMicStream = stream;
-        const micCtx = new AudioCtx({ sampleRate: 16000, latencyHint: "interactive" });
-        voiceMicCtx = micCtx;
-        await micCtx.audioWorklet.addModule("/duplex-mic-worklet.js");
-        if (epoch !== voiceEpoch) {
-          stopVoice();
-          return { ok: false, error: "CANCELLED" };
-        }
-        voiceMicSource = micCtx.createMediaStreamSource(stream);
-        voiceMicNode = new AudioWorkletNode(micCtx, "lingxi-duplex-mic");
-        voiceMicNode.port.onmessage = (e) => {
-          if (epoch !== voiceEpoch || !voiceActive) return;
-          const payload = e.data;
-          if (!payload?.pcm) return;
-          voiceLevel = payload.level || 0;
-          const buf = payload.pcm.buffer;
-          if (voiceReady && ws.readyState === WebSocket.OPEN) {
-            ws.send(buf);
-          } else if (voicePreReadyQueue.length < 30) {
-            voicePreReadyQueue.push(buf);
-          }
-        };
-        const silent = micCtx.createGain();
-        silent.gain.value = 0;
-        voiceMicSource.connect(voiceMicNode).connect(silent).connect(micCtx.destination);
-        await micCtx.resume().catch(() => {});
-        const track = stream.getAudioTracks()[0];
-        if (track) {
-          track.onended = () => {
-            if (epoch === voiceEpoch) {
-              emitVoiceState({ event: "error", message: "麦克风已断开" });
-              stopVoice("mic_ended");
-            }
-          };
-        }
-      }
-
-      return { ok: true };
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
-      stopVoice("start_failed");
-      emitVoiceState({ event: "error", message: msg });
-      return { ok: false, error: msg };
-    }
+    const errMsg = "未检测到本机离线语音模型，请直接在指令气泡打字并按 Enter 执行";
+    bubbleOpen = true;
+    emitVoiceState({ event: "error", message: errMsg });
+    return { ok: false, error: "ASR_UNAVAILABLE", message: errMsg };
   }
 
   function interruptVoice(reason = "ui_barge_in") {
     voiceGeneration += 1;
-    voiceAssistantBuf = "";
-    flushVoicePlayback();
-    if (voiceWs && voiceWs.readyState === WebSocket.OPEN) {
-      voiceWs.send(JSON.stringify({ type: "interrupt", reason }));
-      emitVoiceState({ event: "interrupt", reason });
-      return Promise.resolve({ ok: true, via: "ws" });
-    }
+    emitVoiceState({ event: "interrupt", reason });
     return interrupt(reason);
   }
 
   refreshStatus();
   refreshOrchestrator();
-  updateDuplexHud();
+  syncBubbleView();
 
   return {
     getStatus: () => cachedStatus,
     getOrchestratorState: () => cachedOrchestrator,
     isPromptActive: () => activePromptCount > 0,
-    isRealtimeConfigured: () => Boolean(cachedStatus?.realtime?.configured),
+    isRealtimeConfigured: () => false,
     isLocalAsrAvailable: () => Boolean(cachedStatus?.localAsr?.available),
-    isVoiceAvailable: () => Boolean(cachedStatus?.localAsr?.available || cachedStatus?.realtime?.configured || hasBrowserSpeech()),
+    isVoiceAvailable: () => Boolean(cachedStatus?.localAsr?.available || hasBrowserSpeech()),
     isVoiceActive: () => voiceActive,
     getVoiceMode: () => voiceMode,
     setVoiceMode,
@@ -2075,7 +1551,7 @@ export function createLingxiBridge(hooks = {}) {
     startVoice,
     stopVoice,
     interruptVoice,
-    isScreenActive: () => screenActive,
+    isScreenActive: () => false,
     getScreenState,
     startScreenShare,
     stopScreenShare,
