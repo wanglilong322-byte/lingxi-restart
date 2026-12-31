@@ -413,8 +413,27 @@ if (nativeApi) {
     nativeApi.setIgnoreMouseEvents(val);
   };
 
-  // Start click-through outside the capsule immediately
+  const reportHitRect = () => {
+    const r = islandEl.getBoundingClientRect();
+    if (r.width > 0 && r.height > 0) {
+      nativeApi.setHitRect?.({
+        left: r.left,
+        top: r.top,
+        right: r.right,
+        bottom: r.bottom,
+      });
+    }
+  };
+
+  // Start click-through outside the capsule immediately and sync exact DIP hit-rect
   nativeApi.setIgnoreMouseEvents(true);
+  reportHitRect();
+  requestAnimationFrame(reportHitRect);
+  if (typeof ResizeObserver !== "undefined") {
+    const ro = new ResizeObserver(() => reportHitRect());
+    ro.observe(islandEl);
+  }
+  islandEl.addEventListener("transitionend", reportHitRect);
 
   document.addEventListener(
     "mousemove",
@@ -457,6 +476,7 @@ if (nativeApi) {
     startScreenY = e.screenY;
     lastScreenX = e.screenX;
     lastScreenY = e.screenY;
+    nativeApi.setDragging?.(true);
     syncIgnoreMouse(false);
   });
 
@@ -485,6 +505,8 @@ if (nativeApi) {
     isDragging = false;
     dragMoved = false;
     bodyEl.classList.remove("is-dragging");
+    nativeApi.setDragging?.(false);
+    reportHitRect();
     if (didMove) {
       suppressNextExpandClick = true;
       setTimeout(() => {

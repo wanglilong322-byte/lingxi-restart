@@ -7,6 +7,18 @@ contextBridge.exposeInMainWorld("lingxiDesktop", {
   setIgnoreMouseEvents(ignore) {
     ipcRenderer.send("island:set-ignore-mouse", Boolean(ignore));
   },
+  setHitRect(rect) {
+    if (!rect || typeof rect !== "object") return;
+    ipcRenderer.send("island:set-hit-rect", {
+      left: Number(rect.left) || 0,
+      top: Number(rect.top) || 0,
+      right: Number(rect.right) || 0,
+      bottom: Number(rect.bottom) || 0,
+    });
+  },
+  setDragging(dragging) {
+    ipcRenderer.send("island:set-dragging", Boolean(dragging));
+  },
   setAlwaysOnTop(pinned) {
     ipcRenderer.send("island:set-always-on-top", Boolean(pinned));
   },

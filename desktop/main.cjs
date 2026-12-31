@@ -42,6 +42,47 @@ let mainWindow = null;
 let tray = null;
 let serverChild = null;
 let isPinned = true;
+let hitRect = { left: 140, top: 12, right: 360, bottom: 56 };
+let isDragging = false;
+let lastIgnoreMouse = true;
+let hitTimer = null;
+
+function applyIgnoreMouse(nextIgnore) {
+  const val = Boolean(nextIgnore);
+  if (!mainWindow || mainWindow.isDestroyed() || val === lastIgnoreMouse) return;
+  lastIgnoreMouse = val;
+  if (val) {
+    mainWindow.setIgnoreMouseEvents(true, { forward: true });
+  } else {
+    mainWindow.setIgnoreMouseEvents(false);
+  }
+}
+
+function evaluateCursorHit() {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (isDragging) {
+    applyIgnoreMouse(false);
+    return;
+  }
+  const pt = screen.getCursorScreenPoint();
+  const [wx, wy] = mainWindow.getPosition();
+  const lx = pt.x - wx;
+  const ly = pt.y - wy;
+  const pad = 6;
+  const inside =
+    lx >= hitRect.left - pad &&
+    lx <= hitRect.right + pad &&
+    ly >= hitRect.top - pad &&
+    ly <= hitRect.bottom + pad;
+  applyIgnoreMouse(!inside);
+}
+
+function stopHitTracker() {
+  if (hitTimer) {
+    clearInterval(hitTimer);
+    hitTimer = null;
+  }
+}
 
 function checkServerOnce(timeoutMs = 1200) {
   return new Promise((resolve) => {
@@ -215,12 +256,31 @@ function getEnvInfo() {
 
 function registerIpc() {
   ipcMain.on("island:set-ignore-mouse", (_event, ignore) => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (ignore) {
-      mainWindow.setIgnoreMouseEvents(true, { forward: true });
-    } else {
-      mainWindow.setIgnoreMouseEvents(false);
+    applyIgnoreMouse(Boolean(ignore));
+  });
+
+  ipcMain.on("island:set-hit-rect", (_event, rect) => {
+    if (!rect || typeof rect !== "object") return;
+    const left = Number(rect.left);
+    const top = Number(rect.top);
+    const right = Number(rect.right);
+    const bottom = Number(rect.bottom);
+    if (
+      Number.isFinite(left) &&
+      Number.isFinite(top) &&
+      Number.isFinite(right) &&
+      Number.isFinite(bottom) &&
+      right > left &&
+      bottom > top
+    ) {
+      hitRect = { left, top, right, bottom };
+      evaluateCursorHit();
     }
+  });
+
+  ipcMain.on("island:set-dragging", (_event, dragging) => {
+    isDragging = Boolean(dragging);
+    evaluateCursorHit();
   });
 
   ipcMain.on("island:set-always-on-top", (_event, pinned) => {
@@ -310,6 +370,9 @@ function createWindow() {
   mainWindow.webContents.once("did-finish-load", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.showInactive();
+    stopHitTracker();
+    evaluateCursorHit();
+    hitTimer = setInterval(evaluateCursorHit, 33);
 
     const envInfo = getEnvInfo();
     const readyPayload = {
@@ -332,6 +395,7 @@ function createWindow() {
   });
 
   mainWindow.on("closed", () => {
+    stopHitTracker();
     mainWindow = null;
   });
 
@@ -375,6 +439,7 @@ if (!gotLock && smokeExitMs === null) {
   });
 
   app.on("before-quit", () => {
+    stopHitTracker();
     if (serverChild && !serverChild.killed && serverChild.exitCode === null) {
       serverChild.kill("SIGTERM");
     }
