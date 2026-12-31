@@ -10,7 +10,7 @@
 ## 2. 当前基线（2027-01-01）
 - **在线服务**：`http://127.0.0.1:18765/`（`node src/shell/start.ts`）+ 原生 Electron 灵动岛（`node scripts/desktop.ts`，含 `subtitleWindow` 与托盘图标）。
 - **远端同步**：`origin/main` 已同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先提交覆盖多代理实连、完成回执、原生 Electron 灵动岛、静默气泡、7×24 常驻 VAD、以及本次 4 项架构根治提交（**未 `git push`**）。
-- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`data/agent-desktop-home`）+ 本机 Magpie 快脑 **`auto/glm-5.3-flash`**（透传 `enable_thinking: false` 关隐藏思考）+ 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
+- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`data/agent-desktop-home`）+ **双通道模型设置**（通道 1：本机 Magpie 号池 `127.0.0.1:3425`；通道 2：指定 API 三标准协议 OpenAI / Anthropic / Gemini，当前启用 `custom / gpt-6.2-sol @ https://www.juapi.net/v1`，Key 仅存 `data/llm-prefs.json`）+ 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
 
 ## 3. 已完成进度（详见 `CHARTER.md` 划横线清单）
 - ~~Phase 1–5~~：双底座、硬权限闸门、四套 WebGL 皮肤（含城市脉络 8 项属性测试）、多代理看板与 `dry-run` 派单预览底座。
@@ -28,7 +28,7 @@
   - 无边框系统级透明可穿透壳（主进程 33ms DIP `hitRect` 追踪）、统一横向海豚与 `desktop/lingxi-island.ico`、桌面快捷方式 `灵犀灵动岛.lnk`、黑曜石玻璃分层与浮动皮肤气泡。
   - **Stage 1（`b442dd6`）**：原生独立指挥台窗口、抽屉重排（`灵犀 / v0.1` + 右上 `Codex/AGY/DSH` 状态点 + 5 图标 + 底栏 `静默/Chat` 与 `语音`）、互斥「设置 / 体检配对」子面板、灵动岛原地派单/高危确认卡。
   - **Stage 2（`479b6aa` → `d6df8ec`）**：Skydive 式透明可拖拽纯白字幕气泡 `/subtitle`、静默零打扰（只弹语音与确认按钮，待机动画清零）、7×24 常驻 VAD 连续收音（取消 12s/20s 截断、停顿 2.5s 提交、跨指令不断麦）、全局 `Ctrl+Shift+L` / `Alt+Space` / `Ctrl+Shift+X`（350ms 防抖）。
-- ~~双通道模型设置 + 多协议 CUA + 前置安全闸门（本次提交）~~：保留 **Magpie 号池**通道不变，新增 **指定 API** 通道（支持标准 **OpenAI** / **Anthropic** / **Gemini** 三协议、`llm-config.ts` + `cua-loop.ts` + `/api/llm/{config,test,fetch-models}`），灵动岛设置面板补齐新人引导、协议说明、拉取模型列表与连通性测试（API Key 仅存本机 `data/llm-prefs.json` 且脱敏回显）；`cua-loop.ts` 增加循环前 `findSecretOrProtectedViolation` 硬拦截。
+- ~~双通道模型设置 + 多协议 CUA + 稳定性补丁（`a6b9bdb` → `d41135e`）~~：保留 **Magpie 号池**通道不变，新增 **指定 API** 通道（OpenAI / Anthropic / Gemini 三协议 + 根域名自动补全 `/v1` & `/v1beta` + 灵动岛设置面板新人引导/拉取列表/测速 + Key 脱敏仅存 `data/llm-prefs.json`）；`cua-loop.ts` 增加循环前 `findSecretOrProtectedViolation` 硬拦截、区分上游超时与用户急停、开局自动拉起最小化目标应用、`max_tokens: 1024` 与发送前视觉确认规范。
 - ~~单跳视觉 CUA 换芯（`27e6480`）~~：拆除旧 `visual-grounding.ts` 与 4 个冗余工具（`pi-desktop-extension.ts` 瘦身至仅保留 `desktop_observe`/`desktop_act`），新增极简 **`src/desktop/cua-loop.ts`**（1280px JPEG 压缩、单跳视觉 7 原子动作、硬闸门与熔断护栏），`server.ts` 接入三路分流（`fast-intent` → `cua-loop` → 瘦身 Pi 编排）并在中止后自动重置热会话；`start.ts` 默认关闭 `enableAiCursorOverlay`（裸速点击，环境变量 `LINGXI_AI_CURSOR=1` 可选开启）；`action-compiler.ts` 自动将坐标 `double-click` 转为 `mouse-click --count 2`。
 - ~~4 项架构根治 + 冗余清理（`e663c16`）~~：
   - `server.ts`：断连取消改为 **`res.on("close")`**（修复 Node 24 下 `req.on("close")` 提前触发导致旧任务不中止），并启用**新指令抢占旧任务**（零排队延迟）。

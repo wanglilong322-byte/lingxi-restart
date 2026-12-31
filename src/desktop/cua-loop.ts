@@ -161,31 +161,6 @@ function extractAppAliases(appName: string): string[] {
   return [cleaned];
 }
 
-function findMatchingWindow(
-  data: unknown,
-  aliases: string[],
-): { id: string; title: string } | null {
-  const list = Array.isArray(data)
-    ? data
-    : data && typeof data === "object" && Array.isArray((data as { windows?: unknown }).windows)
-      ? (data as { windows: unknown[] }).windows
-      : [];
-  const needles = aliases.map((a) => a.toLowerCase()).filter(Boolean);
-  for (const item of list) {
-    if (!item || typeof item !== "object") continue;
-    const rec = item as Record<string, unknown>;
-    const id = typeof rec.id === "string" ? rec.id.trim() : "";
-    if (!id) continue;
-    const title = String(rec.title ?? "");
-    const app = String(rec.app ?? rec.app_name ?? "").replace(/\.exe$/i, "");
-    const hay = `${title} ${app}`.toLowerCase();
-    if (needles.some((n) => hay.includes(n))) {
-      return { id, title: title || app };
-    }
-  }
-  return null;
-}
-
 function psQuote(value: string): string {
   return value.replace(/'/g, "''");
 }
@@ -813,7 +788,7 @@ export async function runCuaDesktopLoop(
       const aliases = extractAppAliases(app);
       const listRes = await runner.run("list-windows", [], signal ? { signal } : {});
       if (signal?.aborted || listRes.aborted) return abortResult();
-      const existing = listRes.ok ? findMatchingWindow(listRes.data, aliases) : null;
+      const existing = listRes.ok ? findMatchingWindowDetailed(listRes.data, aliases) : null;
       const execOut = existing
         ? await gate.execute(
             {
