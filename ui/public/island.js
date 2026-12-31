@@ -557,6 +557,7 @@ const settingCustomKey = document.getElementById("setting-custom-key");
 const settingKeyStatus = document.getElementById("setting-key-status");
 const settingCustomModel = document.getElementById("setting-custom-model");
 const customModelDatalist = document.getElementById("custom-model-datalist");
+const customModelChips = document.getElementById("custom-model-chips");
 const btnCustomFetchModels = document.getElementById("btn-custom-fetch-models");
 const btnCustomTest = document.getElementById("btn-custom-test");
 const btnCustomSave = document.getElementById("btn-custom-save");
@@ -1386,9 +1387,46 @@ btnChannelCustom?.addEventListener("click", () => {
   updateProtocolGuide(settingCustomProtocol?.value || "openai");
 });
 
+function clearCustomModelChips() {
+  if (!customModelChips) return;
+  customModelChips.innerHTML = "";
+  customModelChips.hidden = true;
+}
+
+function renderCustomModelChips(list) {
+  if (!customModelChips) return;
+  customModelChips.innerHTML = "";
+  if (!Array.isArray(list) || list.length === 0) {
+    customModelChips.hidden = true;
+    return;
+  }
+  const current = (settingCustomModel?.value || "").trim();
+  for (const m of list) {
+    const id = String(m?.id || "").trim();
+    if (!id) continue;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "custom-model-chip";
+    btn.textContent = m?.name && m.name !== id ? `${id}` : id;
+    btn.title = m?.name || id;
+    btn.classList.toggle("is-selected", id === current);
+    btn.addEventListener("click", () => {
+      if (settingCustomModel) settingCustomModel.value = id;
+      for (const el of customModelChips.querySelectorAll(".custom-model-chip")) {
+        el.classList.toggle("is-selected", el === btn);
+      }
+      setCustomFeedback(`已选择模型：${id}（点击「测试连通」或「保存并切换」）`, true);
+    });
+    customModelChips.appendChild(btn);
+  }
+  customModelChips.hidden = customModelChips.children.length === 0;
+  requestAnimationFrame(() => window.__lingxiReportHitRect?.());
+}
+
 settingCustomProtocol?.addEventListener("change", () => {
   const p = settingCustomProtocol.value || "openai";
   updateProtocolGuide(p);
+  clearCustomModelChips();
   setCustomFeedback("", true);
 });
 
@@ -1420,8 +1458,25 @@ btnCustomFetchModels?.addEventListener("click", async () => {
       }
     }
     if (list.length > 0) {
-      setCustomFeedback(`已拉取 ${list.length} 个模型，点击输入框下拉选择。`, true);
+      const currentVal = (settingCustomModel?.value || "").trim();
+      const shouldAutoFill =
+        list.length === 1 || !currentVal || !list.some((m) => m.id === currentVal);
+      if (shouldAutoFill && settingCustomModel) {
+        settingCustomModel.value = list[0].id;
+      }
+      renderCustomModelChips(list);
+      if (list.length === 1) {
+        setCustomFeedback(`已拉取 1 个模型并自动填入：${list[0].id}（可直接点「测试连通」或「保存并切换」）`, true);
+      } else {
+        setCustomFeedback(
+          shouldAutoFill
+            ? `已拉取 ${list.length} 个模型，已自动填入 ${list[0].id}（可点下方标签切换）`
+            : `已拉取 ${list.length} 个模型（可点下方标签切换）`,
+          true,
+        );
+      }
     } else {
+      clearCustomModelChips();
       setCustomFeedback("未拉到模型列表（该代理可能未开放 /models），可直接手填模型名。", false);
     }
   } catch {
