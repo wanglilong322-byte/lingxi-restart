@@ -19,7 +19,9 @@ const PROJECT_ROOT = path.resolve(__dirname, "..");
 const PORT = Number(process.env.PORT || 18765);
 const ISLAND_URL = `http://127.0.0.1:${PORT}/island`;
 const CONSOLE_URL = `http://127.0.0.1:${PORT}/`;
-const ICON_PATH = path.join(PROJECT_ROOT, "ui", "public", "favicon.png");
+const ICO_PATH = path.join(PROJECT_ROOT, "desktop", "lingxi-island.ico");
+const PNG_ICON_PATH = path.join(PROJECT_ROOT, "ui", "public", "favicon.png");
+const ICON_PATH = fs.existsSync(ICO_PATH) ? ICO_PATH : PNG_ICON_PATH;
 const USER_DATA_DIR = path.join(PROJECT_ROOT, "data", "electron-user-data");
 
 const WIN_W = 500;
@@ -103,7 +105,8 @@ async function ensureServerReady() {
     return "reused";
   }
 
-  serverChild = spawn(process.execPath, [path.join(PROJECT_ROOT, "src", "shell", "start.ts")], {
+  const nodeBin = process.platform === "win32" ? "node.exe" : "node";
+  serverChild = spawn(nodeBin, [path.join(PROJECT_ROOT, "src", "shell", "start.ts")], {
     cwd: PROJECT_ROOT,
     env: { ...process.env, PORT: String(PORT) },
     windowsHide: true,
@@ -225,8 +228,9 @@ function setPinnedState(nextPinned, notifyRenderer = true) {
 }
 
 function createTray() {
-  if (!fs.existsSync(ICON_PATH)) return;
-  const img = nativeImage.createFromPath(ICON_PATH);
+  const trayPath = fs.existsSync(ICO_PATH) ? ICO_PATH : PNG_ICON_PATH;
+  if (!fs.existsSync(trayPath)) return;
+  const img = nativeImage.createFromPath(trayPath);
   if (img.isEmpty()) return;
   tray = new Tray(img.resize({ width: 16, height: 16 }));
   tray.setToolTip("灵犀 · Dynamic Island");
