@@ -1437,6 +1437,7 @@ export async function createShellServer(
         .filter(Boolean)
         .join("\n\n");
 
+      let rtToolAbort = new AbortController();
       const rtSession = new QwenOmniRealtimeSession({
         config: rtConfig,
         duplexSlot,
@@ -1444,7 +1445,9 @@ export async function createShellServer(
         mode: initialMode,
         tools: REALTIME_TOOLS,
         onToolCall: async (call) => {
-          const outcome = await primaryHarness.invokeTool(call.name, call.args);
+          const outcome = await primaryHarness.invokeTool(call.name, call.args, {
+            signal: rtToolAbort.signal,
+          });
           const { output, blocked } = extractHarnessToolText(outcome);
           return { output, blocked, isError: false };
         },
@@ -1503,6 +1506,8 @@ export async function createShellServer(
         } else if (msgType === "set_mode") {
           rtSession.setMode(msg.mode === "chat" ? "chat" : "work");
         } else if (msgType === "interrupt") {
+          rtToolAbort.abort();
+          rtToolAbort = new AbortController();
           await rtSession.interrupt(
             typeof msg.reason === "string" ? msg.reason : "client_barge_in",
           );
@@ -1514,6 +1519,7 @@ export async function createShellServer(
       });
 
       const cleanup = () => {
+        rtToolAbort.abort();
         rtSession.close();
         activeRealtimeSessions.delete(rtSession);
       };

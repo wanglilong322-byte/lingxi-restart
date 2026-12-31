@@ -7,6 +7,7 @@ import {
   resolveWindowsAppTarget,
 } from "./win-app-launch.ts";
 import type {
+  DesktopActionReceipt,
   DesktopEnvelope,
   DesktopEnvelopeError,
   DesktopRunOptions,
@@ -14,11 +15,155 @@ import type {
 } from "./contract.ts";
 
 export type {
+  DesktopActionReceipt,
   DesktopEnvelope,
   DesktopEnvelopeError,
   DesktopRunOptions,
   DesktopRunner,
 };
+
+const NON_DELIVERED_STATES: ReadonlySet<string> = new Set([
+  "not_delivered",
+  "failed",
+  "dropped",
+  "cancelled",
+  "canceled",
+  "rejected",
+]);
+
+function extractDisposition(envelope: DesktopEnvelope): unknown {
+  if (envelope.data && typeof envelope.data === "object" && "disposition" in envelope.data) {
+    return (envelope.data as Record<string, unknown>).disposition;
+  }
+  if (envelope.error && typeof envelope.error === "object" && "disposition" in envelope.error) {
+    return (envelope.error as DesktopEnvelopeError).disposition;
+  }
+  return undefined;
+}
+
+function extractDeliveryState(disposition: unknown): string | undefined {
+  if (disposition && typeof disposition === "object" && "delivery" in disposition) {
+    const raw = (disposition as Record<string, unknown>).delivery;
+    if (typeof raw === "string" && raw.trim().length > 0) {
+      return raw.trim().toLowerCase();
+    }
+  }
+  return undefined;
+}
+
+function extractEnvErrorCode(envelope: DesktopEnvelope): string | undefined {
+  if (typeof envelope.errorCode === "string" && envelope.errorCode.length > 0) {
+    return envelope.errorCode;
+  }
+  if (envelope.error && typeof envelope.error === "object" && "code" in envelope.error) {
+    const code = (envelope.error as DesktopEnvelopeError).code;
+    return typeof code === "string" && code.length > 0 ? code : undefined;
+  }
+  return undefined;
+}
+
+export function buildAbortedEnvelope(command: string, startedAt: number): DesktopEnvelope {
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const completedAt = new Date().toISOString();
+  return {
+    ok: false,
+    aborted: true,
+    command,
+    error: {
+      code: "ABORTED",
+      message: "Desktop action aborted by stop signal",
+    },
+    receipt: {
+      command,
+      delivered: false,
+      aborted: true,
+      errorCode: "ABORTED",
+      durationMs,
+      completedAt,
+    },
+  };
+}
+
+export function attachReceipt(
+  envelope: DesktopEnvelope,
+  command: string,
+  startedAt: number,
+  aborted = false,
+): DesktopEnvelope {
+  const durationMs = Math.max(0, Date.now() - startedAt);
+  const completedAt = new Date().toISOString();
+  const cmdName = envelope.command ?? command;
+
+  if (aborted || envelope.aborted) {
+    return {
+      ...envelope,
+      ok: false,
+      aborted: true,
+      command: cmdName,
+      error: {
+        code: "ABORTED",
+        message: "Desktop action aborted by stop signal",
+      },
+      receipt: {
+        command: cmdName,
+        delivered: false,
+        aborted: true,
+        errorCode: "ABORTED",
+        durationMs,
+        completedAt,
+      },
+    };
+  }
+
+  const disposition = extractDisposition(envelope);
+  const delivery = extractDeliveryState(disposition);
+
+  if (envelope.ok && delivery && NON_DELIVERED_STATES.has(delivery)) {
+    const errorObj: DesktopEnvelopeError =
+      envelope.error && typeof envelope.error === "object"
+        ? { ...envelope.error, code: envelope.error.code ?? "NOT_DELIVERED" }
+        : {
+            code: "NOT_DELIVERED",
+            message: `Action reported non-delivered disposition '${delivery}'`,
+            ...(disposition !== undefined ? { disposition } : {}),
+          };
+    const errorCode = errorObj.code ?? "NOT_DELIVERED";
+    const receipt: DesktopActionReceipt = {
+      command: cmdName,
+      delivered: false,
+      delivery,
+      errorCode,
+      durationMs,
+      completedAt,
+      ...(disposition !== undefined ? { disposition } : {}),
+    };
+    return {
+      ...envelope,
+      ok: false,
+      command: cmdName,
+      error: errorObj,
+      errorCode,
+      receipt,
+    };
+  }
+
+  const errorCode = extractEnvErrorCode(envelope);
+  const receipt: DesktopActionReceipt = {
+    command: cmdName,
+    delivered: Boolean(envelope.ok),
+    ...(delivery ? { delivery } : {}),
+    ...(errorCode ? { errorCode } : {}),
+    durationMs,
+    completedAt,
+    ...(disposition !== undefined ? { disposition } : {}),
+  };
+
+  return {
+    ...envelope,
+    command: cmdName,
+    receipt,
+  };
+}
 
 export const DEFAULT_AGENT_DESKTOP_PATH =
   "F:\\新灵犀-新起跑\\vendor\\agent-desktop\\agent-desktop.exe";
@@ -345,16 +490,22 @@ export class AgentDesktopClient implements DesktopRunner {
     return undefined;
   }
 
-  private async focusTargetWindow(targetWindow: string): Promise<boolean> {
+  private async focusTargetWindow(targetWindow: string, signal?: AbortSignal): Promise<boolean> {
+    if (signal?.aborted) return false;
     let winId = this.findCachedWindowId(targetWindow);
     if (!winId) {
-      const listed = await this.execRaw("list-windows", []);
+      const listed = await this.execRaw("list-windows", [], signal ? { signal } : {});
+      if (signal?.aborted || listed.aborted) return false;
       this.cacheWindows(listed);
       winId = this.findCachedWindowId(targetWindow);
     }
-    if (!winId) return false;
-    const focused = await this.execRaw("focus-window", ["--headed", "--window-id", winId]);
-    return focused.ok;
+    if (!winId || signal?.aborted) return false;
+    const focused = await this.execRaw(
+      "focus-window",
+      ["--headed", "--window-id", winId],
+      signal ? { signal } : {},
+    );
+    return Boolean(focused.ok && !focused.aborted);
   }
 
   private cacheRefs(entries: CachedRefInfo[]): void {
@@ -373,16 +524,44 @@ export class AgentDesktopClient implements DesktopRunner {
     }
   }
 
-  private execRaw(
+  private async execRaw(
     command: string,
     args: string[] = [],
     opts: DesktopRunOptions = {},
   ): Promise<DesktopEnvelope> {
+    const startedAt = Date.now();
+    if (opts.signal?.aborted) {
+      return buildAbortedEnvelope(command, startedAt);
+    }
+
     if (this.execRawOverride) {
-      return this.execRawOverride(command, args, opts, {
-        sessionId: this.sessionId,
-        stateHome: this.stateHome,
-      });
+      try {
+        const rawEnv = await this.execRawOverride(command, args, opts, {
+          sessionId: this.sessionId,
+          stateHome: this.stateHome,
+        });
+        return attachReceipt(rawEnv, command, startedAt, Boolean(opts.signal?.aborted || rawEnv.aborted));
+      } catch (err) {
+        const isAbort =
+          Boolean(opts.signal?.aborted) ||
+          (err instanceof Error && (err.name === "AbortError" || (err as { code?: unknown }).code === "ABORT_ERR"));
+        if (isAbort) {
+          return buildAbortedEnvelope(command, startedAt);
+        }
+        return attachReceipt(
+          {
+            ok: false,
+            command,
+            error: {
+              code: "EXEC_OVERRIDE_ERROR",
+              message: err instanceof Error ? err.message : String(err),
+            },
+          },
+          command,
+          startedAt,
+          false,
+        );
+      }
     }
     const timeoutMs = opts.timeoutMs ?? DEFAULT_TIMEOUT_MS;
     const cliArgs = [command, ...args];
@@ -412,26 +591,49 @@ export class AgentDesktopClient implements DesktopRunner {
         (error, stdout, stderr) => {
           const rawStdout = typeof stdout === "string" ? stdout : String(stdout ?? "");
           const rawStderr = typeof stderr === "string" ? stderr : String(stderr ?? "");
+          const isAbort =
+            Boolean(opts.signal?.aborted) ||
+            (error != null &&
+              (error.name === "AbortError" || (error as { code?: unknown }).code === "ABORT_ERR"));
+          if (isAbort) {
+            resolve({
+              ...buildAbortedEnvelope(command, startedAt),
+              rawStdout,
+              rawStderr,
+              exitCode: null,
+            });
+            return;
+          }
           let exitCode: number | null = 0;
           if (error) {
             const code = (error as { code?: unknown }).code;
             exitCode = typeof code === "number" ? code : null;
           }
-          resolve(parseEnvelope(command, rawStdout, rawStderr, exitCode, error ?? null));
+          resolve(
+            attachReceipt(
+              parseEnvelope(command, rawStdout, rawStderr, exitCode, error ?? null),
+              command,
+              startedAt,
+              false,
+            ),
+          );
         },
       );
 
       if (opts.stdin !== undefined && child.stdin) {
+        child.stdin.on("error", () => {});
         child.stdin.write(opts.stdin);
         child.stdin.end();
       }
     });
   }
 
-  private async resolveRefBounds(ref: string): Promise<CachedRefInfo | undefined> {
+  private async resolveRefBounds(ref: string, signal?: AbortSignal): Promise<CachedRefInfo | undefined> {
+    if (signal?.aborted) return undefined;
     const cached = this.refCache.get(ref);
     if (cached?.bounds) return cached;
-    const fetched = await this.execRaw("get", [ref, "--property", "bounds"]);
+    const fetched = await this.execRaw("get", [ref, "--property", "bounds"], signal ? { signal } : {});
+    if (signal?.aborted || fetched.aborted) return undefined;
     const data = fetched.data as Record<string, unknown> | undefined;
     const rawBounds = data?.value ?? data?.bounds;
     if (fetched.ok && isValidBounds(rawBounds)) {
@@ -452,6 +654,11 @@ export class AgentDesktopClient implements DesktopRunner {
     args: string[] = [],
     opts: DesktopRunOptions = {},
   ): Promise<DesktopEnvelope> {
+    const startedAt = Date.now();
+    if (opts.signal?.aborted) {
+      return buildAbortedEnvelope(command, startedAt);
+    }
+
     const cmdLower = command.trim().toLowerCase();
 
     // Fast pre-spawn structural guards: give actionable errors without spawning agent-desktop.exe
@@ -461,16 +668,21 @@ export class AgentDesktopClient implements DesktopRunner {
         return t.startsWith("@") || t.toLowerCase() === "--ref" || t.toLowerCase().startsWith("--ref=");
       });
       if (!hasRef) {
-        return {
-          ok: false,
-          command: "type",
-          error: {
-            code: "INVALID_ARGS",
-            message:
-              "type requires a snapshot @ref (e.g. @s1:e1). For coordinate/visual typing without @ref, call desktop_type_at(x, y, text) instead.",
+        return attachReceipt(
+          {
+            ok: false,
+            command: "type",
+            error: {
+              code: "INVALID_ARGS",
+              message:
+                "type requires a snapshot @ref (e.g. @s1:e1). For coordinate/visual typing without @ref, call desktop_type_at(x, y, text) instead.",
+            },
+            exitCode: 2,
           },
-          exitCode: 2,
-        };
+          "type",
+          startedAt,
+          false,
+        );
       }
     }
     if (cmdLower === "clipboard-set") {
@@ -508,16 +720,21 @@ export class AgentDesktopClient implements DesktopRunner {
         break;
       }
       if (!hasStdin && !hasMediaFlag && !hasPositional) {
-        return {
-          ok: false,
-          command: "clipboard-set",
-          error: {
-            code: "INVALID_ARGS",
-            message:
-              "clipboard-set requires 'text' (passed via text field or positional arg) or '--image'/'--file-url'.",
+        return attachReceipt(
+          {
+            ok: false,
+            command: "clipboard-set",
+            error: {
+              code: "INVALID_ARGS",
+              message:
+                "clipboard-set requires 'text' (passed via text field or positional arg) or '--image'/'--file-url'.",
+            },
+            exitCode: 2,
           },
-          exitCode: 2,
-        };
+          "clipboard-set",
+          startedAt,
+          false,
+        );
       }
     }
 
@@ -528,6 +745,9 @@ export class AgentDesktopClient implements DesktopRunner {
       ["click", "double-click", "right-click", "mouse-click", "mouse-move", "drag", "type", "press"].includes(cmdLower)
     ) {
       await this.ensureAiCursorSession();
+      if (opts.signal?.aborted) {
+        return buildAbortedEnvelope(command, startedAt);
+      }
     }
 
     // Auto-focus target window before physical press/hotkey so keys never hit the wrong window
@@ -538,10 +758,16 @@ export class AgentDesktopClient implements DesktopRunner {
       !args.some((a) => a.trim().toLowerCase().startsWith("--window-id")) &&
       opts.targetWindow
     ) {
-      await this.focusTargetWindow(opts.targetWindow);
+      await this.focusTargetWindow(opts.targetWindow, opts.signal);
+      if (opts.signal?.aborted) {
+        return buildAbortedEnvelope(command, startedAt);
+      }
     }
 
     const primaryEnvelope = await this.execRaw(command, args, opts);
+    if (primaryEnvelope.aborted || opts.signal?.aborted) {
+      return buildAbortedEnvelope(command, startedAt);
+    }
 
     if (cmdLower === "list-windows") {
       this.cacheWindows(primaryEnvelope);
@@ -560,42 +786,63 @@ export class AgentDesktopClient implements DesktopRunner {
       (primaryEnvelope.error?.code === "APP_NOT_FOUND" ||
         primaryEnvelope.error?.code === "ACTION_FAILED")
     ) {
+      if (opts.signal?.aborted) {
+        return buildAbortedEnvelope(command, startedAt);
+      }
       const appName = extractLaunchAppArg(args);
       if (appName) {
         const resolved = await resolveWindowsAppTarget(appName);
+        if (opts.signal?.aborted) {
+          return buildAbortedEnvelope(command, startedAt);
+        }
         if (resolved.blocked) {
-          return {
-            ok: false,
-            command,
-            error: {
-              code: "LAUNCH_BLOCKED",
-              message: resolved.reason ?? "Launch blocked by safety policy",
+          return attachReceipt(
+            {
+              ok: false,
+              command,
+              error: {
+                code: "LAUNCH_BLOCKED",
+                message: resolved.reason ?? "Launch blocked by safety policy",
+              },
             },
-          };
+            command,
+            startedAt,
+            false,
+          );
         }
         if (resolved.ok && resolved.target) {
           try {
             await launchResolvedWindowsTarget(resolved.target);
-            return {
-              ok: true,
-              command,
-              data: {
-                app: appName,
-                resolvedPath: resolved.target.path,
-                source: resolved.target.source,
-                launchedVia: "windows-fallback",
-                hint: "Application launch/activation triggered; call list-windows once to inspect its window.",
+            return attachReceipt(
+              {
+                ok: true,
+                command,
+                data: {
+                  app: appName,
+                  resolvedPath: resolved.target.path,
+                  source: resolved.target.source,
+                  launchedVia: "windows-fallback",
+                  hint: "Application launch/activation triggered; call list-windows once to inspect its window.",
+                },
               },
-            };
+              command,
+              startedAt,
+              Boolean(opts.signal?.aborted),
+            );
           } catch (err) {
-            return {
-              ok: false,
-              command,
-              error: {
-                code: "LAUNCH_FALLBACK_FAILED",
-                message: err instanceof Error ? err.message : String(err),
+            return attachReceipt(
+              {
+                ok: false,
+                command,
+                error: {
+                  code: "LAUNCH_FALLBACK_FAILED",
+                  message: err instanceof Error ? err.message : String(err),
+                },
               },
-            };
+              command,
+              startedAt,
+              Boolean(opts.signal?.aborted),
+            );
           }
         }
       }
@@ -609,29 +856,57 @@ export class AgentDesktopClient implements DesktopRunner {
       primaryEnvelope.error?.code &&
       FALLBACK_CLICK_CODES.has(primaryEnvelope.error.code)
     ) {
+      if (opts.signal?.aborted) {
+        return buildAbortedEnvelope(command, startedAt);
+      }
       const { ref } = extractRefAndText(args);
       if (ref) {
-        const info = await this.resolveRefBounds(ref);
+        const info = await this.resolveRefBounds(ref, opts.signal);
+        if (opts.signal?.aborted) {
+          return buildAbortedEnvelope(command, startedAt);
+        }
         if (info?.bounds) {
           const cx = Math.round(info.bounds.x + info.bounds.width / 2);
           const cy = Math.round(info.bounds.y + info.bounds.height / 2);
           if (info.windowId) {
-            await this.execRaw("focus-window", ["--headed", "--window-id", info.windowId]);
+            const focused = await this.execRaw(
+              "focus-window",
+              ["--headed", "--window-id", info.windowId],
+              opts.signal ? { signal: opts.signal } : {},
+            );
+            if (opts.signal?.aborted || focused.aborted) {
+              return buildAbortedEnvelope(command, startedAt);
+            }
+            if (!focused.ok) {
+              return primaryEnvelope;
+            }
           }
-          const clicked = await this.execRaw("mouse-click", ["--headed", "--xy", `${cx},${cy}`]);
+          const clicked = await this.execRaw(
+            "mouse-click",
+            ["--headed", "--xy", `${cx},${cy}`],
+            opts.signal ? { signal: opts.signal } : {},
+          );
+          if (opts.signal?.aborted || clicked.aborted) {
+            return buildAbortedEnvelope(command, startedAt);
+          }
           if (clicked.ok) {
-            return {
-              ok: true,
-              command,
-              data: {
-                ref,
-                fallback: "coordinate-mouse-click",
-                x: cx,
-                y: cy,
-                ...(info.windowId ? { windowId: info.windowId } : {}),
-                originalError: primaryEnvelope.error.code,
+            return attachReceipt(
+              {
+                ok: true,
+                command,
+                data: {
+                  ref,
+                  fallback: "coordinate-mouse-click",
+                  x: cx,
+                  y: cy,
+                  ...(info.windowId ? { windowId: info.windowId } : {}),
+                  originalError: primaryEnvelope.error.code,
+                },
               },
-            };
+              command,
+              startedAt,
+              false,
+            );
           }
         }
       }
@@ -645,36 +920,76 @@ export class AgentDesktopClient implements DesktopRunner {
       primaryEnvelope.error?.code &&
       FALLBACK_CLICK_CODES.has(primaryEnvelope.error.code)
     ) {
+      if (opts.signal?.aborted) {
+        return buildAbortedEnvelope(command, startedAt);
+      }
       const { ref, text } = extractRefAndText(args);
       if (ref && text) {
-        const info = await this.resolveRefBounds(ref);
+        const info = await this.resolveRefBounds(ref, opts.signal);
+        if (opts.signal?.aborted) {
+          return buildAbortedEnvelope(command, startedAt);
+        }
         if (info?.bounds) {
           const cx = Math.round(info.bounds.x + info.bounds.width / 2);
           const cy = Math.round(info.bounds.y + info.bounds.height / 2);
           if (info.windowId) {
-            await this.execRaw("focus-window", ["--headed", "--window-id", info.windowId]);
+            const focused = await this.execRaw(
+              "focus-window",
+              ["--headed", "--window-id", info.windowId],
+              opts.signal ? { signal: opts.signal } : {},
+            );
+            if (opts.signal?.aborted || focused.aborted) {
+              return buildAbortedEnvelope(command, startedAt);
+            }
+            if (!focused.ok) {
+              return primaryEnvelope;
+            }
           }
-          const clicked = await this.execRaw("mouse-click", ["--headed", "--xy", `${cx},${cy}`]);
+          const clicked = await this.execRaw(
+            "mouse-click",
+            ["--headed", "--xy", `${cx},${cy}`],
+            opts.signal ? { signal: opts.signal } : {},
+          );
+          if (opts.signal?.aborted || clicked.aborted) {
+            return buildAbortedEnvelope(command, startedAt);
+          }
           if (clicked.ok) {
-            const copied = await this.execRaw("clipboard-set", ["--headed", "--stdin"], {
-              stdin: text,
-            });
+            const copied = await this.execRaw(
+              "clipboard-set",
+              ["--headed", "--stdin"],
+              { stdin: text, ...(opts.signal ? { signal: opts.signal } : {}) },
+            );
+            if (opts.signal?.aborted || copied.aborted) {
+              return buildAbortedEnvelope(command, startedAt);
+            }
             if (copied.ok) {
-              const pasted = await this.execRaw("press", ["--headed", "ctrl+v"]);
+              const pasted = await this.execRaw(
+                "press",
+                ["--headed", "ctrl+v"],
+                opts.signal ? { signal: opts.signal } : {},
+              );
+              if (opts.signal?.aborted || pasted.aborted) {
+                return buildAbortedEnvelope(command, startedAt);
+              }
               if (pasted.ok) {
-                return {
-                  ok: true,
-                  command,
-                  data: {
-                    ref,
-                    fallback: "coordinate-clipboard-paste",
-                    x: cx,
-                    y: cy,
-                    textLength: text.length,
-                    ...(info.windowId ? { windowId: info.windowId } : {}),
-                    originalError: primaryEnvelope.error.code,
+                return attachReceipt(
+                  {
+                    ok: true,
+                    command,
+                    data: {
+                      ref,
+                      fallback: "coordinate-clipboard-paste",
+                      x: cx,
+                      y: cy,
+                      textLength: text.length,
+                      ...(info.windowId ? { windowId: info.windowId } : {}),
+                      originalError: primaryEnvelope.error.code,
+                    },
                   },
-                };
+                  command,
+                  startedAt,
+                  false,
+                );
               }
             }
           }

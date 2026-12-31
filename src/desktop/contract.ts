@@ -14,13 +14,26 @@ export interface DesktopEnvelopeError {
   disposition?: unknown;
 }
 
+export interface DesktopActionReceipt {
+  command: string;
+  delivered: boolean;
+  aborted?: boolean;
+  delivery?: string;
+  errorCode?: string;
+  durationMs: number;
+  completedAt: string;
+  disposition?: unknown;
+}
+
 export interface DesktopEnvelope<TData = unknown> {
   version?: string;
   ok: boolean;
+  aborted?: boolean;
   command?: string;
   data?: TData;
   error?: DesktopEnvelopeError | string;
   errorCode?: string;
+  receipt?: DesktopActionReceipt;
   raw?: string;
   rawStdout?: string;
   rawStderr?: string;

@@ -6,7 +6,12 @@ import type {
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
 import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard-gate.ts";
-import type { DesktopEnvelope, DesktopRunner, GateDecision } from "../gate/types.ts";
+import type {
+  DesktopActionReceipt,
+  DesktopEnvelope,
+  DesktopRunner,
+  GateDecision,
+} from "../gate/types.ts";
 import type { VisualGroundingSession } from "../desktop/visual-grounding.ts";
 import type { ResultToolPlugin } from "../slots/tools.ts";
 import type { LlmConfig } from "./llm-config.ts";
@@ -26,6 +31,7 @@ export type RegisteredToolHandler = Map<string, ToolDefinition<any, any, any>>;
 
 export interface DesktopToolDetails {
   blocked: boolean;
+  aborted?: boolean;
   decision: GateDecision;
   result?: DesktopEnvelope;
 }
@@ -117,14 +123,83 @@ const DesktopBatchParams = Type.Object({
 
 const GUARDED_BUILTIN_TOOLS = new Set(["bash", "powershell", "write", "edit"]);
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+const CONDITION_WAIT_FLAG_PREFIXES = [
+  "--window",
+  "--event",
+  "--element",
+  "--text",
+  "--menu",
+  "--notification",
+  "--surface",
+  "--app",
+  "--predicate",
+  "--timeout",
+] as const;
+
+function abortableSleep(ms: number, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) {
+    return Promise.resolve(false);
+  }
+  if (ms <= 0) {
+    return Promise.resolve(true);
+  }
+  return new Promise<boolean>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve(false);
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve(true);
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
+function isDelivered(res: { decision: GateDecision; result?: DesktopEnvelope }): boolean {
+  return Boolean(
+    res.decision.allowed &&
+      res.result?.ok &&
+      !res.result?.aborted &&
+      (res.result.receipt ? res.result.receipt.delivered : true),
+  );
+}
+
+function isConditionWaitStep(step: {
+  windowId?: string;
+  targetRef?: string;
+  args?: string[];
+}): boolean {
+  if (step.windowId || step.targetRef) return true;
+  if (!step.args || step.args.length === 0) return false;
+  return step.args.some((arg) => {
+    const lower = String(arg ?? "").trim().toLowerCase();
+    return CONDITION_WAIT_FLAG_PREFIXES.some((prefix) => lower.startsWith(prefix));
+  });
 }
 
 function formatGateResult(
   decision: GateDecision,
   result: DesktopEnvelope | undefined,
 ): AgentToolResult<DesktopToolDetails> {
+  if (result?.aborted) {
+    return {
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({
+            ok: false,
+            blocked: false,
+            aborted: true,
+            reason: decision.reason,
+            receipt: result.receipt,
+          }),
+        },
+      ],
+      details: { blocked: false, aborted: true, decision, result },
+    };
+  }
+
   if (!decision.allowed) {
     return {
       content: [
@@ -165,7 +240,7 @@ export function createDesktopExtension(
         "Read-only Windows desktop observation through HardPermissionGate. Prefer structured windowId over raw flags. Examples: command='list-windows'; command='snapshot' windowId='w-123' targetWindow='Title'.",
       parameters: DesktopObserveParams,
       annotations: { readOnlyHint: true },
-      async execute(_toolCallId, params) {
+      async execute(_toolCallId, params, signal) {
         const { decision, result } = await gate.execute(
           {
             command: params.command,
@@ -174,6 +249,7 @@ export function createDesktopExtension(
             targetApp: params.targetApp,
             targetWindow: params.targetWindow,
             source: "pi:desktop_observe",
+            signal,
           },
           runner,
         );
@@ -187,7 +263,7 @@ export function createDesktopExtension(
       description:
         "Gated Windows desktop action through HardPermissionGate. Prefer structured fields (x/y, windowId, key, targetRef, text, targetApp) over raw CLI flags — delivery flags (--headed/--force/--xy/--stdin) are auto-compiled after gate approval. For text input without a UIA @ref, use desktop_type_at(x, y, text).",
       parameters: DesktopActParams,
-      async execute(_toolCallId, params) {
+      async execute(_toolCallId, params, signal) {
         const { decision, result } = await gate.execute(
           {
             command: params.command,
@@ -202,6 +278,7 @@ export function createDesktopExtension(
             text: params.text,
             confirmReason: params.confirmReason,
             source: "pi:desktop_act",
+            signal,
           },
           runner,
         );
@@ -222,7 +299,33 @@ export function createDesktopExtension(
         "Visual GUI grounding: captures a screenshot (with red crosshair showing the last click if any) and asks the vision model for exact screen pixel coordinates (x, y). Use for Electron/self-drawn apps like QQ/WeChat where UIA cannot find the input box or buttons.",
       parameters: DesktopScreenLocateParams,
       annotations: { readOnlyHint: true },
-      async execute(_toolCallId, params) {
+      async execute(_toolCallId, params, signal) {
+        if (signal?.aborted) {
+          return {
+            content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, found: false, error: "ABORTED" }) }],
+            details: {
+              blocked: false,
+              aborted: true,
+              decision: {
+                allowed: false,
+                tier: "tier0_readonly",
+                reason: "Aborted by stop signal",
+                requiresConfirmation: false,
+                auditEntry: {
+                  timestamp: new Date().toISOString(),
+                  source: "pi:desktop_screen_locate",
+                  command: "screenshot",
+                  args: [],
+                  tier: "tier0_readonly",
+                  allowed: false,
+                  reason: "Aborted by stop signal",
+                  executed: false,
+                  aborted: true,
+                },
+              },
+            },
+          };
+        }
         const decision = await gate.evaluate({
           command: "screenshot",
           args: params.windowId ? ["--window-id", params.windowId] : ["--screen", "0"],
@@ -231,6 +334,12 @@ export function createDesktopExtension(
         });
         if (!decision.allowed) {
           return formatGateResult(decision, undefined);
+        }
+        if (signal?.aborted) {
+          return {
+            content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, found: false, error: "ABORTED" }) }],
+            details: { blocked: false, aborted: true, decision },
+          };
         }
         const llmCfg = getLlmConfig?.() ?? null;
         if (!llmCfg || !visualSession) {
@@ -281,67 +390,105 @@ export function createDesktopExtension(
       name: "desktop_type_at",
       label: "Desktop Type At",
       description:
-        "Ref-free coordinate click + Chinese UTF-8 clipboard paste (with --headed). Does NOT require a UIA @ref. Use pressEnter=false first, call desktop_visual_verify to confirm text is in the right input box, then send.",
+        "Ref-free coordinate click + Chinese UTF-8 clipboard paste (with --headed). Waits for real action completion receipts before each step and stops immediately on failure or abort. Use pressEnter=false first, call desktop_visual_verify to confirm text is in the right input box, then send.",
       parameters: DesktopTypeAtParams,
-      async execute(_toolCallId, params) {
+      async execute(_toolCallId, params, signal) {
         const px = Math.round(params.x);
         const py = Math.round(params.y);
+        const receipts: Array<{ stage: string; receipt?: DesktopActionReceipt }> = [];
+        const makeStageFail = (
+          stage: string,
+          decision: GateDecision,
+          result: DesktopEnvelope | undefined,
+          aborted = false,
+        ): AgentToolResult<DesktopToolDetails> => ({
+          content: [
+            {
+              type: "text",
+              text: JSON.stringify({
+                ok: false,
+                stage,
+                blocked: !aborted && !decision.allowed,
+                aborted,
+                error: aborted
+                  ? "ABORTED"
+                  : (result?.error && typeof result.error === "object" ? result.error.code : result?.errorCode) ??
+                    decision.reason,
+                receipts,
+              }),
+            },
+          ],
+          details: {
+            blocked: !aborted && !decision.allowed,
+            ...(aborted ? { aborted: true } : {}),
+            decision,
+            ...(result ? { result } : {}),
+          },
+        });
+
         const check = await gate.evaluate({
           command: "type",
           args: ["--headed", `${px},${py}`],
           text: params.text,
           targetWindow: params.targetWindow,
           source: "pi:desktop_type_at",
+          signal,
         });
+        if (signal?.aborted) {
+          return makeStageFail("precheck", check, undefined, true);
+        }
         if (!check.allowed) {
           return formatGateResult(check, undefined);
         }
 
         if (params.windowId) {
-          await gate.execute(
+          if (signal?.aborted) {
+            return makeStageFail("focus-window", check, undefined, true);
+          }
+          const focusRes = await gate.execute(
             {
               command: "focus-window",
               windowId: params.windowId,
               targetWindow: params.targetWindow,
               source: "pi:desktop_type_at",
+              signal,
             },
             runner,
           );
-          await sleep(80);
+          receipts.push({ stage: "focus-window", ...(focusRes.result?.receipt ? { receipt: focusRes.result.receipt } : {}) });
+          if (signal?.aborted || focusRes.result?.aborted) {
+            return makeStageFail("focus-window", focusRes.decision, focusRes.result, true);
+          }
+          if (!isDelivered(focusRes)) {
+            return makeStageFail("focus-window", focusRes.decision, focusRes.result, false);
+          }
         }
 
+        if (signal?.aborted) {
+          return makeStageFail("mouse-click", check, undefined, true);
+        }
         const clickRes = await gate.execute(
           {
             command: "mouse-click",
             args: ["--headed", "--xy", `${px},${py}`],
             targetWindow: params.targetWindow,
             source: "pi:desktop_type_at",
+            signal,
           },
           runner,
         );
-        if (!clickRes.decision.allowed || !clickRes.result?.ok) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  ok: false,
-                  stage: "mouse-click",
-                  blocked: !clickRes.decision.allowed,
-                  error: clickRes.result?.error?.code ?? clickRes.decision.reason,
-                }),
-              },
-            ],
-            details: {
-              blocked: !clickRes.decision.allowed,
-              decision: clickRes.decision,
-              result: clickRes.result,
-            },
-          };
+        receipts.push({ stage: "mouse-click", ...(clickRes.result?.receipt ? { receipt: clickRes.result.receipt } : {}) });
+        if (signal?.aborted || clickRes.result?.aborted) {
+          return makeStageFail("mouse-click", clickRes.decision, clickRes.result, true);
+        }
+        if (!isDelivered(clickRes)) {
+          return makeStageFail("mouse-click", clickRes.decision, clickRes.result, false);
         }
         visualSession?.recordClick(px, py, params.windowId);
-        await sleep(120);
 
+        if (signal?.aborted) {
+          return makeStageFail("clipboard-set", check, undefined, true);
+        }
         const clipRes = await gate.execute(
           {
             command: "clipboard-set",
@@ -349,73 +496,62 @@ export function createDesktopExtension(
             text: params.text,
             targetWindow: params.targetWindow,
             source: "pi:desktop_type_at",
+            signal,
           },
           runner,
         );
-        if (!clipRes.decision.allowed || !clipRes.result?.ok) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  ok: false,
-                  stage: "clipboard-set",
-                  blocked: !clipRes.decision.allowed,
-                  error: clipRes.result?.error?.code ?? clipRes.decision.reason,
-                }),
-              },
-            ],
-            details: {
-              blocked: !clipRes.decision.allowed,
-              decision: clipRes.decision,
-              result: clipRes.result,
-            },
-          };
+        receipts.push({ stage: "clipboard-set", ...(clipRes.result?.receipt ? { receipt: clipRes.result.receipt } : {}) });
+        if (signal?.aborted || clipRes.result?.aborted) {
+          return makeStageFail("clipboard-set", clipRes.decision, clipRes.result, true);
+        }
+        if (!isDelivered(clipRes)) {
+          return makeStageFail("clipboard-set", clipRes.decision, clipRes.result, false);
         }
 
+        if (signal?.aborted) {
+          return makeStageFail("paste-ctrl-v", check, undefined, true);
+        }
         const pasteRes = await gate.execute(
           {
             command: "press",
             args: ["--headed", "ctrl+v"],
             targetWindow: params.targetWindow,
             source: "pi:desktop_type_at",
+            signal,
           },
           runner,
         );
-        if (!pasteRes.decision.allowed || !pasteRes.result?.ok) {
-          return {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify({
-                  ok: false,
-                  stage: "paste-ctrl-v",
-                  blocked: !pasteRes.decision.allowed,
-                  error: pasteRes.result?.error?.code ?? pasteRes.decision.reason,
-                }),
-              },
-            ],
-            details: {
-              blocked: !pasteRes.decision.allowed,
-              decision: pasteRes.decision,
-              result: pasteRes.result,
-            },
-          };
+        receipts.push({ stage: "paste-ctrl-v", ...(pasteRes.result?.receipt ? { receipt: pasteRes.result.receipt } : {}) });
+        if (signal?.aborted || pasteRes.result?.aborted) {
+          return makeStageFail("paste-ctrl-v", pasteRes.decision, pasteRes.result, true);
+        }
+        if (!isDelivered(pasteRes)) {
+          return makeStageFail("paste-ctrl-v", pasteRes.decision, pasteRes.result, false);
         }
 
         let enterPressed = false;
         if (params.pressEnter === true) {
-          await sleep(100);
+          if (signal?.aborted) {
+            return makeStageFail("press-enter", check, undefined, true);
+          }
           const enterRes = await gate.execute(
             {
               command: "press",
               args: ["--headed", "return"],
               targetWindow: params.targetWindow,
               source: "pi:desktop_type_at",
+              signal,
             },
             runner,
           );
-          enterPressed = Boolean(enterRes.decision.allowed && enterRes.result?.ok);
+          receipts.push({ stage: "press-enter", ...(enterRes.result?.receipt ? { receipt: enterRes.result.receipt } : {}) });
+          if (signal?.aborted || enterRes.result?.aborted) {
+            return makeStageFail("press-enter", enterRes.decision, enterRes.result, true);
+          }
+          if (!isDelivered(enterRes)) {
+            return makeStageFail("press-enter", enterRes.decision, enterRes.result, false);
+          }
+          enterPressed = true;
         }
 
         return {
@@ -429,6 +565,7 @@ export function createDesktopExtension(
                 textLength: params.text.length,
                 pasted: true,
                 enterPressed,
+                receipts,
                 nextHint:
                   "Call desktop_visual_verify to confirm text landed in the intended box before sending.",
               }),
@@ -446,7 +583,33 @@ export function createDesktopExtension(
         "Takes a fresh screenshot (with red crosshair marking last click) and uses the vision model to objectively verify whether an expectation is visibly true on screen.",
       parameters: DesktopVisualVerifyParams,
       annotations: { readOnlyHint: true },
-      async execute(_toolCallId, params) {
+      async execute(_toolCallId, params, signal) {
+        if (signal?.aborted) {
+          return {
+            content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, verified: false, observed: "", error: "ABORTED" }) }],
+            details: {
+              blocked: false,
+              aborted: true,
+              decision: {
+                allowed: false,
+                tier: "tier0_readonly",
+                reason: "Aborted by stop signal",
+                requiresConfirmation: false,
+                auditEntry: {
+                  timestamp: new Date().toISOString(),
+                  source: "pi:desktop_visual_verify",
+                  command: "screenshot",
+                  args: [],
+                  tier: "tier0_readonly",
+                  allowed: false,
+                  reason: "Aborted by stop signal",
+                  executed: false,
+                  aborted: true,
+                },
+              },
+            },
+          };
+        }
         const decision = await gate.evaluate({
           command: "screenshot",
           args: params.windowId ? ["--window-id", params.windowId] : ["--screen", "0"],
@@ -455,6 +618,12 @@ export function createDesktopExtension(
         });
         if (!decision.allowed) {
           return formatGateResult(decision, undefined);
+        }
+        if (signal?.aborted) {
+          return {
+            content: [{ type: "text", text: JSON.stringify({ ok: false, aborted: true, verified: false, observed: "", error: "ABORTED" }) }],
+            details: { blocked: false, aborted: true, decision },
+          };
         }
         const llmCfg = getLlmConfig?.() ?? null;
         if (!llmCfg || !visualSession) {
@@ -512,25 +681,38 @@ export function createDesktopExtension(
     pi.registerTool(visualVerifyTool);
     onToolRegistered?.(visualVerifyTool.name, visualVerifyTool);
 
-    const batchTool: ToolDefinition<typeof DesktopBatchParams, { blocked: boolean; results: unknown[] }> = {
+    const batchTool: ToolDefinition<typeof DesktopBatchParams, { blocked: boolean; aborted?: boolean; results: unknown[] }> = {
       name: "desktop_batch",
       label: "Desktop Batch",
       description:
-        "Execute up to 10 sequential desktop commands in ONE turn (huge speedup & token savings). Example: [{command:'launch',args:['记事本']},{command:'wait',waitMs:450},{command:'list-windows'}]. Every step still goes through HardPermissionGate.",
+        "Execute up to 10 sequential desktop commands in ONE turn (huge speedup & token savings). Supports real event waits (e.g. {command:'wait',args:['--window','记事本','--timeout','3000']} or '--event window-opened') and stops with zero trailing steps on abort. Every step still goes through HardPermissionGate.",
       parameters: DesktopBatchParams,
-      async execute(_toolCallId, params) {
+      async execute(_toolCallId, params, signal) {
         const stopOnError = params.stopOnError !== false;
         const steps = params.steps.slice(0, 10);
         const results: Array<Record<string, unknown>> = [];
         let anyBlocked = false;
+        let aborted = false;
         let allOk = true;
 
         for (let i = 0; i < steps.length; i += 1) {
+          if (signal?.aborted) {
+            aborted = true;
+            allOk = false;
+            break;
+          }
+
           const step = steps[i];
           const cmd = String(step.command ?? "").trim().toLowerCase();
-          if (cmd === "wait") {
+          if (cmd === "wait" && !isConditionWaitStep(step)) {
             const ms = Math.max(0, Math.min(2000, Number(step.waitMs ?? step.args?.[0] ?? 250)));
-            await sleep(ms);
+            const finished = await abortableSleep(ms, signal);
+            if (!finished) {
+              aborted = true;
+              allOk = false;
+              results.push({ step: i + 1, command: "wait", ok: false, aborted: true, waitedMs: ms });
+              break;
+            }
             results.push({ step: i + 1, command: "wait", ok: true, waitedMs: ms });
             continue;
           }
@@ -548,9 +730,24 @@ export function createDesktopExtension(
               targetRef: step.targetRef,
               text: step.text,
               source: "pi:desktop_batch",
+              signal,
             },
             runner,
           );
+
+          if (signal?.aborted || result?.aborted) {
+            aborted = true;
+            allOk = false;
+            results.push({
+              step: i + 1,
+              command: step.command,
+              ok: false,
+              aborted: true,
+              ...(result?.receipt ? { receipt: result.receipt } : {}),
+              ...(result?.error !== undefined ? { error: result.error } : {}),
+            });
+            break;
+          }
 
           if (!decision.allowed) {
             anyBlocked = true;
@@ -565,12 +762,13 @@ export function createDesktopExtension(
             continue;
           }
 
-          const stepOk = Boolean(result?.ok);
+          const stepOk = isDelivered({ decision, result });
           if (!stepOk) allOk = false;
           results.push({
             step: i + 1,
             command: step.command,
             ok: stepOk,
+            ...(result?.receipt ? { receipt: result.receipt } : {}),
             ...(result?.data !== undefined ? { data: result.data } : {}),
             ...(result?.error !== undefined ? { error: result.error } : {}),
           });
@@ -578,7 +776,12 @@ export function createDesktopExtension(
           if (!stepOk && stopOnError) break;
 
           if (step.waitMs && step.waitMs > 0) {
-            await sleep(Math.max(0, Math.min(2000, Number(step.waitMs))));
+            const finished = await abortableSleep(Math.max(0, Math.min(2000, Number(step.waitMs))), signal);
+            if (!finished) {
+              aborted = true;
+              allOk = false;
+              break;
+            }
           }
         }
 
@@ -587,15 +790,16 @@ export function createDesktopExtension(
             {
               type: "text",
               text: JSON.stringify({
-                ok: allOk && !anyBlocked,
+                ok: allOk && !anyBlocked && !aborted,
                 blocked: anyBlocked,
+                aborted,
                 completedSteps: results.length,
                 totalSteps: steps.length,
                 results,
               }),
             },
           ],
-          details: { blocked: anyBlocked, results },
+          details: { blocked: anyBlocked, aborted, results },
         };
       },
     };

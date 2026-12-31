@@ -58,7 +58,11 @@ export interface LingxiHarnessOptions {
 export interface LingxiHarness {
   session: AgentSession;
   activeTools: string[];
-  invokeTool(name: string, params: Record<string, unknown>): Promise<unknown>;
+  invokeTool(
+    name: string,
+    params: Record<string, unknown>,
+    opts?: { signal?: AbortSignal },
+  ): Promise<unknown>;
   prompt(text: string): Promise<PromptRunResult>;
   abort(): Promise<void>;
   dispose(): Promise<void> | void;
@@ -156,7 +160,11 @@ export async function createLingxiHarness(
   return {
     session,
     activeTools,
-    async invokeTool(name: string, params: Record<string, unknown>): Promise<unknown> {
+    async invokeTool(
+      name: string,
+      params: Record<string, unknown>,
+      opts?: { signal?: AbortSignal },
+    ): Promise<unknown> {
       const tool = registeredTools.get(name);
       if (!tool) {
         throw new Error(`Tool '${name}' is not registered in LingxiHarness`);
@@ -164,7 +172,7 @@ export async function createLingxiHarness(
       return tool.execute(
         `harness-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
         params,
-        undefined,
+        opts?.signal,
         undefined,
         undefined as any,
       );

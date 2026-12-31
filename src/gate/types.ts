@@ -1,4 +1,5 @@
 import type {
+  DesktopActionReceipt,
   DesktopEnvelope,
   DesktopEnvelopeError,
   DesktopRunOptions,
@@ -6,6 +7,7 @@ import type {
 } from "../desktop/contract.ts";
 
 export type {
+  DesktopActionReceipt,
   DesktopEnvelope,
   DesktopEnvelopeError,
   DesktopRunOptions,
@@ -27,6 +29,7 @@ export interface DesktopActionRequest {
   key?: string;
   source?: string;
   confirmReason?: string;
+  signal?: AbortSignal;
 }
 
 export interface AuditLogEntry {
@@ -43,6 +46,8 @@ export interface AuditLogEntry {
   confirmed?: boolean;
   executed: boolean;
   ok?: boolean;
+  delivered?: boolean;
+  aborted?: boolean;
   errorCode?: string;
   durationMs?: number;
 }

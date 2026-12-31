@@ -11,6 +11,7 @@ import {
 } from "../src/desktop/action-compiler.ts";
 import {
   AgentDesktopClient,
+  DEFAULT_AGENT_DESKTOP_PATH,
   parseEnvelope,
 } from "../src/desktop/agent-desktop-client.ts";
 import {
@@ -362,12 +363,12 @@ describe("pi-desktop-extension error paths, pressEnter, batch modes & tool_call 
       visualSession: opts.visualSession,
     })(mockPi);
 
-    const invoke = (name: string, params: Record<string, unknown>) => {
+    const invoke = (name: string, params: Record<string, unknown>, signal?: AbortSignal) => {
       const tool = tools.get(name);
       assert.ok(tool, `Tool ${name} not registered`);
-      return tool.execute("tid", params, undefined, undefined, undefined as any) as Promise<{
+      return tool.execute("tid", params, signal, undefined, undefined as any) as Promise<{
         content: Array<{ text: string }>;
-        details?: { blocked?: boolean; results?: Array<Record<string, unknown>> };
+        details?: { blocked?: boolean; aborted?: boolean; results?: Array<Record<string, unknown>> };
       }>;
     };
 
@@ -693,5 +694,272 @@ describe("action-compiler remaining edge branches", () => {
       normalizeDesktopIntent({ command: "clipboard-set", args: ["--image", "a.png"] }),
       { command: "clipboard-set", args: ["--image", "a.png"] },
     );
+  });
+});
+
+describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
+  function mountWithClient(client: DesktopRunner, confirmHandler?: () => Promise<boolean> | boolean) {
+    const tools = new Map<string, ToolDefinition<any, any, any>>();
+    const mockPi = {
+      registerTool(def: ToolDefinition<any, any, any>) {
+        tools.set(def.name, def);
+      },
+      on() {},
+    } as unknown as ExtensionAPI;
+    const gate = new HardPermissionGate({
+      allowedApps: [],
+      allowedWindows: ["LingxiGateTestTarget"],
+      allowedTier1Actions: ["click", "type", "press", "focus-window", "mouse-click", "clipboard-set"],
+      fullDesktopControl: true,
+      auditLogPath: TEST_AUDIT_LOG,
+      ...(confirmHandler ? { confirmHandler } : {}),
+    });
+    createDesktopExtension({ gate, runner: client })(mockPi);
+    const invoke = (name: string, params: Record<string, unknown>, signal?: AbortSignal) => {
+      const tool = tools.get(name);
+      assert.ok(tool, `Tool ${name} not registered`);
+      return tool.execute("tid", params, signal, undefined, undefined as any) as Promise<{
+        content: Array<{ text: string }>;
+        details?: { blocked?: boolean; aborted?: boolean; results?: Array<Record<string, unknown>> };
+      }>;
+    };
+    return { gate, invoke };
+  }
+
+  it("Receipt test 1: waits for delayed click completion receipt before pasting and routes event wait to runner", async () => {
+    const timeline: Array<{ command: string; args: string[]; startMs: number; endMs: number }> = [];
+    const client = new AgentDesktopClient({
+      execRawOverride: async (command, args) => {
+        const startMs = Date.now();
+        if (command === "mouse-click") {
+          await new Promise((r) => setTimeout(r, 180));
+        }
+        const endMs = Date.now();
+        timeline.push({ command, args, startMs, endMs });
+        return { ok: true, command, data: { disposition: { delivery: "delivered" } } };
+      },
+    });
+    const { invoke } = mountWithClient(client);
+
+    const out = JSON.parse(
+      (
+        await invoke("desktop_type_at", {
+          x: 120,
+          y: 240,
+          text: "回执测试",
+          windowId: "w-10",
+          pressEnter: true,
+        })
+      ).content[0].text,
+    ) as {
+      ok: boolean;
+      enterPressed: boolean;
+      receipts: Array<{ stage: string; receipt?: { delivered: boolean; durationMs: number; delivery?: string } }>;
+    };
+
+    assert.equal(out.ok, true);
+    assert.equal(out.enterPressed, true);
+    assert.equal(out.receipts.length, 5);
+    const clickEntry = timeline.find((e) => e.command === "mouse-click");
+    const clipEntry = timeline.find((e) => e.command === "clipboard-set");
+    assert.ok(clickEntry && clipEntry);
+    assert.ok(clipEntry.startMs >= clickEntry.endMs, "clipboard-set must wait until mouse-click finishes");
+    const clickReceipt = out.receipts.find((r) => r.stage === "mouse-click")?.receipt;
+    assert.equal(clickReceipt?.delivered, true);
+    assert.equal(clickReceipt?.delivery, "delivered");
+    assert.ok((clickReceipt?.durationMs ?? 0) >= 150, `Expected durationMs >= 150, got ${clickReceipt?.durationMs}`);
+
+    const batchOut = JSON.parse(
+      (
+        await invoke("desktop_batch", {
+          steps: [{ command: "wait", args: ["--window", "记事本", "--timeout", "1000"] }],
+        })
+      ).content[0].text,
+    ) as { ok: boolean; results: Array<{ command: string; ok: boolean; receipt?: { delivered: boolean } }> };
+    assert.equal(batchOut.ok, true);
+    assert.equal(batchOut.results[0].receipt?.delivered, true);
+    const waitCall = timeline.find((e) => e.command === "wait");
+    assert.ok(waitCall, "Condition wait must invoke runner.run('wait', ...) instead of local sleep");
+    assert.deepEqual(waitCall.args, ["--window", "记事本", "--timeout", "1000"]);
+  });
+
+  it("Receipt test 2: fails closed on focus-window error and non-delivered disposition without running trailing actions", async () => {
+    const focusFailCalls: string[] = [];
+    const focusFailClient = new AgentDesktopClient({
+      execRawOverride: async (command) => {
+        focusFailCalls.push(command);
+        if (command === "focus-window") {
+          return { ok: false, command, error: { code: "WINDOW_NOT_FOUND", message: "missing" } };
+        }
+        return { ok: true, command };
+      },
+    });
+    const focusExt = mountWithClient(focusFailClient);
+    const focusOut = JSON.parse(
+      (
+        await focusExt.invoke("desktop_type_at", {
+          x: 100,
+          y: 200,
+          text: "不应粘贴",
+          windowId: "w-missing",
+        })
+      ).content[0].text,
+    ) as { ok: boolean; stage?: string };
+    assert.equal(focusOut.ok, false);
+    assert.equal(focusOut.stage, "focus-window");
+    assert.deepEqual(focusFailCalls, ["focus-window"]);
+
+    const notDeliveredCalls: string[] = [];
+    const notDeliveredClient = new AgentDesktopClient({
+      execRawOverride: async (command) => {
+        notDeliveredCalls.push(command);
+        if (command === "mouse-click") {
+          return { ok: true, command, data: { disposition: { delivery: "not_delivered" } } };
+        }
+        return { ok: true, command };
+      },
+    });
+    const ndDirect = await notDeliveredClient.run("mouse-click", ["--headed", "--xy", "50,50"]);
+    assert.equal(ndDirect.ok, false);
+    assert.equal(ndDirect.errorCode, "NOT_DELIVERED");
+    assert.equal(ndDirect.receipt?.delivered, false);
+
+    notDeliveredCalls.length = 0;
+    const ndExt = mountWithClient(notDeliveredClient);
+    const ndTypeOut = JSON.parse(
+      (
+        await ndExt.invoke("desktop_type_at", {
+          x: 50,
+          y: 50,
+          text: "不应输入",
+          pressEnter: true,
+        })
+      ).content[0].text,
+    ) as { ok: boolean; stage?: string; error?: string };
+    assert.equal(ndTypeOut.ok, false);
+    assert.equal(ndTypeOut.stage, "mouse-click");
+    assert.equal(ndTypeOut.error, "NOT_DELIVERED");
+    assert.deepEqual(notDeliveredCalls, ["mouse-click"]);
+
+    notDeliveredCalls.length = 0;
+    const ndBatchOut = JSON.parse(
+      (
+        await ndExt.invoke("desktop_batch", {
+          steps: [
+            { command: "mouse-click", x: 50, y: 50 },
+            { command: "press", key: "return" },
+          ],
+          stopOnError: true,
+        })
+      ).content[0].text,
+    ) as { ok: boolean; completedSteps: number; results: Array<{ ok: boolean }> };
+    assert.equal(ndBatchOut.ok, false);
+    assert.equal(ndBatchOut.completedSteps, 1);
+    assert.equal(ndBatchOut.results[0].ok, false);
+    assert.deepEqual(notDeliveredCalls, ["mouse-click"]);
+  });
+
+  it("Receipt test 3: abort signal stops batch/type/gate with zero trailing actions and aborts real agent-desktop wait", async () => {
+    const batchCalls: string[] = [];
+    const batchClient = new AgentDesktopClient({
+      execRawOverride: async (command) => {
+        batchCalls.push(command);
+        await new Promise((r) => setTimeout(r, 80));
+        return { ok: true, command };
+      },
+    });
+    const batchExt = mountWithClient(batchClient);
+    const batchAc = new AbortController();
+    setTimeout(() => batchAc.abort(), 20);
+    const batchOut = JSON.parse(
+      (
+        await batchExt.invoke(
+          "desktop_batch",
+          {
+            steps: [
+              { command: "mouse-click", x: 10, y: 20 },
+              { command: "clipboard-set", text: "abc" },
+              { command: "press", key: "ctrl+v" },
+              { command: "press", key: "return" },
+            ],
+            stopOnError: false,
+          },
+          batchAc.signal,
+        )
+      ).content[0].text,
+    ) as { ok: boolean; aborted: boolean; completedSteps: number };
+    assert.equal(batchOut.ok, false);
+    assert.equal(batchOut.aborted, true);
+    assert.equal(batchCalls.length, 1);
+    assert.equal(batchOut.completedSteps, 1);
+
+    const typeCalls: string[] = [];
+    const typeClient = new AgentDesktopClient({
+      execRawOverride: async (command) => {
+        typeCalls.push(command);
+        await new Promise((r) => setTimeout(r, 80));
+        return { ok: true, command };
+      },
+    });
+    const typeExt = mountWithClient(typeClient);
+    const typeAc = new AbortController();
+    setTimeout(() => typeAc.abort(), 20);
+    const typeOut = JSON.parse(
+      (
+        await typeExt.invoke(
+          "desktop_type_at",
+          { x: 10, y: 20, text: "不应发送", pressEnter: true },
+          typeAc.signal,
+        )
+      ).content[0].text,
+    ) as { ok: boolean; aborted: boolean };
+    assert.equal(typeOut.ok, false);
+    assert.equal(typeOut.aborted, true);
+    assert.deepEqual(typeCalls, ["mouse-click"]);
+
+    let confirmCalled = false;
+    let runnerCalled = false;
+    const gateOnly = mountWithClient(
+      {
+        async run(command) {
+          runnerCalled = true;
+          return { ok: true, command };
+        },
+      },
+      async () => {
+        confirmCalled = true;
+        return true;
+      },
+    );
+    const preAborted = new AbortController();
+    preAborted.abort();
+    const gatedRes = await gateOnly.gate.execute(
+      { command: "press", key: "Delete", signal: preAborted.signal, source: "test:pre-abort" },
+      {
+        async run(command) {
+          runnerCalled = true;
+          return { ok: true, command };
+        },
+      },
+    );
+    assert.equal(confirmCalled, false);
+    assert.equal(runnerCalled, false);
+    assert.equal(gatedRes.decision.allowed, false);
+    assert.equal(gatedRes.result?.aborted, true);
+    assert.equal(gatedRes.result?.receipt?.delivered, false);
+
+    if (fs.existsSync(DEFAULT_AGENT_DESKTOP_PATH)) {
+      const realClient = new AgentDesktopClient();
+      const realAc = new AbortController();
+      const startedAt = Date.now();
+      setTimeout(() => realAc.abort(), 100);
+      const waitRes = await realClient.run("wait", ["5000"], { signal: realAc.signal });
+      const elapsed = Date.now() - startedAt;
+      assert.ok(elapsed < 2000, `Expected real wait abort in <2000ms, took ${elapsed}ms`);
+      assert.equal(waitRes.ok, false);
+      assert.equal(waitRes.aborted, true);
+      assert.equal(waitRes.error && typeof waitRes.error === "object" ? waitRes.error.code : undefined, "ABORTED");
+      assert.equal(waitRes.receipt?.delivered, false);
+    }
   });
 });

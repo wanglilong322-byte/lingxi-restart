@@ -4,6 +4,10 @@ import {
   applyApprovedDeliveryFlags,
   normalizeDesktopIntent,
 } from "../desktop/action-compiler.ts";
+import {
+  attachReceipt,
+  buildAbortedEnvelope,
+} from "../desktop/agent-desktop-client.ts";
 import type {
   ActionTier,
   AuditLogEntry,
@@ -557,14 +561,54 @@ export class HardPermissionGate {
     req: DesktopActionRequest,
     runner: DesktopRunner,
   ): Promise<{ decision: GateDecision; result?: DesktopEnvelope }> {
+    const start = Date.now();
+    if (req.signal?.aborted) {
+      const classification = this.classify(req);
+      const reason = "Aborted by stop signal before execution";
+      const auditEntry = this.buildBaseEntry(req, classification.tier, false, reason, false);
+      auditEntry.executed = false;
+      auditEntry.ok = false;
+      auditEntry.delivered = false;
+      auditEntry.aborted = true;
+      auditEntry.errorCode = "ABORTED";
+      this.appendAudit(auditEntry);
+      return {
+        decision: {
+          allowed: false,
+          tier: classification.tier,
+          reason,
+          requiresConfirmation: false,
+          auditEntry,
+        },
+        result: buildAbortedEnvelope(req.command, start),
+      };
+    }
+
     const decision = await this.evaluate(req);
+    if (req.signal?.aborted) {
+      const reason = "Aborted by stop signal after gate evaluation";
+      decision.allowed = false;
+      decision.reason = reason;
+      decision.auditEntry.allowed = false;
+      decision.auditEntry.reason = reason;
+      decision.auditEntry.executed = false;
+      decision.auditEntry.ok = false;
+      decision.auditEntry.delivered = false;
+      decision.auditEntry.aborted = true;
+      decision.auditEntry.errorCode = "ABORTED";
+      this.appendAudit(decision.auditEntry);
+      return {
+        decision,
+        result: buildAbortedEnvelope(req.command, start),
+      };
+    }
+
     if (!decision.allowed) {
       decision.auditEntry.executed = false;
       this.appendAudit(decision.auditEntry);
       return { decision };
     }
 
-    const start = Date.now();
     const normalized = normalizeDesktopIntent(req, COMMAND_ALIASES);
     const compiled = applyApprovedDeliveryFlags(normalized, {
       fullDesktopControl: this.fullDesktopControl,
@@ -573,18 +617,33 @@ export class HardPermissionGate {
     decision.auditEntry.command = compiled.command;
     decision.auditEntry.args = [...compiled.args];
 
-    const runOpts: { stdin?: string; targetWindow?: string } = {};
+    const runOpts: { stdin?: string; targetWindow?: string; signal?: AbortSignal } = {};
     if (compiled.stdin !== undefined) runOpts.stdin = compiled.stdin;
     if (req.targetWindow) runOpts.targetWindow = req.targetWindow;
+    if (req.signal) runOpts.signal = req.signal;
+    const runStart = Date.now();
     try {
-      const result = await runner.run(
+      const rawResult = await runner.run(
         compiled.command,
         compiled.args,
         Object.keys(runOpts).length > 0 ? runOpts : undefined,
       );
-      const durationMs = Date.now() - start;
+      const durationMs = Date.now() - runStart;
+      const result = rawResult.receipt
+        ? rawResult
+        : attachReceipt(
+            rawResult,
+            compiled.command,
+            runStart,
+            Boolean(req.signal?.aborted || rawResult.aborted),
+          );
+      const delivered = Boolean(result.receipt?.delivered ?? (result.ok && !result.aborted));
       decision.auditEntry.executed = true;
-      decision.auditEntry.ok = result.ok;
+      decision.auditEntry.ok = Boolean(result.ok && delivered && !result.aborted);
+      decision.auditEntry.delivered = delivered;
+      if (result.aborted) {
+        decision.auditEntry.aborted = true;
+      }
       decision.auditEntry.durationMs = durationMs;
       const errorCode = extractErrorCode(result);
       if (errorCode !== undefined) {
@@ -593,9 +652,23 @@ export class HardPermissionGate {
       this.appendAudit(decision.auditEntry);
       return { decision, result };
     } catch (err) {
-      const durationMs = Date.now() - start;
+      const durationMs = Date.now() - runStart;
+      const isAbort =
+        Boolean(req.signal?.aborted) ||
+        (err instanceof Error && (err.name === "AbortError" || (err as { code?: unknown }).code === "ABORT_ERR"));
+      if (isAbort) {
+        decision.auditEntry.executed = true;
+        decision.auditEntry.ok = false;
+        decision.auditEntry.delivered = false;
+        decision.auditEntry.aborted = true;
+        decision.auditEntry.durationMs = durationMs;
+        decision.auditEntry.errorCode = "ABORTED";
+        this.appendAudit(decision.auditEntry);
+        return { decision, result: buildAbortedEnvelope(compiled.command, runStart) };
+      }
       decision.auditEntry.executed = true;
       decision.auditEntry.ok = false;
+      decision.auditEntry.delivered = false;
       decision.auditEntry.durationMs = durationMs;
       decision.auditEntry.errorCode = err instanceof Error ? err.name : "RUNNER_ERROR";
       this.appendAudit(decision.auditEntry);

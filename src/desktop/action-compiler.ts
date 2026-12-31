@@ -29,6 +29,7 @@ export const WINDOW_TARGETED_COMMANDS: ReadonlySet<string> = new Set([
   "snapshot",
   "screenshot",
   "find",
+  "wait",
   "resize-window",
   "move-window",
   "minimize",
