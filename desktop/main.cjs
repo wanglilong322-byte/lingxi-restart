@@ -1,0 +1,386 @@
+"use strict";
+
+const {
+  app,
+  BrowserWindow,
+  Menu,
+  Tray,
+  ipcMain,
+  nativeImage,
+  screen,
+  shell,
+} = require("electron");
+const { spawn } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
+const path = require("node:path");
+
+const PROJECT_ROOT = path.resolve(__dirname, "..");
+const PORT = Number(process.env.PORT || 18765);
+const ISLAND_URL = `http://127.0.0.1:${PORT}/island`;
+const CONSOLE_URL = `http://127.0.0.1:${PORT}/`;
+const ICON_PATH = path.join(PROJECT_ROOT, "ui", "public", "favicon.png");
+const USER_DATA_DIR = path.join(PROJECT_ROOT, "data", "electron-user-data");
+
+const WIN_W = 500;
+const WIN_H = 560;
+
+// Keep Electron cache isolated inside gitignored data/
+fs.mkdirSync(USER_DATA_DIR, { recursive: true });
+app.setPath("userData", USER_DATA_DIR);
+
+// Parse optional diagnostic flag: --smoke-exit-ms=<ms>
+let smokeExitMs = null;
+for (const arg of process.argv.slice(1)) {
+  const m = /^--smoke-exit-ms=(\d+)$/.exec(arg);
+  if (m) {
+    smokeExitMs = Math.max(200, Math.min(30_000, Number(m[1])));
+  }
+}
+
+let mainWindow = null;
+let tray = null;
+let serverChild = null;
+let isPinned = true;
+
+function checkServerOnce(timeoutMs = 1200) {
+  return new Promise((resolve) => {
+    const req = http.get(ISLAND_URL, { timeout: timeoutMs }, (res) => {
+      res.resume();
+      resolve(res.statusCode === 200);
+    });
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+  });
+}
+
+async function ensureServerReady() {
+  if (await checkServerOnce()) {
+    return "reused";
+  }
+
+  serverChild = spawn(process.execPath, [path.join(PROJECT_ROOT, "src", "shell", "start.ts")], {
+    cwd: PROJECT_ROOT,
+    env: { ...process.env, PORT: String(PORT) },
+    windowsHide: true,
+    stdio: "ignore",
+  });
+
+  const deadline = Date.now() + 15_000;
+  while (Date.now() < deadline) {
+    if (await checkServerOnce(1000)) {
+      return "spawned";
+    }
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  throw new Error(`本地服务启动超时：${ISLAND_URL}`);
+}
+
+function getTargetSize() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  return {
+    width: Math.min(WIN_W, Math.max(360, wa.width - 16)),
+    height: Math.min(WIN_H, Math.max(360, wa.height - 16)),
+  };
+}
+
+function getCenteredPosition() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const { width } = getTargetSize();
+  return {
+    x: Math.round(wa.x + (wa.width - width) / 2),
+    y: Math.round(wa.y + 4),
+  };
+}
+
+function clampPosition(x, y) {
+  const refPoint = { x: Math.round(x + WIN_W / 2), y: Math.round(y + 40) };
+  const wa = screen.getDisplayNearestPoint(refPoint).workArea;
+  const [w, h] = mainWindow && !mainWindow.isDestroyed() ? mainWindow.getSize() : [WIN_W, WIN_H];
+  const minX = wa.x - Math.round(w * 0.4);
+  const maxX = wa.x + wa.width - Math.round(w * 0.6);
+  const minY = wa.y;
+  const maxY = wa.y + wa.height - Math.min(100, h);
+  return {
+    x: Math.max(minX, Math.min(maxX, Math.round(x))),
+    y: Math.max(minY, Math.min(maxY, Math.round(y))),
+  };
+}
+
+function isAllowedOrigin(rawUrl) {
+  try {
+    const u = new URL(rawUrl);
+    return (
+      u.protocol === "http:" &&
+      (u.hostname === "127.0.0.1" || u.hostname === "localhost") &&
+      String(u.port || 80) === String(PORT)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function sendHostCommand(payload) {
+  if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+    mainWindow.webContents.send("island:host-command", payload);
+  }
+}
+
+function rebuildTrayMenu() {
+  if (!tray) return;
+  const menu = Menu.buildFromTemplate([
+    {
+      label: "展开快捷面板",
+      click: () => sendHostCommand({ type: "set-state", value: "drawer" }),
+    },
+    {
+      label: "收起为胶囊",
+      click: () => sendHostCommand({ type: "set-state", value: "idle" }),
+    },
+    { type: "separator" },
+    {
+      label: "重置到顶部居中",
+      click: () => {
+        if (!mainWindow || mainWindow.isDestroyed()) return;
+        const pos = getCenteredPosition();
+        mainWindow.setPosition(pos.x, pos.y, false);
+      },
+    },
+    {
+      label: "窗口置顶",
+      type: "checkbox",
+      checked: isPinned,
+      click: (item) => {
+        setPinnedState(Boolean(item.checked));
+      },
+    },
+    { type: "separator" },
+    {
+      label: "进入指挥台",
+      click: () => {
+        shell.openExternal(CONSOLE_URL);
+      },
+    },
+    {
+      label: "退出灵犀灵动岛",
+      click: () => app.quit(),
+    },
+  ]);
+  tray.setContextMenu(menu);
+}
+
+function setPinnedState(nextPinned, notifyRenderer = true) {
+  isPinned = Boolean(nextPinned);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.setAlwaysOnTop(isPinned, isPinned ? "screen-saver" : "normal");
+  }
+  rebuildTrayMenu();
+  if (notifyRenderer) {
+    sendHostCommand({ type: "pin-changed", value: isPinned });
+  }
+}
+
+function createTray() {
+  if (!fs.existsSync(ICON_PATH)) return;
+  const img = nativeImage.createFromPath(ICON_PATH);
+  if (img.isEmpty()) return;
+  tray = new Tray(img.resize({ width: 16, height: 16 }));
+  tray.setToolTip("灵犀 · Dynamic Island");
+  tray.on("click", () => {
+    sendHostCommand({ type: "toggle-drawer" });
+  });
+  rebuildTrayMenu();
+}
+
+function getEnvInfo() {
+  const display =
+    mainWindow && !mainWindow.isDestroyed()
+      ? screen.getDisplayMatching(mainWindow.getBounds())
+      : screen.getPrimaryDisplay();
+  const scaleFactor = display.scaleFactor || 1;
+  return {
+    mode: "electron-native",
+    electronVersion: process.versions.electron,
+    platform: process.platform,
+    scaleFactor,
+    dpi: Math.round(scaleFactor * 96),
+    workArea: display.workArea,
+    bounds: display.bounds,
+    alwaysOnTop: isPinned,
+  };
+}
+
+function registerIpc() {
+  ipcMain.on("island:set-ignore-mouse", (_event, ignore) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (ignore) {
+      mainWindow.setIgnoreMouseEvents(true, { forward: true });
+    } else {
+      mainWindow.setIgnoreMouseEvents(false);
+    }
+  });
+
+  ipcMain.on("island:set-always-on-top", (_event, pinned) => {
+    setPinnedState(Boolean(pinned), false);
+  });
+
+  ipcMain.on("island:move-by", (_event, payload) => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const dx = Math.round(Number(payload?.dx) || 0);
+    const dy = Math.round(Number(payload?.dy) || 0);
+    if (dx === 0 && dy === 0) return;
+    const [curX, curY] = mainWindow.getPosition();
+    const clamped = clampPosition(curX + dx, curY + dy);
+    // Use setPosition (not setBounds) to prevent Windows DPI rounding drift
+    mainWindow.setPosition(clamped.x, clamped.y, false);
+  });
+
+  ipcMain.on("island:reset-position", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const pos = getCenteredPosition();
+    mainWindow.setPosition(pos.x, pos.y, false);
+  });
+
+  ipcMain.on("island:open-console", () => {
+    shell.openExternal(CONSOLE_URL);
+  });
+
+  ipcMain.handle("island:get-env", () => getEnvInfo());
+
+  ipcMain.on("island:quit", () => {
+    app.quit();
+  });
+}
+
+function createWindow() {
+  const { width, height } = getTargetSize();
+  const { x, y } = getCenteredPosition();
+
+  mainWindow = new BrowserWindow({
+    x,
+    y,
+    width,
+    height,
+    frame: false,
+    transparent: true,
+    hasShadow: false,
+    backgroundColor: "#00000000",
+    resizable: false,
+    maximizable: false,
+    minimizable: false,
+    fullscreenable: false,
+    skipTaskbar: true,
+    alwaysOnTop: true,
+    focusable: true,
+    show: false,
+    title: "灵犀 · Dynamic Island",
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+      backgroundThrottling: false,
+    },
+  });
+
+  mainWindow.setAlwaysOnTop(true, "screen-saver");
+  mainWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+  mainWindow.setIgnoreMouseEvents(true, { forward: true });
+
+  mainWindow.webContents.on("will-navigate", (event, targetUrl) => {
+    if (!targetUrl.startsWith(ISLAND_URL)) {
+      event.preventDefault();
+      if (isAllowedOrigin(targetUrl)) {
+        shell.openExternal(targetUrl);
+      }
+    }
+  });
+
+  mainWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedOrigin(url)) {
+      shell.openExternal(url);
+    }
+    return { action: "deny" };
+  });
+
+  mainWindow.webContents.once("did-finish-load", () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.showInactive();
+
+    const envInfo = getEnvInfo();
+    const readyPayload = {
+      ok: true,
+      ...envInfo,
+      windowBounds: mainWindow.getBounds(),
+      transparent: true,
+      frameless: true,
+      clickThrough: true,
+      hwndAlwaysOnTop: mainWindow.isAlwaysOnTop(),
+      url: ISLAND_URL,
+    };
+    console.log(`[Lingxi Native] READY ${JSON.stringify(readyPayload)}`);
+
+    if (smokeExitMs !== null) {
+      setTimeout(() => {
+        app.quit();
+      }, smokeExitMs);
+    }
+  });
+
+  mainWindow.on("closed", () => {
+    mainWindow = null;
+  });
+
+  mainWindow.loadURL(ISLAND_URL);
+}
+
+const gotLock = app.requestSingleInstanceLock();
+if (!gotLock && smokeExitMs === null) {
+  app.quit();
+} else {
+  app.on("second-instance", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.showInactive();
+      sendHostCommand({ type: "set-state", value: "drawer" });
+    }
+  });
+
+  app.whenReady().then(async () => {
+    try {
+      const serverMode = await ensureServerReady();
+      console.log(`[Lingxi Native] Local server ${serverMode} → ${ISLAND_URL}`);
+    } catch (err) {
+      console.error("[Lingxi Native] Error:", err instanceof Error ? err.message : String(err));
+      app.exit(1);
+      return;
+    }
+
+    registerIpc();
+    createWindow();
+    createTray();
+
+    const reposition = () => {
+      if (!mainWindow || mainWindow.isDestroyed()) return;
+      const [curX, curY] = mainWindow.getPosition();
+      const clamped = clampPosition(curX, curY);
+      mainWindow.setPosition(clamped.x, clamped.y, false);
+    };
+    screen.on("display-metrics-changed", reposition);
+    screen.on("display-added", reposition);
+    screen.on("display-removed", reposition);
+  });
+
+  app.on("before-quit", () => {
+    if (serverChild && !serverChild.killed && serverChild.exitCode === null) {
+      serverChild.kill("SIGTERM");
+    }
+  });
+
+  app.on("window-all-closed", () => {
+    app.quit();
+  });
+}

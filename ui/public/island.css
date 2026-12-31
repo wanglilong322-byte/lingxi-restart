@@ -41,6 +41,37 @@ body {
     #070a10;
 }
 
+/* OS-level transparent background when hosted inside native Electron shell */
+html.is-native-island,
+body.is-native-island {
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+}
+
+body.is-native-island .island-stage {
+  padding: 12px 14px 28px;
+  pointer-events: none;
+}
+
+body.is-native-island .island {
+  pointer-events: auto;
+}
+
+body.is-native-island .chat-input,
+body.is-native-island .chat-reply {
+  user-select: text;
+}
+
+body.is-native-island .drawer-header {
+  cursor: grab;
+}
+
+body.is-native-island.is-dragging .drawer-header,
+body.is-native-island.is-dragging .idle-main {
+  cursor: grabbing;
+}
+
 .island-stage {
   display: flex;
   justify-content: center;

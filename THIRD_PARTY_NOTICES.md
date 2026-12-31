@@ -16,5 +16,6 @@
 | **SenseVoice-Small**（权重本地隔离） | https://github.com/FunAudioLLM/SenseVoice | Apache-2.0 License | 本机离线中英混说语音识别模型（`models/` 不入库） |
 | **Silero VAD**（权重本地隔离） | https://github.com/snakers4/silero-vad | MIT License | 本机语音活动检测与断句模型（`models/` 不入库） |
 | **OpenStreetMap data** | https://www.openstreetmap.org/copyright | ODbL 1.0 | 城市脉络地理参考数据（艺术化估算） |
+| **Electron**（仅 `devDependencies`） | https://github.com/electron/electron | MIT License | 无边框系统级透明原生桌面灵动岛悬浮壳 |
 
 > 本项目仅在上述开源基座之上构建自己的产品交互、实时双工工作流、桌面权限总控与多代理编排体系。各第三方组件版权仍归其原作者所有；`ui/public/vendor/lib/` 中已随库保留原有许可证文本。

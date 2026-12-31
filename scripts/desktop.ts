@@ -1,30 +1,42 @@
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { spawn } from "node:child_process";
 import fs from "node:fs";
+import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PROJECT_ROOT = path.resolve(__dirname, "..");
+const MAIN_ENTRY = path.join(PROJECT_ROOT, "desktop", "main.cjs");
 const PORT = Number(process.env.PORT || 18765);
 const ISLAND_URL = `http://127.0.0.1:${PORT}/island`;
-const PROFILE_DIR = path.join(PROJECT_ROOT, "data", "desktop-profile");
 
-function findDesktopBrowser(): { name: string; exe: string } | null {
-  const candidates: Array<{ name: string; exe: string }> = [
-    { name: "Microsoft Edge", exe: "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe" },
-    { name: "Microsoft Edge (x64)", exe: "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe" },
-    { name: "Google Chrome", exe: "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe" },
-  ];
-  for (const c of candidates) {
-    if (fs.existsSync(c.exe)) return c;
+const require = createRequire(import.meta.url);
+
+function resolveElectron(): { exe: string; version: string } {
+  let exe: unknown;
+  try {
+    exe = require("electron");
+  } catch {
+    throw new Error("未检测到 Electron，请先运行 `npm install` 安装开发依赖。");
   }
-  return null;
+  if (typeof exe !== "string" || !fs.existsSync(exe)) {
+    throw new Error("Electron 可执行文件缺失，请重新运行 `npm install -D electron`。");
+  }
+  let version = "unknown";
+  try {
+    const pkgPath = path.join(PROJECT_ROOT, "node_modules", "electron", "package.json");
+    const pkg = JSON.parse(fs.readFileSync(pkgPath, "utf8")) as { version?: string };
+    if (pkg.version) version = pkg.version;
+  } catch {
+    // Ignore version read error
+  }
+  return { exe, version };
 }
 
 async function isServerReady(): Promise<boolean> {
   try {
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 1500);
+    const timer = setTimeout(() => controller.abort(), 1200);
     const res = await fetch(ISLAND_URL, { signal: controller.signal });
     clearTimeout(timer);
     return res.status === 200;
@@ -33,107 +45,29 @@ async function isServerReady(): Promise<boolean> {
   }
 }
 
-async function waitForServer(timeoutMs = 15_000): Promise<boolean> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (await isServerReady()) return true;
-    await new Promise((r) => setTimeout(r, 300));
-  }
-  return false;
-}
-
-function getScreenWidth(): number {
-  if (process.platform !== "win32") return 1920;
-  try {
-    const r = spawnSync(
-      "powershell.exe",
-      ["-NoProfile", "-Command", "Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea.Width"],
-      { encoding: "utf8", timeout: 4000, windowsHide: true },
-    );
-    const w = Number.parseInt((r.stdout || "").trim(), 10);
-    if (Number.isFinite(w) && w >= 640) return w;
-  } catch {
-    // Fallback to default width
-  }
-  return 1920;
-}
-
-function nudgeTopMostByTitle(titleToken: string): void {
-  if (process.platform !== "win32") return;
-  const ps = `
-Add-Type @"
-using System;
-using System.Runtime.InteropServices;
-public static class WinTop {
-  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
-}
-"@
-$HWND_TOPMOST = [IntPtr](-1)
-$SWP_NOMOVE = 0x0002
-$SWP_NOSIZE = 0x0001
-$SWP_NOACTIVATE = 0x0010
-for ($i = 0; $i -lt 12; $i++) {
-  $p = Get-Process | Where-Object { $_.MainWindowTitle -like '*${titleToken}*' -and $_.MainWindowHandle -ne 0 } | Select-Object -First 1
-  if ($p) {
-    [void][WinTop]::SetWindowPos($p.MainWindowHandle, $HWND_TOPMOST, 0, 0, 0, 0, $SWP_NOMOVE -bor $SWP_NOSIZE -bor $SWP_NOACTIVATE)
-    Write-Output "TOPMOST_OK:$($p.Id)"
-    break
-  }
-  Start-Sleep -Milliseconds 300
-}
-`.trim();
-  try {
-    spawn("powershell.exe", ["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", ps], {
-      windowsHide: true,
-      stdio: "ignore",
-    }).unref();
-  } catch {
-    // Graceful no-op if OS blocks topmost nudge
-  }
-}
-
 async function main(): Promise<void> {
-  const dryRun = process.argv.includes("--dry-run");
-  const browser = findDesktopBrowser();
-  if (!browser) {
-    throw new Error("未找到 Microsoft Edge 或 Google Chrome，无法启动轻量桌面悬浮窗。");
-  }
-
-  let serverChild: ChildProcess | null = null;
+  const args = process.argv.slice(2);
+  const dryRun = args.includes("--dry-run");
+  const passthroughArgs = args.filter((a) => a !== "--dry-run");
+  const electron = resolveElectron();
   const alreadyUp = await isServerReady();
-
-  if (!alreadyUp && !dryRun) {
-    serverChild = spawn(process.execPath, [path.join(PROJECT_ROOT, "src", "shell", "start.ts")], {
-      cwd: PROJECT_ROOT,
-      env: { ...process.env, PORT: String(PORT) },
-      stdio: "inherit",
-    });
-    const ready = await waitForServer();
-    if (!ready) {
-      serverChild.kill("SIGTERM");
-      throw new Error(`启动本地服务超时：${ISLAND_URL}`);
-    }
-  }
-
-  const winWidth = 440;
-  const winHeight = 460;
-  const screenW = getScreenWidth();
-  const posX = Math.max(0, Math.round((screenW - winWidth) / 2));
-  const posY = 18;
 
   if (dryRun) {
     console.log(
       JSON.stringify(
         {
           ok: true,
-          mode: "chromium-app",
-          browser: browser.name,
-          exe: browser.exe,
+          mode: "electron-native",
+          electronExe: electron.exe,
+          electronVersion: electron.version,
+          mainEntry: MAIN_ENTRY,
           url: ISLAND_URL,
           serverAlreadyUp: alreadyUp,
-          windowSize: `${winWidth},${winHeight}`,
-          windowPosition: `${posX},${posY}`,
-          caveat: "Chromium --app mode keeps the repo zero-dependency (no 200MB Electron). Per-pixel transparent click-through margins require a native WebView2/Electron host; topmost is applied best-effort via Win32 SetWindowPos.",
+          transparent: true,
+          frameless: true,
+          clickThrough: true,
+          alwaysOnTop: true,
+          windowSize: "500x560",
         },
         null,
         2,
@@ -142,43 +76,25 @@ async function main(): Promise<void> {
     return;
   }
 
-  fs.mkdirSync(PROFILE_DIR, { recursive: true });
-  const appArgs = [
-    `--app=${ISLAND_URL}`,
-    `--user-data-dir=${PROFILE_DIR}`,
-    `--window-size=${winWidth},${winHeight}`,
-    `--window-position=${posX},${posY}`,
-    "--disable-features=TranslateUI",
-    "--no-first-run",
-    "--no-default-browser-check",
-  ];
+  console.log(
+    `[Lingxi Desktop] Launching Electron v${electron.version} native island → ${ISLAND_URL} (server=${alreadyUp ? "reused" : "auto-spawn"})`,
+  );
 
-  console.log(`[Lingxi Desktop] Launching ${browser.name} app window → ${ISLAND_URL} (server=${alreadyUp ? "reused" : "spawned"})`);
-  const browserChild = spawn(browser.exe, appArgs, {
+  const child = spawn(electron.exe, [MAIN_ENTRY, ...passthroughArgs], {
     cwd: PROJECT_ROOT,
-    stdio: "ignore",
+    env: { ...process.env, PORT: String(PORT) },
+    stdio: "inherit",
   });
 
-  // Best-effort Win32 HWND_TOPMOST for the launched island window
-  nudgeTopMostByTitle("lingxi-island");
-
-  const cleanup = () => {
-    if (serverChild && !serverChild.killed && serverChild.exitCode === null) {
-      serverChild.kill("SIGTERM");
+  const forwardSignal = (sig: NodeJS.Signals) => {
+    if (!child.killed && child.exitCode === null) {
+      child.kill(sig);
     }
   };
+  process.on("SIGINT", () => forwardSignal("SIGINT"));
+  process.on("SIGTERM", () => forwardSignal("SIGTERM"));
 
-  process.on("SIGINT", () => {
-    cleanup();
-    process.exit(0);
-  });
-  process.on("SIGTERM", () => {
-    cleanup();
-    process.exit(0);
-  });
-
-  browserChild.on("exit", (code) => {
-    cleanup();
+  child.on("exit", (code) => {
     process.exit(code ?? 0);
   });
 }

@@ -31,10 +31,10 @@
 
    ```powershell
    npm run shell    # 启动本地服务，访问 http://127.0.0.1:18765/（指挥台）或 /island（灵动岛）
-   npm run desktop  # 以无标签页独立悬浮窗启动灵动岛（复用已运行 18765 服务或自动拉起）
+   npm run desktop  # 启动原生无边框透明可穿透灵动岛（Electron 悬浮壳，自动复用或拉起 18765 服务）
    ```
 
-   桌面壳默认使用本机 Edge / Chrome `--app` 独立窗口模式（零新增重依赖；Windows 上不支持逐像素透明点击穿透，置顶通过 Win32 `SetWindowPos` 尽力触发）。
+   桌面壳采用 Electron 原生透明无边框窗口（仅 `devDependencies`）：胶囊外区域系统级透明并可点击穿透到底层应用，支持按住顶部拖拽、系统托盘菜单与置顶切换，并按当前显示器 DPI 与工作区自动定位。
 
 ## 离线语音与桌面控制
 

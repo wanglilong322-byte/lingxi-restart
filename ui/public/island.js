@@ -246,7 +246,16 @@ function connectSse() {
 }
 
 // Event wiring
-btnExpand?.addEventListener("click", () => setState("drawer"));
+const nativeApi = window.lingxiDesktop?.isNative ? window.lingxiDesktop : null;
+let suppressNextExpandClick = false;
+
+btnExpand?.addEventListener("click", () => {
+  if (suppressNextExpandClick) {
+    suppressNextExpandClick = false;
+    return;
+  }
+  setState("drawer");
+});
 btnCollapse?.addEventListener("click", () => setState("idle"));
 
 function triggerVoicePreview() {
@@ -383,10 +392,145 @@ chatForm?.addEventListener("submit", async (e) => {
   }
 });
 
-// Detect shell mode hint
-if (settingShellMode) {
+// Detect shell mode hint & wire native Electron transparency / click-through / drag
+if (nativeApi) {
+  document.documentElement.classList.add("is-native-island");
+  document.body.classList.add("is-native-island");
+
+  let ignoringMouse = true;
+  let isDragging = false;
+  let pointerActive = false;
+  let dragMoved = false;
+  let startScreenX = 0;
+  let startScreenY = 0;
+  let lastScreenX = 0;
+  let lastScreenY = 0;
+
+  const syncIgnoreMouse = (nextIgnore) => {
+    const val = Boolean(nextIgnore);
+    if (val === ignoringMouse) return;
+    ignoringMouse = val;
+    nativeApi.setIgnoreMouseEvents(val);
+  };
+
+  // Start click-through outside the capsule immediately
+  nativeApi.setIgnoreMouseEvents(true);
+
+  document.addEventListener(
+    "mousemove",
+    (e) => {
+      if (isDragging || pointerActive) {
+        syncIgnoreMouse(false);
+        return;
+      }
+      const rect = islandEl.getBoundingClientRect();
+      const pad = 6;
+      const inside =
+        e.clientX >= rect.left - pad &&
+        e.clientX <= rect.right + pad &&
+        e.clientY >= rect.top - pad &&
+        e.clientY <= rect.bottom + pad;
+      syncIgnoreMouse(!inside);
+    },
+    { passive: true },
+  );
+
+  document.addEventListener("mouseleave", () => {
+    if (!isDragging && !pointerActive) {
+      syncIgnoreMouse(true);
+    }
+  });
+
+  // Smooth JS delta drag (never uses -webkit-app-region: drag, preserving click-through)
+  islandEl.addEventListener("pointerdown", (e) => {
+    if (e.button !== 0) return;
+    const target = e.target;
+    if (!(target instanceof Element)) return;
+    const inHeader = Boolean(target.closest(".drawer-header"));
+    const inIdleMain = Boolean(target.closest(".idle-main"));
+    const onButton = inHeader && Boolean(target.closest("button, a, input"));
+    if ((!inHeader && !inIdleMain) || onButton) return;
+
+    pointerActive = true;
+    dragMoved = false;
+    startScreenX = e.screenX;
+    startScreenY = e.screenY;
+    lastScreenX = e.screenX;
+    lastScreenY = e.screenY;
+    syncIgnoreMouse(false);
+  });
+
+  window.addEventListener("pointermove", (e) => {
+    if (!pointerActive) return;
+    if (!dragMoved && Math.hypot(e.screenX - startScreenX, e.screenY - startScreenY) > 4) {
+      dragMoved = true;
+      isDragging = true;
+      bodyEl.classList.add("is-dragging");
+    }
+    if (dragMoved) {
+      const dx = e.screenX - lastScreenX;
+      const dy = e.screenY - lastScreenY;
+      lastScreenX = e.screenX;
+      lastScreenY = e.screenY;
+      if (dx !== 0 || dy !== 0) {
+        nativeApi.moveBy(dx, dy);
+      }
+    }
+  });
+
+  const endDrag = () => {
+    if (!pointerActive) return;
+    const didMove = dragMoved;
+    pointerActive = false;
+    isDragging = false;
+    dragMoved = false;
+    bodyEl.classList.remove("is-dragging");
+    if (didMove) {
+      suppressNextExpandClick = true;
+      setTimeout(() => {
+        suppressNextExpandClick = false;
+      }, 0);
+    }
+  };
+  window.addEventListener("pointerup", endDrag);
+  window.addEventListener("pointercancel", endDrag);
+
+  // Open console in default browser
+  const btnEnterConsole = document.getElementById("btn-enter-console");
+  btnEnterConsole?.addEventListener("click", (e) => {
+    e.preventDefault();
+    nativeApi.openConsole();
+  });
+
+  // Tray & host command listener
+  nativeApi.onHostCommand?.((cmd) => {
+    if (!cmd || typeof cmd !== "object") return;
+    if (cmd.type === "set-state" && (cmd.value === "idle" || cmd.value === "drawer")) {
+      setState(cmd.value);
+    } else if (cmd.type === "toggle-drawer") {
+      setState(currentState === "drawer" ? "idle" : "drawer");
+    } else if (cmd.type === "pin-changed") {
+      isPinned = Boolean(cmd.value);
+      utilPin?.setAttribute("aria-pressed", String(isPinned));
+      utilPin?.classList.toggle("is-active", isPinned);
+    }
+  });
+
+  if (settingShellMode) {
+    settingShellMode.textContent = "Native Host";
+    nativeApi
+      .getEnv?.()
+      .then((env) => {
+        if (env && settingShellMode) {
+          const pct = Math.round((Number(env.scaleFactor) || 1) * 100);
+          settingShellMode.textContent = `Native (DPI ${pct}%)`;
+        }
+      })
+      .catch(() => {});
+  }
+} else if (settingShellMode) {
   const isStandalone = window.matchMedia?.("(display-mode: standalone)")?.matches || !window.menubar?.visible;
-  settingShellMode.textContent = window.lingxiDesktop ? "Native Host" : (isStandalone ? "App 悬浮窗" : "Web 预览");
+  settingShellMode.textContent = isStandalone ? "App 悬浮窗" : "Web 预览";
 }
 
 // Initial hydration
