@@ -1597,12 +1597,57 @@ export async function createShellServer(
                 maxRunMs: llmPrefs.channel === "custom" ? 75_000 : 35_000,
               });
               duplexSlot.setPhase("idle", "cua_finished");
+              const lastStep = cuaRes.steps[cuaRes.steps.length - 1];
+              const summaryEntry = {
+                timestamp: new Date().toISOString(),
+                source: "cua:summary",
+                command: "cua-loop",
+                args: [] as string[],
+                tier: "tier0_readonly",
+                allowed: !cuaRes.blocked,
+                reason: cuaRes.error || cuaRes.assistantText || (cuaRes.ok ? "ok" : "failed"),
+                executed: true,
+                ok: cuaRes.ok && !cuaRes.aborted && myEpoch === livePromptEpoch,
+                durationMs: Date.now() - startedAt,
+                model: cuaRes.model,
+                stepCount: cuaRes.steps.length,
+                ...(cuaRes.error ? { error: cuaRes.error } : {}),
+                ...(cuaRes.aborted || myEpoch !== livePromptEpoch ? { aborted: true } : {}),
+                ...(cuaRes.blocked ? { blocked: true } : {}),
+                ...(cuaRes.circuitBroken ? { circuitBroken: true } : {}),
+                ...(cuaRes.replayed ? { replayed: true } : {}),
+                ...(cuaRes.speculativeHit ? { speculativeHit: true } : {}),
+                ...(cuaRes.captureMode ? { captureMode: cuaRes.captureMode } : {}),
+                ...(lastStep
+                  ? {
+                      lastStep: {
+                        step: lastStep.step,
+                        action: lastStep.action,
+                        ok: lastStep.ok,
+                        ...(lastStep.error ? { error: lastStep.error } : {}),
+                        ...(lastStep.finishReason ? { finishReason: lastStep.finishReason } : {}),
+                        ...(lastStep.reasoningTokens ? { reasoningTokens: lastStep.reasoningTokens } : {}),
+                        vlmMs: lastStep.vlmMs,
+                        actionMs: lastStep.actionMs,
+                      },
+                    }
+                  : {}),
+                usage: cuaRes.usage,
+              };
+              try {
+                fs.mkdirSync(path.dirname(auditLogPath), { recursive: true });
+                fs.appendFileSync(auditLogPath, `${JSON.stringify(summaryEntry)}\n`, "utf8");
+              } catch {
+                // Non-fatal audit write error
+              }
               if (!res.writableEnded) {
                 sendJson(res, 200, {
                   ok: cuaRes.ok && !cuaRes.aborted && myEpoch === livePromptEpoch,
                   ...(cuaRes.aborted || myEpoch !== livePromptEpoch
                     ? { aborted: true, error: "ABORTED" }
-                    : {}),
+                    : cuaRes.error
+                      ? { error: cuaRes.error }
+                      : {}),
                   ...(cuaRes.blocked ? { blocked: true } : {}),
                   ...(cuaRes.replayed ? { replayed: true } : {}),
                   ...(cuaRes.speculativeHit ? { speculativeHit: true } : {}),

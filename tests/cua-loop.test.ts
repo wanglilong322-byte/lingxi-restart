@@ -569,7 +569,7 @@ describe("Single-hop CUA desktop loop", () => {
     }
   });
 
-  it("sends max_tokens=1024 and pre-send confirmation / anti-hallucination prompt on openai-completions", async () => {
+  it("sends max_tokens=4096 and pre-send confirmation / anti-hallucination prompt on openai-completions", async () => {
     let seenMaxTokens: number | undefined;
     let seenPrompt = "";
     const server = http.createServer((req, res) => {
@@ -612,7 +612,7 @@ describe("Single-hop CUA desktop loop", () => {
         compressJpeg: false,
       });
       assert.equal(res.ok, true);
-      assert.equal(seenMaxTokens, 1024);
+      assert.equal(seenMaxTokens, 4096);
       assert.ok(seenPrompt.includes("enter:false"));
       assert.ok(seenPrompt.includes("严禁幻觉报done"));
     } finally {
@@ -1063,6 +1063,200 @@ describe("Single-hop CUA desktop loop", () => {
       await firstPromise;
     } finally {
       await handle.close();
+      fs.rmSync(tmpAudit, { force: true });
+      fs.rmSync(tmpPrefs, { force: true });
+    }
+  });
+
+  it("sends max_tokens=4096 for OpenAI-compatible VLMs and surfaces VLM_TRUNCATED_LENGTH on length finish_reason", async () => {
+    const tinyPngB64 = makeTinyPng(320, 240).toString("base64");
+    const seenMaxTokens: number[] = [];
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", () => {
+        const parsed = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { max_tokens?: number };
+        seenMaxTokens.push(Number(parsed.max_tokens ?? 0));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          choices: [{ finish_reason: "length", message: { content: "" } }],
+          usage: {
+            prompt_tokens: 100,
+            completion_tokens: 4096,
+            total_tokens: 4196,
+            completion_tokens_details: { reasoning_tokens: 4096 },
+          },
+        }));
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const llmConfig: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-reasoning-vlm",
+      apiKey: "local-no-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    const runner: DesktopRunner = {
+      async run(command): Promise<DesktopEnvelope> {
+        if (command === "list-windows") return { ok: true, command, data: [] };
+        if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64, width: 320, height: 240 } };
+        if (command === "list-displays") return { ok: true, command, data: [{ is_primary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }] };
+        return { ok: true, command, data: {} };
+      },
+    };
+    try {
+      const res = await runCuaDesktopLoop("截图看看当前屏幕有什么", {
+        gate: makeGate(),
+        runner,
+        llmConfig,
+        compressJpeg: false,
+      });
+      assert.equal(res.ok, false);
+      assert.ok(seenMaxTokens.length >= 2);
+      assert.ok(seenMaxTokens.every((n) => n === 4096), `expected max_tokens=4096, got ${JSON.stringify(seenMaxTokens)}`);
+      assert.ok(res.error?.startsWith("VLM_TRUNCATED_LENGTH"), `unexpected error: ${res.error}`);
+      assert.equal(res.steps[0]?.error, "VLM_TRUNCATED_LENGTH");
+      assert.equal(res.steps[0]?.finishReason, "length");
+      assert.equal(res.steps[0]?.reasoningTokens, 4096);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("refreshes replacement window when active window closes between steps", async () => {
+    const loginPngB64 = makeTinyPng(400, 500).toString("base64");
+    const mainPngB64 = makeTinyPng(1000, 700).toString("base64");
+    let step = 0;
+    let loggedIn = false;
+    const windowShots: string[] = [];
+    const server = http.createServer((_req, res) => {
+      step += 1;
+      res.writeHead(200, { "Content-Type": "application/json" });
+      const content = step === 1
+        ? JSON.stringify({ locate: "登录按钮", action: "click", x: 200, y: 300 })
+        : JSON.stringify({ locate: "主界面已打开", action: "done", summary: "ok" });
+      res.end(JSON.stringify({ choices: [{ finish_reason: "stop", message: { content } }], usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 } }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const llmConfig: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-win-switch",
+      apiKey: "local-no-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    const runner: DesktopRunner = {
+      async run(command, args = []): Promise<DesktopEnvelope> {
+        if (command === "list-windows") {
+          return {
+            ok: true,
+            command,
+            data: loggedIn
+              ? [{ id: "w-main", title: "QQ", app_name: "QQ.exe", is_focused: true, minimized: false, bounds: { x: 300, y: 150, width: 1000, height: 700 } }]
+              : [{ id: "w-login", title: "QQ", app_name: "QQ.exe", is_focused: true, minimized: false, bounds: { x: 100, y: 100, width: 400, height: 500 } }],
+          };
+        }
+        if (command === "screenshot") {
+          const idx = args.indexOf("--window-id");
+          const winId = idx >= 0 ? args[idx + 1] : "";
+          windowShots.push(winId || "screen");
+          if (winId === "w-login") {
+            return loggedIn
+              ? { ok: false, command, error: { code: "WINDOW_CLOSED", message: "closed" } }
+              : { ok: true, command, data: { data: loginPngB64, width: 400, height: 500 } };
+          }
+          if (winId === "w-main") {
+            return { ok: true, command, data: { data: mainPngB64, width: 1000, height: 700 } };
+          }
+          return { ok: true, command, data: { data: mainPngB64, width: 1000, height: 700 } };
+        }
+        if (command === "mouse-click") {
+          loggedIn = true;
+          return { ok: true, command, data: { args }, receipt: { command, delivered: true, durationMs: 1, completedAt: new Date().toISOString() } };
+        }
+        return { ok: true, command, data: {} };
+      },
+    };
+    try {
+      const res = await runCuaDesktopLoop("打开QQ登录", {
+        gate: makeGate(),
+        runner,
+        llmConfig,
+        compressJpeg: false,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.captureMode, "window");
+      assert.ok(windowShots.includes("w-main"), `expected replacement w-main screenshot, got ${JSON.stringify(windowShots)}`);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("appends cua:summary audit entry to shell-audit.jsonl on CUA completion", async () => {
+    const tmpAudit = path.join(process.cwd(), "logs", "test-cua-summary-audit.jsonl");
+    const tmpPrefs = path.join(process.cwd(), "logs", "test-cua-summary-llm-prefs.json");
+    const tinyPngB64 = makeTinyPng(320, 240).toString("base64");
+    const vlmServer = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        choices: [{ finish_reason: "stop", message: { content: JSON.stringify({ locate: "屏幕正常", action: "done", summary: "已检查屏幕" }) } }],
+        usage: { prompt_tokens: 20, completion_tokens: 15, total_tokens: 35, completion_tokens_details: { reasoning_tokens: 7 } },
+      }));
+    });
+    await new Promise<void>((r) => vlmServer.listen(0, "127.0.0.1", r));
+    const vlmAddr = vlmServer.address() as { port: number };
+    fs.writeFileSync(tmpPrefs, JSON.stringify({
+      channel: "custom",
+      custom: {
+        protocol: "openai",
+        baseUrl: `http://127.0.0.1:${vlmAddr.port}/v1`,
+        model: "mock-summary-vlm",
+        visionModel: "mock-summary-vlm",
+        apiKey: "sk-mock-local-key-123456",
+      },
+    }), "utf8");
+    const mockRunner: DesktopRunner = {
+      async run(command): Promise<DesktopEnvelope> {
+        if (command === "list-windows") return { ok: true, command, data: [] };
+        if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64, width: 320, height: 240 } };
+        if (command === "list-displays") return { ok: true, command, data: [{ is_primary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }] };
+        return { ok: true, command, data: {} };
+      },
+    };
+    const handle = await createShellServer({
+      port: 0,
+      auditLogPath: tmpAudit,
+      llmPrefsPath: tmpPrefs,
+      runner: mockRunner,
+    });
+    try {
+      const resp = await fetch(`${handle.url}/api/session/prompt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ mode: "live", prompt: "截图看看当前屏幕有什么" }),
+      }).then((r) => r.json()) as { ok?: boolean; engine?: string };
+      assert.equal(resp.ok, true);
+      assert.equal(resp.engine, "cua-loop");
+      const lines = fs.readFileSync(tmpAudit, "utf8").trim().split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l) as Record<string, unknown>);
+      const summary = lines.find((e) => e.source === "cua:summary");
+      assert.ok(summary, "expected cua:summary line in audit log");
+      assert.equal(summary.ok, true);
+      assert.equal(summary.model, "mock-summary-vlm");
+      assert.equal(summary.stepCount, 1);
+      const lastStep = summary.lastStep as Record<string, unknown>;
+      assert.equal(lastStep?.action, "done");
+      assert.equal(lastStep?.finishReason, "stop");
+      assert.equal(lastStep?.reasoningTokens, 7);
+    } finally {
+      await handle.close();
+      await new Promise<void>((r) => vlmServer.close(() => r()));
       fs.rmSync(tmpAudit, { force: true });
       fs.rmSync(tmpPrefs, { force: true });
     }

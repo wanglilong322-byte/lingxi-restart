@@ -36,6 +36,8 @@ export interface CuaStepRecord {
   vlmMs: number;
   actionMs: number;
   reason?: string;
+  finishReason?: string;
+  reasoningTokens?: number;
 }
 
 export interface CuaLoopUsage {
@@ -737,7 +739,14 @@ export async function callCuaVisionModel(
   vlmPrompt: string,
   signal?: AbortSignal,
   vlmTimeoutMs = 25_000,
-): Promise<{ content: string; input: number; output: number; total: number }> {
+): Promise<{
+  content: string;
+  input: number;
+  output: number;
+  total: number;
+  finishReason?: string;
+  reasoningTokens?: number;
+}> {
   const base = (llmConfig.baseUrl ?? "").replace(/\/$/, "");
   const model = llmConfig.visionModel || llmConfig.model;
   const apiKey = llmConfig.apiKey || "local-no-key";
@@ -757,7 +766,7 @@ export async function callCuaVisionModel(
       signal: fetchSig,
       body: JSON.stringify({
         model,
-        max_tokens: 512,
+        max_tokens: 1024,
         temperature: 0.1,
         messages: [
           {
@@ -791,7 +800,7 @@ export async function callCuaVisionModel(
             ],
           },
         ],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 512 },
+        generationConfig: { temperature: 0.1, maxOutputTokens: 1024 },
       }),
     });
   } else {
@@ -807,7 +816,7 @@ export async function callCuaVisionModel(
       body: JSON.stringify({
         model,
         temperature: 0.1,
-        max_tokens: 1024,
+        max_tokens: 4096,
         ...(sendNoThink ? { enable_thinking: false } : {}),
         ...(llmConfig.thinkingLevel === "off" && isReasoningGpt
           ? { reasoning_effort: "low" }
@@ -866,14 +875,30 @@ export async function callCuaVisionModel(
   }
 
   const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string | null } }>;
-    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+    choices?: Array<{ finish_reason?: string | null; message?: { content?: string | null } }>;
+    usage?: {
+      prompt_tokens?: number;
+      completion_tokens?: number;
+      total_tokens?: number;
+      completion_tokens_details?: { reasoning_tokens?: number };
+    };
   };
-  const content = String(data.choices?.[0]?.message?.content ?? "");
+  const choice = data.choices?.[0];
+  const content = String(choice?.message?.content ?? "");
+  const finishReason = typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined;
+  const rt = Number(data.usage?.completion_tokens_details?.reasoning_tokens ?? 0);
+  const reasoningTokens = Number.isFinite(rt) && rt > 0 ? rt : undefined;
   const input = Number(data.usage?.prompt_tokens ?? 0);
   const output = Number(data.usage?.completion_tokens ?? 0);
   const total = Number(data.usage?.total_tokens ?? input + output);
-  return { content, input, output, total };
+  return {
+    content,
+    input,
+    output,
+    total,
+    ...(finishReason ? { finishReason } : {}),
+    ...(reasoningTokens ? { reasoningTokens } : {}),
+  };
 }
 
 export async function runCuaDesktopLoop(
@@ -896,6 +921,7 @@ export async function runCuaDesktopLoop(
 
   let cachedScreenBounds: ScreenBounds | null = null;
   let lastClick: { x: number; y: number } | null = null;
+  let lastFrameContextKey: string | null = null;
   const launchCounts = new Map<string, number>();
   const clickCoords: Array<{ x: number; y: number }> = [];
   let consecutiveErrors = 0;
@@ -1100,6 +1126,8 @@ export async function runCuaDesktopLoop(
     let stepImgHeight = 1000;
     let rawContent = "";
     let vlmMs = 0;
+    let vlmFinishReason: string | undefined;
+    let vlmReasoningTokens: number | undefined;
 
     if (stepIdx === 1 && options.speculativeStep1) {
       const spec = options.speculativeStep1;
@@ -1156,6 +1184,44 @@ export async function runCuaDesktopLoop(
             pngBuf = winPng;
             stepBounds = computeWindowCaptureBounds(activeWindowInfo.bounds, winDims.width, winDims.height);
             stepCaptureMode = "window";
+          } else {
+            // Window closed or replaced (e.g. login dialog -> main window); refresh once before screen fallback.
+            const prevWinId = activeWindowInfo.id;
+            activeWindowInfo = null;
+            shouldRefreshActiveWin = true;
+            if (lastAppAliases.length > 0) {
+              try {
+                const listRes = await runner.run("list-windows", [], { signal: runSignal });
+                if (isUserAbort(signal)) return abortResult();
+                if (isDeadlineExceeded()) return timeoutResult();
+                if (listRes.ok) {
+                  const replacement = findActiveTargetWindow(listRes.data, lastAppAliases);
+                  if (replacement && replacement.id !== prevWinId) {
+                    activeWindowInfo = replacement;
+                    shouldRefreshActiveWin = false;
+                    const repShot = await runner.run(
+                      "screenshot",
+                      ["--window-id", replacement.id],
+                      { signal: runSignal },
+                    );
+                    if (isUserAbort(signal)) return abortResult();
+                    if (isDeadlineExceeded()) return timeoutResult();
+                    if (repShot.aborted) return abortResult();
+                    const repPng = extractPngFromEnvelope(repShot);
+                    const repDims = repPng ? readPngDimensions(repPng) : null;
+                    if (repPng && repDims && repDims.width >= 200 && repDims.height >= 150) {
+                      shotEnv = repShot;
+                      pngBuf = repPng;
+                      stepBounds = computeWindowCaptureBounds(replacement.bounds, repDims.width, repDims.height);
+                      stepCaptureMode = "window";
+                    }
+                  }
+                }
+              } catch {
+                if (isUserAbort(signal)) return abortResult();
+                if (isDeadlineExceeded()) return timeoutResult();
+              }
+            }
           }
         }
       }
@@ -1194,6 +1260,11 @@ export async function runCuaDesktopLoop(
 
       lastCaptureMode = stepCaptureMode;
       cachedBounds = stepBounds!;
+      const frameContextKey = `${stepCaptureMode}|${stepCaptureMode === "window" ? (activeWindowInfo?.id ?? "") : ""}|${cachedBounds.x},${cachedBounds.y},${cachedBounds.width}x${cachedBounds.height}`;
+      if (lastFrameContextKey !== null && lastFrameContextKey !== frameContextKey) {
+        lastClick = null;
+      }
+      lastFrameContextKey = frameContextKey;
 
       const crosshairNorm =
         lastClick && cachedBounds
@@ -1243,6 +1314,8 @@ export async function runCuaDesktopLoop(
           vlmBudgetMs,
         );
         rawContent = vlmOut.content;
+        vlmFinishReason = vlmOut.finishReason;
+        vlmReasoningTokens = vlmOut.reasoningTokens;
         if (Number.isFinite(vlmOut.input)) usage.input += vlmOut.input;
         if (Number.isFinite(vlmOut.output)) usage.output += vlmOut.output;
         if (Number.isFinite(vlmOut.total)) usage.total += vlmOut.total;
@@ -1280,18 +1353,23 @@ export async function runCuaDesktopLoop(
         : typeof parsed?.locate === "string" && parsed.locate.trim()
           ? parsed.locate.trim()
           : undefined;
+    const vlmMeta = {
+      ...(vlmFinishReason ? { finishReason: vlmFinishReason } : {}),
+      ...(vlmReasoningTokens ? { reasoningTokens: vlmReasoningTokens } : {}),
+    };
     if (!parsed || !action) {
-      steps.push({ step: stepIdx, action: "parse", ok: false, error: "INVALID_JSON", vlmMs, actionMs: 0 });
+      const parseErr = vlmFinishReason === "length" ? "VLM_TRUNCATED_LENGTH" : "INVALID_JSON";
+      steps.push({ step: stepIdx, action: "parse", ok: false, error: parseErr, vlmMs, actionMs: 0, ...vlmMeta });
       consecutiveErrors += 1;
       if (consecutiveErrors >= 2) {
         return {
           ok: false,
           model,
-          assistantText: "模型返回格式异常，已停止。",
+          assistantText: vlmFinishReason === "length" ? "视觉模型输出被截断，已停止。" : "模型返回格式异常，已停止。",
           steps,
           usage,
           toolEvents,
-          error: `INVALID_JSON:${rawContent.slice(0, 120)}`,
+          error: `${parseErr}:${rawContent.slice(0, 120)}`,
         };
       }
       continue;
@@ -1301,7 +1379,7 @@ export async function runCuaDesktopLoop(
       const summary = typeof parsed.summary === "string" && parsed.summary.trim()
         ? parsed.summary.trim()
         : reason || "操作已完成。";
-      steps.push({ step: stepIdx, action: "done", ok: true, vlmMs, actionMs: 0, reason: summary });
+      steps.push({ step: stepIdx, action: "done", ok: true, vlmMs, actionMs: 0, reason: summary, ...vlmMeta });
       if (options.macroCache && !hadAnyStepError && recordedMacroSteps.length >= 1 && recordedMacroSteps.length <= 6) {
         const coordSpace = recordedMacroSteps.some((s) => s.coordSpace === "window") ? "window" : "screen";
         options.macroCache.record(prompt, {
@@ -1330,7 +1408,7 @@ export async function runCuaDesktopLoop(
         if (isUserAbort(signal)) return abortResult();
         return timeoutResult();
       }
-      steps.push({ step: stepIdx, action: "wait", ok: true, vlmMs, actionMs: Date.now() - actT0, reason });
+      steps.push({ step: stepIdx, action: "wait", ok: true, vlmMs, actionMs: Date.now() - actT0, reason, ...vlmMeta });
       consecutiveErrors = 0;
       continue;
     }
@@ -1389,7 +1467,7 @@ export async function runCuaDesktopLoop(
         args: existing ? { windowId: existing.id, app } : { app },
         isError: !status.ok,
       });
-      steps.push({ step: stepIdx, action: "launch", app, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason });
+      steps.push({ step: stepIdx, action: "launch", app, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason, ...vlmMeta });
       if (isUserAbort(signal)) return abortResult();
       if (isDeadlineExceeded()) return timeoutResult();
       if (status.aborted) return abortResult();
@@ -1399,6 +1477,7 @@ export async function runCuaDesktopLoop(
       if (status.ok) {
         lastAppAliases = aliases;
         shouldRefreshActiveWin = true;
+        lastClick = null;
         recordedMacroSteps.push({ action: "launch", app });
       } else {
         hadAnyStepError = true;
@@ -1448,7 +1527,7 @@ export async function runCuaDesktopLoop(
       );
       const status = formatGateFailure(execOut.decision, execOut.result);
       toolEvents.push({ toolName: cmd, args: { x: px, y: py }, isError: !status.ok });
-      steps.push({ step: stepIdx, action, x: px, y: py, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason });
+      steps.push({ step: stepIdx, action, x: px, y: py, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason, ...vlmMeta });
       if (status.ok) {
         lastClick = { x: px, y: py };
         const rx = Math.max(0, Math.min(1, (px - cachedBounds.x) / Math.max(1, cachedBounds.width - 1)));
@@ -1556,6 +1635,7 @@ export async function runCuaDesktopLoop(
         vlmMs,
         actionMs: Date.now() - actT0,
         reason,
+        ...vlmMeta,
       });
       if (isUserAbort(signal)) return abortResult();
       if (isDeadlineExceeded()) return timeoutResult();
@@ -1601,7 +1681,7 @@ export async function runCuaDesktopLoop(
       );
       const status = formatGateFailure(execOut.decision, execOut.result);
       toolEvents.push({ toolName: "press", args: { key }, isError: !status.ok });
-      steps.push({ step: stepIdx, action: "key", key, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason });
+      steps.push({ step: stepIdx, action: "key", key, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason, ...vlmMeta });
       if (isUserAbort(signal)) return abortResult();
       if (isDeadlineExceeded()) return timeoutResult();
       if (status.aborted) return abortResult();
