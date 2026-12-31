@@ -54,10 +54,11 @@
 - [x] ~~**动作完成回执与停止零续行（`77b27c2`）**：新增 `DesktopActionReceipt`、`disposition.delivery` 失败闭环、原生 `agent-desktop wait` 事件等待与端到端 `AbortSignal` 停止零续行；9 套单测 **67 / 67 PASS**~~
 - [x] ~~**架构根治与 7×24 常驻收音（`ea99495` → `d6df8ec` → 本次提交）**：静默模式零打扰与气泡内确认、7×24 常驻 VAD 连续收音、`res.on("close")` 真实断连取消 + 新指令抢占、Magpie `enable_thinking: false`、`RunLoopGuard` 防死循环熔断、`focus-window` 已聚焦回执与清理废弃脚本 `e2e-realtime.ts`（**75/75 PASS**）~~
 - [x] ~~**Phase 8C — 原生 Windows 透明可穿透 Electron 灵动岛与离线字幕气泡（`b15ddea` → `479b6aa`）**：Electron `45.8.3` 无边框透明可穿透悬浮壳、`desktop/lingxi-island.ico` 与桌面快捷方式、全局 `Ctrl+Shift+L` 显隐与 `Alt+Space` 离线语音、黑曜石玻璃质感与统一横向海豚、原生独立指挥台窗口、完整「设置 / 体检配对」互斥子面板、灵动岛原地派单/高危确认、Skydive 式纯白可拖拽字幕气泡 `/subtitle`（`SenseVoice-Small` 停顿 2.0s 自动执行、双击 `Esc` 急停）与 4s 空闲自动隐藏~~
+- [x] ~~**Phase 8D — 物理移动鼠标即时接管（`595cade` → `1c0319b`）**：通过 `desktop/win-mouse-hook.cjs`（Win32 `WH_MOUSE_LL` 过滤 `LLMHF_INJECTED`）配合 `takeover-guard.cjs`，物理移动 ≥48px 即时静默交权，AI 自操作绝不误触~~
+- [x] ~~**单跳真实像素 CUA + L1/L2 预判 + 推理视觉防截断与 MP4 双轮验收（`f046bd6` → `7620c3f`）**：关麦统一冲刷 + `SpeculationGate` L1/L2 静默预热预判；真实像素坐标 + `100px` 刻度线 + `locate` 先行；执行期环境语音锁；设置页可点模型标签；OpenAI 视觉 `max_tokens: 4096` 防截断 + 跨窗口刷新/清红十字 + `cua:summary` 审计；`deepseek-flash` 热/冷启动 QQ 双轮 FFmpeg MP4 录屏真实发出消息气泡~~
 
 ### 未完成 / 下一阶段待办
-- [ ] **端到端实机体验验收**：在原生 Electron 灵动岛中实测静默常驻收音 + `auto/glm-5.3-flash` 快脑 + 桌面操控 + 派单确认 → `Antigravity` 执行 → `review` 验收闭环。
-- [ ] **Phase 8D — 视觉引导覆盖层与即时接管**：执行桌面动作时叠加轻量动作气泡，支持物理移动鼠标即时接管。
+- [ ] **宏缓存与冷启动微调**：宏模板去标点归一化、去重连续 `launch`、冷启动场景适当放宽 `maxSteps`。
 - [ ] **可选语音口令唤醒**：常驻本地 VAD 监听唤醒词开关（默认关闭，按需开启）。
 - [ ] **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后自动升级 `live-authorized`。
 - [ ] **远端同步推送**：待用户确认后将本地领先提交推送至私有 `origin/main`。

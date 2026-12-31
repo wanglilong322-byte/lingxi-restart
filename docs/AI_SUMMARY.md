@@ -9,8 +9,8 @@
 
 ## 2. 当前基线（2027-01-01）
 - **在线服务**：`http://127.0.0.1:18765/`（`node src/shell/start.ts`）+ 原生 Electron 灵动岛（`node scripts/desktop.ts`，含 `subtitleWindow` 与托盘图标）。
-- **远端同步**：`origin/main` 已同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先提交覆盖多代理实连、完成回执、原生 Electron 灵动岛、静默气泡、7×24 常驻 VAD、以及本次 4 项架构根治提交（**未 `git push`**）。
-- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`data/agent-desktop-home`）+ **双通道模型设置**（通道 1：本机 Magpie 号池 `127.0.0.1:3425`；通道 2：指定 API 三标准协议 OpenAI / Anthropic / Gemini，当前启用 `custom / gpt-6.2-sol @ https://www.juapi.net/v1`，Key 仅存 `data/llm-prefs.json`）+ 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
+- **远端同步**：`origin/main` 已同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先至 **`main@7620c3f`**，覆盖多代理实连、完成回执、原生 Electron 灵动岛、静默气泡、7×24 常驻 VAD、A/B/C 强化、L1/L2 预判、真实像素 CUA 与 `deepseek-flash` 修复（**未 `git push`**）。
+- **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`data/agent-desktop-home`）+ **双通道模型设置**（通道 1：本机 Magpie 号池 `127.0.0.1:3425`；通道 2：指定 API 三标准协议 OpenAI / Anthropic / Gemini，当前启用 `custom / deepseek-flash @ https://www.juapi.net/v1`，Key 仅存 `data/llm-prefs.json`）+ 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
 
 ## 3. 已完成进度（详见 `CHARTER.md` 划横线清单）
 - ~~Phase 1–5~~：双底座、硬权限闸门、四套 WebGL 皮肤（含城市脉络 8 项属性测试）、多代理看板与 `dry-run` 派单预览底座。
@@ -39,13 +39,17 @@
   - **阶段 A（不变量与属性测试）**：根治 `I1–I5`/`I7`/`I9` 共 7 处真实反例（`maxRunMs` 硬截止、`PROTECTED_PATH_PATTERNS` + 全局斜杠折叠 + `visionModel` 校验、`canonicalizeKeyCombo`、`type(x,y)` 点击熔断、`mapNormalizedToScreenCoords` 有界钳制、`normalizeProtocolBaseUrl` 多尾斜杠幂等、VAD `flush()` 配平），新增零依赖 `tests/properties.test.ts`（`P1–P15`）与 `docs/INVARIANTS.md`。
   - **阶段 B（提速三件套）**：新增常驻内存 JPEG+红十字 Worker（`src/desktop/jpeg-worker.ts`，真机 `168ms → 10ms`，**17.4×**）、活动窗口精准截屏（含 DWM 边框校正）、以及 0-VLM 宏重放缓存（`src/desktop/macro-cache.ts`，支持 `{{TEXT_0}}` 槽位与窗口挪位自适应）。
   - **阶段 C（深度瘦身）**：移除停用的云端 `src/duplex/realtime-bridge.ts`、`tests/realtime-duplex.test.ts`、`/api/duplex/ws`、`REALTIME_TOOLS` 与 `bridge.js`/`bridge.css` 旧云端双工残余，全量回归零功能损失。
+- ~~真实像素 CUA + 硬件级接管 + L1/L2 预判与推理模型防截断（`595cade` → `7620c3f`）~~：
+  - `desktop/win-mouse-hook.cjs` + `takeover-guard.cjs`：`WH_MOUSE_LL` 过滤 `LLMHF_INJECTED`，物理移动 ≥48px 即时静默交权，AI 移动不再误触发。
+  - `src/desktop/speculation-gate.ts` + `server.ts`：关麦统一冲刷（取消任务/预判/待确认弹窗）；L1 静默预热（0 Token）+ L2 只读提前预判。
+  - `src/desktop/cua-loop.ts` + `jpeg-worker.ts`：切换真实图像像素坐标 + `100px` 刻度线 + `locate` 先行；执行期锁定环境语音防误抢；OpenAI 视觉 `max_tokens` 提至 `4096`（防推理链截断 `VLM_TRUNCATED_LENGTH`），跨窗口切换自动刷新并清旧红十字，补齐 `cua:summary` 审计；设置页改为可点击模型标签（`ca615a3`）。
+  - **实机 MP4 验收**：`deepseek-flash` 热/冷启动 QQ 双轮实测均在录屏中真实发出「这是一段测试」蓝气泡（热启动 `25.8s` 4 步 `ok: true`；冷启动 `29.0s` 第 8 步刚点发送触达 `maxSteps: 8`）。
 
 ## 4. 下一阶段待办
-1. **端到端实机体验验收**：在原生 Electron 灵动岛实测离线语音字幕 + 桌面操控 + 原地派单确认 → `Antigravity` 执行 → `review` 验收。
-2. **Phase 8D**：桌面视觉引导覆盖层与物理移动鼠标即时接管。
-3. **可选语音口令唤醒**：常驻本地 VAD 监听唤醒词开关（按需启用）。
-4. **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后即可自动升级 `live-authorized`。
-5. **后续远端同步**：用户确认后再将本地领先提交推送至 `origin/main`。
+1. **宏缓存与冷启动微调**：宏模板去标点归一化、去重连续 `launch`、冷启动场景适当放宽 `maxSteps`。
+2. **可选语音口令唤醒**：常驻本地 VAD 监听唤醒词开关（默认关闭，按需启用）。
+3. **`Codex` CLI 实连（按需）**：安装 `codex` 或配置 `CODEX_BIN` 后即可自动升级 `live-authorized`。
+4. **后续远端同步**：用户确认后再将本地领先提交推送至 `origin/main`。
 
 ## 5. 关键工程坑点（勿踩）
 - **勿在透明穿透 Electron 窗口使用 `-webkit-app-region: drag`**：会破坏 `setIgnoreMouseEvents`，统一走纯 JS 增量 `win.setPosition()` + 主进程 33ms DIP 命中框追踪。

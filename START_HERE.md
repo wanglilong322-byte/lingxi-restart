@@ -9,9 +9,9 @@
 - 开源基座与许可证致谢：`THIRD_PARTY_NOTICES.md`
 - 分存记忆目录：`docs/memory/`（仅本地留存，**禁止默认全量读取**，按需检索）
 ## 当前阶段
-**已就绪待实机验收**：原生透明可穿透 Electron 灵动岛（静默零打扰 + 常驻 VAD 连续收音 `SenseVoice-Small` + 纯白可拖拽字幕气泡 `/subtitle` + `Ctrl+Shift+L` / `Alt+Space` / `Ctrl+Shift+X`）+ 根治取消断连 (`res.on("close")` 抢占) / Magpie 关思考 (`enable_thinking: false`) / 防死循环熔断 (`RunLoopGuard`) / `focus-window` 已聚焦回执 + 实连多代理编排（9 套单测 **75/75 PASS**）。
+**已就绪待远端同步**：原生透明可穿透 Electron 灵动岛（静默零打扰 + 常驻 VAD 连续收音 `SenseVoice-Small` + 纯白可拖拽字幕气泡 `/subtitle` + `WH_MOUSE_LL` 物理鼠标接管 + 关麦零残留打断 + L1/L2 静默预判 `SpeculationGate`）+ 单跳真实像素 CUA（`max_tokens: 4096` + 跨窗口清红十字 + `cua:summary`）+ `deepseek-flash` 热/冷启动 QQ 双轮 MP4 实机验证通过（9 套单测全绿）。
 ## 快速命令
 - `npm run shell`：启动预览壳与后端服务（`http://127.0.0.1:18765`）
 - `npm run desktop`：启动原生透明可穿透 Electron 灵动岛（自动复用或拉起 `18765`）
-- `npm run test:gate` / `test:desktop` / `test:visual` / `test:asr` / `test:slots` / `test:orchestrator` / `test:realtime` / `test:ui-invariants`
+- `npm run test:gate` / `test:desktop` / `test:cua` / `test:props` / `test:asr` / `test:slots` / `test:orchestrator` / `test:ui-invariants`
 - `npm run test:prompt-loop` / `e2e:shell`（UIA 测试需顺序执行）

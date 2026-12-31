@@ -62,12 +62,12 @@
 # 9 套单元测试
 npm run test:gate
 npm run test:desktop
-npm run test:visual
+npm run test:cua
+npm run test:props
 npm run test:asr
 npm run test:slots
 npm run test:orchestrator
 npm run test:ui-invariants
-npm run test:realtime
 npm run test:prompt-loop
 
 # 端到端验证
@@ -76,10 +76,10 @@ npm run e2e:shell
 
 ## 目录说明
 
-- `desktop/`：原生 Electron 灵动岛桌面壳（`main.cjs`、`preload.cjs`、`lingxi-island.ico`）
+- `desktop/`：原生 Electron 灵动岛桌面壳（`main.cjs`、`preload.cjs`、`lingxi-island.ico`、`hotkey-guard.cjs`、`takeover-guard.cjs`、`win-mouse-hook.cjs`）
 - `src/orchestrator/`：多代理适配器、健康检查探测、看板存储、派单草案与 `git worktree` 隔离执行
 - `src/gate/`：硬权限闸门（`HardPermissionGate`）
-- `src/desktop/`：`agent-desktop` 统一执行封装
+- `src/desktop/`：`agent-desktop` 统一执行封装、单跳真实像素 CUA（`cua-loop.ts`）、L1/L2 静默预判（`speculation-gate.ts`）、内存 JPEG+刻度 Worker（`jpeg-worker.ts`）与宏重放缓存（`macro-cache.ts`）
 - `src/shell/`：本地预览壳 HTTP / SSE 服务（默认端口 `18765`）
 - `tests/`：上述 9 套自动化测试
 - `docs/`：索引、立项摘要与本地记录
