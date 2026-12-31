@@ -179,9 +179,58 @@ export const SECRET_PATTERNS: readonly RegExp[] = [
 export const PROTECTED_PATH_PATTERNS: readonly string[] = [
   ".env.local",
   "lingxi-agi",
-  "新灵犀开发\\源码",
   "新灵犀开发/源码",
+  "新灵犀开发/隔离工作区",
+  "新灵犀赛马",
 ];
+
+const KEY_TOKEN_ALIASES: Readonly<Record<string, string>> = {
+  control: "ctrl",
+  ctl: "ctrl",
+  ctrl: "ctrl",
+  option: "alt",
+  alt: "alt",
+  shift: "shift",
+  win: "win",
+  windows: "win",
+  super: "win",
+  meta: "win",
+  gui: "win",
+  cmd: "cmd",
+  command: "cmd",
+  del: "delete",
+  delete: "delete",
+  esc: "escape",
+  escape: "escape",
+  ret: "return",
+  return: "return",
+  enter: "return",
+};
+
+const MODIFIER_ORDER: readonly string[] = ["ctrl", "alt", "shift", "win", "cmd"];
+
+export function canonicalizeKeyCombo(raw: string): string {
+  const parts = String(raw ?? "")
+    .trim()
+    .toLowerCase()
+    .split("+")
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const unique = new Set<string>();
+  for (const part of parts) {
+    unique.add(KEY_TOKEN_ALIASES[part] ?? part);
+  }
+  const mods: string[] = [];
+  const rest: string[] = [];
+  for (const mod of MODIFIER_ORDER) {
+    if (unique.has(mod)) mods.push(mod);
+  }
+  for (const token of unique) {
+    if (!MODIFIER_ORDER.includes(token)) rest.push(token);
+  }
+  rest.sort((a, b) => a.localeCompare(b));
+  return [...mods, ...rest].join("+");
+}
 
 export function findSecretOrProtectedViolation(input: string): string | undefined {
   for (const regex of SECRET_PATTERNS) {
@@ -189,9 +238,10 @@ export function findSecretOrProtectedViolation(input: string): string | undefine
       return `secret_pattern:${regex.source}`;
     }
   }
-  const lowered = input.replace(/\\\\/g, "\\").toLowerCase();
+  const normalized = input.replace(/[\\/]+/g, "/").toLowerCase();
   for (const pattern of PROTECTED_PATH_PATTERNS) {
-    if (lowered.includes(pattern.toLowerCase())) {
+    const normPattern = pattern.replace(/[\\/]+/g, "/").toLowerCase();
+    if (normalized.includes(normPattern)) {
       return pattern;
     }
   }
@@ -346,12 +396,22 @@ export class HardPermissionGate {
 
     if (cmd === "press") {
       const blockedKeys = this.fullDesktopControl ? DESTRUCTIVE_KEYS : DANGEROUS_KEYS;
+      const candidates: string[] = [];
       for (const arg of args) {
-        const normalizedArg = arg.trim().toLowerCase();
-        if (blockedKeys.has(normalizedArg)) {
+        const trimmed = String(arg ?? "").trim();
+        if (trimmed && !trimmed.startsWith("-")) {
+          candidates.push(trimmed);
+        }
+      }
+      if (req.key?.trim()) {
+        candidates.push(req.key.trim());
+      }
+      for (const rawKey of candidates) {
+        const canonical = canonicalizeKeyCombo(rawKey);
+        if (blockedKeys.has(canonical)) {
           return {
             tier: "tier2_high_risk",
-            escalationReason: `Dangerous key press '${arg}' escalated to tier2_high_risk`,
+            escalationReason: `Dangerous key press '${rawKey}' (canonical '${canonical}') escalated to tier2_high_risk`,
           };
         }
       }

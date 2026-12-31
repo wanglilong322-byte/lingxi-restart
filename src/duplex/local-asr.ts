@@ -42,6 +42,20 @@ export type LocalAsrStreamEvent =
   | { type: "user_transcript"; text: string; isFinal: boolean; elapsedMs?: number }
   | { type: "error"; message: string };
 
+export interface LocalVadLike {
+  acceptWaveform(samples: Float32Array): void;
+  isDetected(): boolean;
+  isEmpty(): boolean;
+  front(): { samples?: Float32Array } | undefined;
+  pop(): void;
+  flush(): void;
+}
+
+export interface LocalAsrStreamDeps {
+  vad?: LocalVadLike;
+  transcribeSamples?: (samples: Float32Array, sampleRate: number) => TranscribeResult;
+}
+
 export interface LocalAsrStreamSession {
   appendPcm16(pcmBuf: Buffer): void;
   flush(): void;
@@ -206,25 +220,34 @@ export class LocalSenseVoiceEngine {
     return this.transcribeSamples(samples, sampleRate);
   }
 
-  createStreamSession(onEvent: (ev: LocalAsrStreamEvent) => void): LocalAsrStreamSession {
-    this.ensureRecognizer();
-    const vadModelPath = path.join(this.modelsDir, "silero_vad.onnx");
-    const vad = new this.sherpa.Vad(
-      {
-        sileroVad: {
-          model: vadModelPath,
-          threshold: 0.45,
-          minSilenceDuration: 0.7,
-          minSpeechDuration: 0.25,
-          maxSpeechDuration: 120,
-          windowSize: VAD_WINDOW_SIZE,
+  createStreamSession(
+    onEvent: (ev: LocalAsrStreamEvent) => void,
+    deps?: LocalAsrStreamDeps,
+  ): LocalAsrStreamSession {
+    let vad: LocalVadLike;
+    if (deps?.vad) {
+      vad = deps.vad;
+    } else {
+      this.ensureRecognizer();
+      const vadModelPath = path.join(this.modelsDir, "silero_vad.onnx");
+      vad = new this.sherpa.Vad(
+        {
+          sileroVad: {
+            model: vadModelPath,
+            threshold: 0.45,
+            minSilenceDuration: 0.7,
+            minSpeechDuration: 0.25,
+            maxSpeechDuration: 120,
+            windowSize: VAD_WINDOW_SIZE,
+          },
+          sampleRate: SAMPLE_RATE,
+          debug: 0,
+          numThreads: 1,
         },
-        sampleRate: SAMPLE_RATE,
-        debug: 0,
-        numThreads: 1,
-      },
-      130,
-    );
+        130,
+      );
+    }
+    const decode = deps?.transcribeSamples ?? ((s: Float32Array, sr: number) => this.transcribeSamples(s, sr));
 
     let residual = new Float32Array(0);
     let inSpeech = false;
@@ -248,7 +271,7 @@ export class LocalSenseVoiceEngine {
         vad.pop();
         const segSamples = seg?.samples;
         if (segSamples && segSamples.length > 0) {
-          const decoded = this.transcribeSamples(segSamples, SAMPLE_RATE);
+          const decoded = decode(segSamples, SAMPLE_RATE);
           if (decoded.text) {
             emittedAny = true;
             onEvent({
@@ -289,7 +312,7 @@ export class LocalSenseVoiceEngine {
             allSamples.length > PARTIAL_WINDOW_SAMPLES
               ? allSamples.subarray(allSamples.length - PARTIAL_WINDOW_SAMPLES)
               : allSamples;
-          const preview = this.transcribeSamples(previewSlice, SAMPLE_RATE);
+          const preview = decode(previewSlice, SAMPLE_RATE);
           if (preview.text && preview.text !== lastPartialText) {
             lastPartialText = preview.text;
             onEvent({ type: "user_transcript", text: preview.text, isFinal: false });
@@ -340,10 +363,11 @@ export class LocalSenseVoiceEngine {
             residual = new Float32Array(0);
             processWindow(padded);
           }
+          const wasInSpeech = inSpeech;
           vad.flush();
-          const emitted = drainSegments();
-          if (!emitted && partialSampleCount >= FLUSH_MIN_SAMPLES) {
-            const decoded = this.transcribeSamples(concatFloat32Chunks(partialChunks), SAMPLE_RATE);
+          let stoppedEmitted = drainSegments();
+          if (!stoppedEmitted && partialSampleCount >= FLUSH_MIN_SAMPLES) {
+            const decoded = decode(concatFloat32Chunks(partialChunks), SAMPLE_RATE);
             if (decoded.text) {
               onEvent({
                 type: "user_transcript",
@@ -352,7 +376,11 @@ export class LocalSenseVoiceEngine {
                 elapsedMs: decoded.elapsedMs,
               });
               onEvent({ type: "speech_stopped" });
+              stoppedEmitted = true;
             }
+          }
+          if (wasInSpeech && !stoppedEmitted) {
+            onEvent({ type: "speech_stopped" });
           }
           resetPartial();
           inSpeech = false;

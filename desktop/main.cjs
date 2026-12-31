@@ -798,10 +798,14 @@ if (!gotLock && smokeExitMs === null) {
     createSubtitleWindow();
     createTray();
 
+    const { HOTKEY_DEBOUNCE_MS, createDebounceGuard } = require("./hotkey-guard.cjs");
+    const shouldToggle = createDebounceGuard(HOTKEY_DEBOUNCE_MS);
+    const shouldVoice = createDebounceGuard(HOTKEY_DEBOUNCE_MS);
+    const shouldStop = createDebounceGuard(HOTKEY_DEBOUNCE_MS);
+
     hotkeyRegistered = globalShortcut.register(TOGGLE_HOTKEY, () => {
       const now = Date.now();
-      if (now - lastToggleAt < HOTKEY_DEBOUNCE_MS) return;
-      lastToggleAt = now;
+      if (!shouldToggle(now)) return;
       console.log(`[Lingxi Native] HOTKEY_TRIGGERED ${TOGGLE_HOTKEY}`);
       wakeIslandWindow();
       if (mainWindow && !mainWindow.isDestroyed()) {
@@ -812,8 +816,7 @@ if (!gotLock && smokeExitMs === null) {
 
     voiceHotkeyRegistered = globalShortcut.register(VOICE_HOTKEY, () => {
       const now = Date.now();
-      if (now - lastVoiceAt < HOTKEY_DEBOUNCE_MS) return;
-      lastVoiceAt = now;
+      if (!shouldVoice(now)) return;
       console.log(`[Lingxi Native] VOICE_HOTKEY_TRIGGERED ${VOICE_HOTKEY}`);
       if (mainWindow && !mainWindow.isDestroyed()) {
         sendHostCommand({ type: "toggle-voice" });
@@ -823,8 +826,7 @@ if (!gotLock && smokeExitMs === null) {
 
     stopHotkeyRegistered = globalShortcut.register(STOP_HOTKEY, () => {
       const now = Date.now();
-      if (now - lastStopAt < HOTKEY_DEBOUNCE_MS) return;
-      lastStopAt = now;
+      if (!shouldStop(now)) return;
       console.log(`[Lingxi Native] STOP_HOTKEY_TRIGGERED ${STOP_HOTKEY}`);
       if (mainWindow && !mainWindow.isDestroyed()) {
         sendHostCommand({ type: "emergency-stop" });

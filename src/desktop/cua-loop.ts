@@ -88,11 +88,23 @@ export function mapNormalizedToScreenCoords(
 ): { x: number; y: number } {
   const nx = Math.max(0, Math.min(1000, Number.isFinite(normX) ? normX : 0));
   const ny = Math.max(0, Math.min(1000, Number.isFinite(normY) ? normY : 0));
-  const w = Math.max(1, bounds.width);
-  const h = Math.max(1, bounds.height);
+  const bx = Number.isFinite(bounds?.x) ? Math.max(-1_000_000, Math.min(1_000_000, bounds.x)) : 0;
+  const by = Number.isFinite(bounds?.y) ? Math.max(-1_000_000, Math.min(1_000_000, bounds.y)) : 0;
+  const bw = Number.isFinite(bounds?.width) && bounds.width > 0
+    ? Math.max(1, Math.min(1_000_000, bounds.width))
+    : 1;
+  const bh = Number.isFinite(bounds?.height) && bounds.height > 0
+    ? Math.max(1, Math.min(1_000_000, bounds.height))
+    : 1;
+  const minX = Math.round(bx);
+  const maxX = Math.round(bx + bw - 1);
+  const minY = Math.round(by);
+  const maxY = Math.round(by + bh - 1);
+  const x = Math.round(bx + (nx / 1000) * (bw - 1));
+  const y = Math.round(by + (ny / 1000) * (bh - 1));
   return {
-    x: Math.round(bounds.x + (nx / 1000) * (w - 1)),
-    y: Math.round(bounds.y + (ny / 1000) * (h - 1)),
+    x: Math.max(minX, Math.min(maxX, x)),
+    y: Math.max(minY, Math.min(maxY, y)),
   };
 }
 
@@ -508,9 +520,12 @@ export async function runCuaDesktopLoop(
   const { gate, runner, llmConfig, signal } = options;
   const maxSteps = options.maxSteps ?? 8;
   const maxRunMs = options.maxRunMs ?? 35_000;
+  const effectiveMaxRunMs = Number.isFinite(maxRunMs) ? Math.max(0, maxRunMs) : 35_000;
   const model = llmConfig.visionModel || llmConfig.model;
   const tmpDir = options.tmpDir ?? path.join(process.cwd(), "logs");
   const startedAt = Date.now();
+  const deadlineAt = startedAt + effectiveMaxRunMs;
+  const deadlineController = new AbortController();
 
   const steps: CuaStepRecord[] = [];
   const toolEvents: CuaLoopResult["toolEvents"] = [];
@@ -522,6 +537,10 @@ export async function runCuaDesktopLoop(
   const clickCoords: Array<{ x: number; y: number }> = [];
   let consecutiveErrors = 0;
 
+  const remainingMs = (): number => Math.max(0, deadlineAt - Date.now());
+  const isDeadlineExceeded = (): boolean =>
+    !signal?.aborted && (deadlineController.signal.aborted || Date.now() >= deadlineAt);
+
   const abortResult = (): CuaLoopResult => ({
     ok: false,
     aborted: true,
@@ -531,6 +550,17 @@ export async function runCuaDesktopLoop(
     usage,
     toolEvents,
     error: "ABORTED",
+  });
+
+  const timeoutResult = (): CuaLoopResult => ({
+    ok: false,
+    circuitBroken: true,
+    model,
+    assistantText: `操作已达耗时上限（${Math.round(effectiveMaxRunMs / 1000)}s），已自动停止。`,
+    steps,
+    usage,
+    toolEvents,
+    error: "MAX_RUN_MS_EXCEEDED",
   });
 
   if (signal?.aborted) return abortResult();
@@ -562,13 +592,24 @@ export async function runCuaDesktopLoop(
     };
   }
 
+  if (effectiveMaxRunMs <= 0) return timeoutResult();
+
+  const deadlineTimer = setTimeout(() => {
+    deadlineController.abort(new Error("MAX_RUN_MS_EXCEEDED"));
+  }, effectiveMaxRunMs);
+  deadlineTimer.unref?.();
+  const runSignal = signal ? AbortSignal.any([signal, deadlineController.signal]) : deadlineController.signal;
+
+  try {
   // Generic pre-loop auto-focus: if the mentioned app is already running in the background or minimized,
   // bring it to the foreground once via HardPermissionGate before screenshot #1 (saves 2-3 VLM steps).
   const mentionedApp = detectMentionedAppAliases(prompt);
   if (mentionedApp) {
     try {
-      const listRes = await runner.run("list-windows", [], signal ? { signal } : {});
-      if (signal?.aborted || listRes.aborted) return abortResult();
+      const listRes = await runner.run("list-windows", [], { signal: runSignal });
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
+      if (listRes.aborted) return abortResult();
       if (listRes.ok) {
         const win = findMatchingWindowDetailed(listRes.data, mentionedApp.aliases);
         if (win && (!win.isFocused || win.minimized)) {
@@ -579,44 +620,42 @@ export async function runCuaDesktopLoop(
               windowId: win.id,
               targetWindow: win.title,
               targetApp: mentionedApp.appName,
-              signal,
+              signal: runSignal,
             },
             runner,
           );
-          if (focusOut.result?.aborted || signal?.aborted) return abortResult();
+          if (isUserAbort(signal)) return abortResult();
+          if (isDeadlineExceeded()) return timeoutResult();
+          if (focusOut.result?.aborted) return abortResult();
           toolEvents.push({
             toolName: "focus-window",
             args: { windowId: win.id, app: mentionedApp.appName, prefocus: true },
             isError: !(focusOut.decision.allowed && focusOut.result?.ok),
           });
           if (focusOut.decision.allowed && focusOut.result?.ok) {
-            const slept = await abortableSleep(250, signal);
-            if (!slept) return abortResult();
+            const slept = await abortableSleep(Math.min(250, remainingMs()), runSignal);
+            if (!slept) {
+              if (isUserAbort(signal)) return abortResult();
+              return timeoutResult();
+            }
           }
         }
       }
     } catch {
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
       // Non-fatal: continue to normal screenshot loop
     }
   }
 
   for (let stepIdx = 1; stepIdx <= maxSteps; stepIdx += 1) {
-    if (signal?.aborted) return abortResult();
-    if (Date.now() - startedAt >= maxRunMs) {
-      return {
-        ok: false,
-        circuitBroken: true,
-        model,
-        assistantText: `操作已达耗时上限（${Math.round(maxRunMs / 1000)}s），已自动停止。`,
-        steps,
-        usage,
-        toolEvents,
-        error: "MAX_RUN_MS_EXCEEDED",
-      };
-    }
+    if (isUserAbort(signal)) return abortResult();
+    if (isDeadlineExceeded()) return timeoutResult();
 
-    const shotEnv = await runner.run("screenshot", [], signal ? { signal } : {});
-    if (signal?.aborted || shotEnv.aborted) return abortResult();
+    const shotEnv = await runner.run("screenshot", [], { signal: runSignal });
+    if (isUserAbort(signal)) return abortResult();
+    if (isDeadlineExceeded()) return timeoutResult();
+    if (shotEnv.aborted) return abortResult();
     const pngBuf = extractPngFromEnvelope(shotEnv);
     if (!pngBuf) {
       return {
@@ -634,8 +673,10 @@ export async function runCuaDesktopLoop(
       const dims = readPngDimensions(pngBuf) ?? { width: 1920, height: 1080 };
       let bounds: ScreenBounds = { x: 0, y: 0, width: dims.width, height: dims.height };
       try {
-        const displays = await runner.run("list-displays", [], signal ? { signal } : {});
-        if (signal?.aborted || displays.aborted) return abortResult();
+        const displays = await runner.run("list-displays", [], { signal: runSignal });
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
+        if (displays.aborted) return abortResult();
         if (displays.ok && Array.isArray(displays.data)) {
           const list = displays.data as Array<Record<string, unknown>>;
           const primary = list.find((d) => d.is_primary === true) ?? list[0];
@@ -653,6 +694,8 @@ export async function runCuaDesktopLoop(
           }
         }
       } catch {
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
         // Fallback to screenshot PNG dimensions
       }
       cachedBounds = bounds;
@@ -669,8 +712,9 @@ export async function runCuaDesktopLoop(
     let imgBuf = pngBuf;
     let imgMime: "image/jpeg" | "image/png" = "image/png";
     if (process.platform === "win32" && options.compressJpeg !== false && pngBuf.length > 20_000) {
-      const compressed = await compressPngToJpegWindows(pngBuf, tmpDir, crosshairNorm, signal);
-      if (signal?.aborted) return abortResult();
+      const compressed = await compressPngToJpegWindows(pngBuf, tmpDir, crosshairNorm, runSignal);
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
       imgBuf = compressed.buf;
       imgMime = compressed.mime;
     }
@@ -695,13 +739,14 @@ export async function runCuaDesktopLoop(
     const vlmT0 = Date.now();
     let rawContent = "";
     try {
+      const vlmBudgetMs = Math.max(1, Math.min(options.vlmTimeoutMs ?? 25_000, remainingMs()));
       const vlmOut = await callCuaVisionModel(
         llmConfig,
         imgMime,
         imgBuf.toString("base64"),
         vlmPrompt,
-        signal,
-        options.vlmTimeoutMs ?? 25_000,
+        runSignal,
+        vlmBudgetMs,
       );
       rawContent = vlmOut.content;
       if (Number.isFinite(vlmOut.input)) usage.input += vlmOut.input;
@@ -709,6 +754,7 @@ export async function runCuaDesktopLoop(
       if (Number.isFinite(vlmOut.total)) usage.total += vlmOut.total;
     } catch (err) {
       if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
       const timedOut = isTimeoutError(err);
       const msg = timedOut ? "VLM_TIMEOUT" : (err instanceof Error ? err.message : String(err));
       steps.push({ step: stepIdx, action: "vlm", ok: false, error: msg, vlmMs: Date.now() - vlmT0, actionMs: 0 });
@@ -720,7 +766,8 @@ export async function runCuaDesktopLoop(
     }
     const vlmMs = Date.now() - vlmT0;
 
-    if (signal?.aborted) return abortResult();
+    if (isUserAbort(signal)) return abortResult();
+    if (isDeadlineExceeded()) return timeoutResult();
     const parsed = parseJsonObject(rawContent);
     const action = typeof parsed?.action === "string" ? parsed.action.trim().toLowerCase() : "";
     const reason = typeof parsed?.reason === "string" ? parsed.reason.trim() : undefined;
@@ -752,8 +799,11 @@ export async function runCuaDesktopLoop(
     const actT0 = Date.now();
     if (action === "wait") {
       const ms = Math.max(100, Math.min(2000, Math.round(Number(parsed.ms ?? 600))));
-      const slept = await abortableSleep(ms, signal);
-      if (!slept) return abortResult();
+      const slept = await abortableSleep(Math.min(ms, remainingMs()), runSignal);
+      if (!slept) {
+        if (isUserAbort(signal)) return abortResult();
+        return timeoutResult();
+      }
       steps.push({ step: stepIdx, action: "wait", ok: true, vlmMs, actionMs: Date.now() - actT0, reason });
       consecutiveErrors = 0;
       continue;
@@ -786,8 +836,10 @@ export async function runCuaDesktopLoop(
       launchCounts.set(key, prev + 1);
 
       const aliases = extractAppAliases(app);
-      const listRes = await runner.run("list-windows", [], signal ? { signal } : {});
-      if (signal?.aborted || listRes.aborted) return abortResult();
+      const listRes = await runner.run("list-windows", [], { signal: runSignal });
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
+      if (listRes.aborted) return abortResult();
       const existing = listRes.ok ? findMatchingWindowDetailed(listRes.data, aliases) : null;
       const execOut = existing
         ? await gate.execute(
@@ -797,12 +849,12 @@ export async function runCuaDesktopLoop(
               windowId: existing.id,
               targetWindow: existing.title,
               targetApp: app,
-              signal,
+              signal: runSignal,
             },
             runner,
           )
         : await gate.execute(
-            { source: "cua:launch", command: "launch", targetApp: app, signal },
+            { source: "cua:launch", command: "launch", targetApp: app, signal: runSignal },
             runner,
           );
       const status = formatGateFailure(execOut.decision, execOut.result);
@@ -812,6 +864,8 @@ export async function runCuaDesktopLoop(
         isError: !status.ok,
       });
       steps.push({ step: stepIdx, action: "launch", app, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason });
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
       if (status.aborted) return abortResult();
       if (status.blocked) {
         return { ok: false, blocked: true, model, assistantText: `操作已被权限闸门拦截：${status.error}`, steps, usage, toolEvents, error: status.error };
@@ -851,13 +905,15 @@ export async function runCuaDesktopLoop(
       clickCoords.push({ x: px, y: py });
       const cmd = action === "double_click" ? "double-click" : "mouse-click";
       const execOut = await gate.execute(
-        { source: `cua:${action}`, command: cmd, x: px, y: py, signal },
+        { source: `cua:${action}`, command: cmd, x: px, y: py, signal: runSignal },
         runner,
       );
       const status = formatGateFailure(execOut.decision, execOut.result);
       toolEvents.push({ toolName: cmd, args: { x: px, y: py }, isError: !status.ok });
       steps.push({ step: stepIdx, action, x: px, y: py, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason });
       if (status.ok) lastClick = { x: px, y: py };
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
       if (status.aborted) return abortResult();
       if (status.blocked) {
         return { ok: false, blocked: true, model, assistantText: `操作已被权限闸门拦截：${status.error}`, steps, usage, toolEvents, error: status.error };
@@ -881,8 +937,22 @@ export async function runCuaDesktopLoop(
         const mapped = mapNormalizedToScreenCoords(Number(parsed.x), Number(parsed.y), cachedBounds);
         px = mapped.x;
         py = mapped.y;
+        const nearCount = clickCoords.filter((c) => Math.hypot(c.x - px!, c.y - py!) <= 12).length;
+        if (nearCount >= 2) {
+          return {
+            ok: false,
+            circuitBroken: true,
+            model,
+            assistantText: "同一位置连续点击已达上限，已自动熔断防止死循环。",
+            steps,
+            usage,
+            toolEvents,
+            error: "REPEATED_CLICK_BLOCKED",
+          };
+        }
+        clickCoords.push({ x: px, y: py });
         const clickOut = await gate.execute(
-          { source: "cua:type", command: "mouse-click", x: px, y: py, signal },
+          { source: "cua:type", command: "mouse-click", x: px, y: py, signal: runSignal },
           runner,
         );
         const cs = formatGateFailure(clickOut.decision, clickOut.result);
@@ -892,9 +962,10 @@ export async function runCuaDesktopLoop(
       }
 
       if (!failedStatus) {
-        if (signal?.aborted) return abortResult();
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
         const clipOut = await gate.execute(
-          { source: "cua:type", command: "clipboard-set", text, signal },
+          { source: "cua:type", command: "clipboard-set", text, signal: runSignal },
           runner,
         );
         const cls = formatGateFailure(clipOut.decision, clipOut.result);
@@ -903,9 +974,10 @@ export async function runCuaDesktopLoop(
       }
 
       if (!failedStatus) {
-        if (signal?.aborted) return abortResult();
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
         const pasteOut = await gate.execute(
-          { source: "cua:type", command: "press", key: "ctrl+v", signal },
+          { source: "cua:type", command: "press", key: "ctrl+v", signal: runSignal },
           runner,
         );
         const ps = formatGateFailure(pasteOut.decision, pasteOut.result);
@@ -914,9 +986,10 @@ export async function runCuaDesktopLoop(
       }
 
       if (!failedStatus && pressEnter) {
-        if (signal?.aborted) return abortResult();
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
         const enterOut = await gate.execute(
-          { source: "cua:type", command: "press", key: "return", signal },
+          { source: "cua:type", command: "press", key: "return", signal: runSignal },
           runner,
         );
         const es = formatGateFailure(enterOut.decision, enterOut.result);
@@ -939,6 +1012,8 @@ export async function runCuaDesktopLoop(
         actionMs: Date.now() - actT0,
         reason,
       });
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
       if (finalStatus.aborted) return abortResult();
       if (finalStatus.blocked) {
         return { ok: false, blocked: true, model, assistantText: `操作已被权限闸门拦截：${finalStatus.error}`, steps, usage, toolEvents, error: finalStatus.error };
@@ -961,12 +1036,14 @@ export async function runCuaDesktopLoop(
         continue;
       }
       const execOut = await gate.execute(
-        { source: "cua:key", command: "press", key, signal },
+        { source: "cua:key", command: "press", key, signal: runSignal },
         runner,
       );
       const status = formatGateFailure(execOut.decision, execOut.result);
       toolEvents.push({ toolName: "press", args: { key }, isError: !status.ok });
       steps.push({ step: stepIdx, action: "key", key, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason });
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
       if (status.aborted) return abortResult();
       if (status.blocked) {
         return { ok: false, blocked: true, model, assistantText: `操作已被权限闸门拦截：${status.error}`, steps, usage, toolEvents, error: status.error };
@@ -995,4 +1072,7 @@ export async function runCuaDesktopLoop(
     toolEvents,
     error: "MAX_STEPS_EXCEEDED",
   };
+  } finally {
+    clearTimeout(deadlineTimer);
+  }
 }

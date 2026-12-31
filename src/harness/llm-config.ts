@@ -50,11 +50,11 @@ export function protocolToPiApi(protocol: LlmProtocol): {
 }
 
 export function normalizeProtocolBaseUrl(protocol: LlmProtocol, rawUrl: string): string {
-  const trimmed = String(rawUrl ?? "").trim().replace(/\/$/, "");
+  const trimmed = String(rawUrl ?? "").trim().replace(/\/+$/, "");
   if (!trimmed) return "";
   try {
     const parsed = new URL(trimmed);
-    const pathname = parsed.pathname.replace(/\/$/, "");
+    const pathname = parsed.pathname.replace(/\/+$/, "");
     if (protocol === "openai" && pathname === "") {
       return `${trimmed}/v1`;
     }

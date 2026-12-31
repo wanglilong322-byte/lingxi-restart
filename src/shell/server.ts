@@ -952,11 +952,12 @@ export async function createShellServer(
         }
         const urlViolation = findSecretOrProtectedViolation(baseUrl);
         const modelViolation = findSecretOrProtectedViolation(model);
-        if (urlViolation || modelViolation) {
+        const visionModelViolation = visionModel ? findSecretOrProtectedViolation(visionModel) : undefined;
+        if (urlViolation || modelViolation || visionModelViolation) {
           sendJson(res, 400, {
             ok: false,
             error: "PROTECTED_OR_SECRET_BLOCKED",
-            violation: urlViolation || modelViolation,
+            violation: urlViolation || modelViolation || visionModelViolation,
           });
           return;
         }
@@ -1000,6 +1001,11 @@ export async function createShellServer(
           sendJson(res, 400, { ok: false, error: "INVALID_BASE_URL" });
           return;
         }
+        const fetchUrlViolation = findSecretOrProtectedViolation(baseUrl);
+        if (fetchUrlViolation) {
+          sendJson(res, 400, { ok: false, error: "PROTECTED_OR_SECRET_BLOCKED", violation: fetchUrlViolation });
+          return;
+        }
         const submittedKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
         const apiKey = submittedKey || llmPrefs.custom?.apiKey || "";
         const models = await fetchModelsForProtocol({ protocol, baseUrl, apiKey, timeoutMs: 8000 });
@@ -1018,6 +1024,11 @@ export async function createShellServer(
               llmPrefs.magpieModel ||
               llmPrefs.model ||
               loaded.config.model;
+            const overrideViolation = findSecretOrProtectedViolation(overrideModel);
+            if (overrideViolation) {
+              sendJson(res, 400, { ok: false, error: "PROTECTED_OR_SECRET_BLOCKED", violation: overrideViolation });
+              return;
+            }
             testCfg = { ...loaded.config, model: overrideModel };
           }
         } else {
@@ -1032,6 +1043,16 @@ export async function createShellServer(
           const model = typeof body.model === "string" ? body.model.trim() : "";
           if (!/^https?:\/\//i.test(baseUrl) || !model) {
             sendJson(res, 400, { ok: false, error: "INVALID_BASE_URL_OR_MODEL" });
+            return;
+          }
+          const testUrlViolation = findSecretOrProtectedViolation(baseUrl);
+          const testModelViolation = findSecretOrProtectedViolation(model);
+          if (testUrlViolation || testModelViolation) {
+            sendJson(res, 400, {
+              ok: false,
+              error: "PROTECTED_OR_SECRET_BLOCKED",
+              violation: testUrlViolation || testModelViolation,
+            });
             return;
           }
           const submittedKey = typeof body.apiKey === "string" ? body.apiKey.trim() : "";
