@@ -5,6 +5,7 @@ const {
   BrowserWindow,
   Menu,
   Tray,
+  globalShortcut,
   ipcMain,
   nativeImage,
   screen,
@@ -26,6 +27,7 @@ const USER_DATA_DIR = path.join(PROJECT_ROOT, "data", "electron-user-data");
 
 const WIN_W = 500;
 const WIN_H = 560;
+const TOGGLE_HOTKEY = "CommandOrControl+Shift+L";
 
 // Keep Electron cache isolated inside gitignored data/
 fs.mkdirSync(USER_DATA_DIR, { recursive: true });
@@ -48,6 +50,7 @@ let hitRect = { left: 140, top: 12, right: 360, bottom: 56 };
 let isDragging = false;
 let lastIgnoreMouse = true;
 let hitTimer = null;
+let hotkeyRegistered = false;
 
 function applyIgnoreMouse(nextIgnore) {
   const val = Boolean(nextIgnore);
@@ -177,6 +180,10 @@ function rebuildTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
     {
+      label: "展开/收起灵动岛 (Ctrl+Shift+L)",
+      click: () => sendHostCommand({ type: "toggle-drawer" }),
+    },
+    {
       label: "展开快捷面板",
       click: () => sendHostCommand({ type: "set-state", value: "drawer" }),
     },
@@ -255,6 +262,8 @@ function getEnvInfo() {
     workArea: display.workArea,
     bounds: display.bounds,
     alwaysOnTop: isPinned,
+    hotkey: "Ctrl+Shift+L",
+    hotkeyRegistered,
   };
 }
 
@@ -431,6 +440,15 @@ if (!gotLock && smokeExitMs === null) {
     createWindow();
     createTray();
 
+    hotkeyRegistered = globalShortcut.register(TOGGLE_HOTKEY, () => {
+      console.log(`[Lingxi Native] HOTKEY_TRIGGERED ${TOGGLE_HOTKEY}`);
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.showInactive();
+        sendHostCommand({ type: "toggle-drawer" });
+      }
+    });
+    console.log(`[Lingxi Native] HOTKEY_REGISTER ${TOGGLE_HOTKEY} ok=${hotkeyRegistered}`);
+
     const reposition = () => {
       if (!mainWindow || mainWindow.isDestroyed()) return;
       const [curX, curY] = mainWindow.getPosition();
@@ -440,6 +458,10 @@ if (!gotLock && smokeExitMs === null) {
     screen.on("display-metrics-changed", reposition);
     screen.on("display-added", reposition);
     screen.on("display-removed", reposition);
+  });
+
+  app.on("will-quit", () => {
+    globalShortcut.unregisterAll();
   });
 
   app.on("before-quit", () => {
