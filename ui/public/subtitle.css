@@ -1,0 +1,124 @@
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  background: transparent !important;
+  overflow: hidden;
+  user-select: none;
+  font-family: "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+
+.sub-stage {
+  width: 100vw;
+  height: 100vh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 14px 24px;
+  pointer-events: none;
+}
+
+.sub-pill {
+  pointer-events: auto;
+  cursor: grab;
+  position: relative;
+  max-width: 600px;
+  min-height: 44px;
+  padding: 10px 20px;
+  border-radius: 999px;
+  background: rgba(9, 13, 24, 0.80);
+  border: 1px solid rgba(255, 255, 255, 0.20);
+  box-shadow:
+    0 12px 32px rgba(2, 6, 18, 0.56),
+    0 0 0 0.5px rgba(186, 230, 253, 0.14),
+    inset 0 1px 0 rgba(255, 255, 255, 0.20);
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  overflow: hidden;
+  transition: opacity 0.18s ease, transform 0.2s ease;
+}
+
+.sub-pill.is-dragging {
+  cursor: grabbing;
+}
+
+.sub-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #22d3ee;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.85);
+  flex-shrink: 0;
+  animation: sub-pulse 1.3s ease-in-out infinite;
+}
+
+.sub-pill[data-phase="executing"] .sub-dot {
+  background: #818cf8;
+  box-shadow: 0 0 10px rgba(129, 140, 248, 0.9);
+  animation: sub-pulse 0.75s ease-in-out infinite;
+}
+
+.sub-pill[data-phase="done"] .sub-dot {
+  background: #2ee8a5;
+  box-shadow: 0 0 10px rgba(46, 232, 165, 0.85);
+  animation: none;
+}
+
+.sub-pill[data-phase="error"] .sub-dot {
+  background: #fb7185;
+  box-shadow: 0 0 10px rgba(251, 113, 133, 0.85);
+  animation: none;
+}
+
+@keyframes sub-pulse {
+  0%, 100% { transform: scale(1); opacity: 0.95; }
+  50% { transform: scale(1.28); opacity: 0.55; }
+}
+
+.sub-text {
+  color: #ffffff;
+  font-size: 17px;
+  font-weight: 500;
+  line-height: 1.35;
+  letter-spacing: 0.01em;
+  text-shadow: 0 1px 8px rgba(0, 0, 0, 0.65);
+  max-width: 530px;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.sub-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  background: linear-gradient(90deg, #22d3ee, #6366f1);
+  transform-origin: left center;
+  transform: scaleX(0);
+  pointer-events: none;
+}
+
+.sub-progress.is-running {
+  animation: sub-countdown linear forwards;
+}
+
+@keyframes sub-countdown {
+  from { transform: scaleX(1); }
+  to { transform: scaleX(0); }
+}

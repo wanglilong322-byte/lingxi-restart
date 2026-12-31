@@ -22,6 +22,18 @@ contextBridge.exposeInMainWorld("lingxiDesktop", {
   setAlwaysOnTop(pinned) {
     ipcRenderer.send("island:set-always-on-top", Boolean(pinned));
   },
+  setAutoHide(enabled) {
+    ipcRenderer.send("island:set-auto-hide", Boolean(enabled));
+  },
+  hideIsland() {
+    ipcRenderer.send("island:hide");
+  },
+  wakeIsland() {
+    ipcRenderer.send("island:wake");
+  },
+  updateSubtitle(payload) {
+    ipcRenderer.send("island:subtitle-update", payload && typeof payload === "object" ? payload : { visible: false });
+  },
   moveBy(dx, dy) {
     ipcRenderer.send("island:move-by", {
       dx: Number(dx) || 0,
@@ -50,6 +62,43 @@ contextBridge.exposeInMainWorld("lingxiDesktop", {
     ipcRenderer.on("island:host-command", listener);
     return () => {
       ipcRenderer.removeListener("island:host-command", listener);
+    };
+  },
+});
+
+contextBridge.exposeInMainWorld("lingxiSubtitle", {
+  isNative: true,
+  setHitRect(rect) {
+    if (!rect || typeof rect !== "object") return;
+    ipcRenderer.send("subtitle:set-hit-rect", {
+      left: Number(rect.left) || 0,
+      top: Number(rect.top) || 0,
+      right: Number(rect.right) || 0,
+      bottom: Number(rect.bottom) || 0,
+    });
+  },
+  setDragging(dragging) {
+    ipcRenderer.send("subtitle:set-dragging", Boolean(dragging));
+  },
+  moveBy(dx, dy) {
+    ipcRenderer.send("subtitle:move-by", {
+      dx: Number(dx) || 0,
+      dy: Number(dy) || 0,
+    });
+  },
+  resetPosition() {
+    ipcRenderer.send("subtitle:reset-position");
+  },
+  onUpdate(callback) {
+    if (typeof callback !== "function") {
+      return () => {};
+    }
+    const listener = (_event, payload) => {
+      callback(payload);
+    };
+    ipcRenderer.on("subtitle:update", listener);
+    return () => {
+      ipcRenderer.removeListener("subtitle:update", listener);
     };
   },
 });

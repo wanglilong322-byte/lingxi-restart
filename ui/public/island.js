@@ -69,6 +69,57 @@ let autoHideEnabled = loadPref("lingxi.autoHide", "false") === "true";
 let lastAdapters = [];
 let pendingConfirm = null; // { kind: "dispatch" | "approval", id: string }
 
+// Offline ASR (SenseVoice-Small + Silero VAD) & subtitle bubble state
+const AUTO_EXEC_DELAY_MS = 2000;
+let voiceActive = false;
+let voiceEpoch = 0;
+let voiceReady = false;
+let voiceWs = null;
+let voiceStream = null;
+let voiceMicCtx = null;
+let voiceMicSource = null;
+let voiceMicNode = null;
+let voicePreReadyQueue = [];
+let voiceFinalSegments = [];
+let voicePartialText = "";
+let voiceAutoExecTimer = null;
+let subtitleHideTimer = null;
+let autoHideTimer = null;
+let lastEscAt = 0;
+let isHoveringIsland = false;
+
+function getCombinedTranscript() {
+  return [...voiceFinalSegments, voicePartialText].filter(Boolean).join("").trim();
+}
+
+function pushSubtitle(payload) {
+  clearTimeout(subtitleHideTimer);
+  nativeApi?.updateSubtitle?.(payload);
+}
+
+function hideSubtitleAfter(delayMs) {
+  clearTimeout(subtitleHideTimer);
+  subtitleHideTimer = setTimeout(() => {
+    nativeApi?.updateSubtitle?.({ visible: false });
+  }, delayMs);
+}
+
+function cancelAutoHide() {
+  clearTimeout(autoHideTimer);
+  autoHideTimer = null;
+}
+
+function scheduleAutoHideIfIdle() {
+  cancelAutoHide();
+  if (!nativeApi || !autoHideEnabled) return;
+  if (currentState !== "idle" || voiceActive || pendingConfirm || isHoveringIsland) return;
+  autoHideTimer = setTimeout(() => {
+    if (autoHideEnabled && currentState === "idle" && !voiceActive && !pendingConfirm && !isHoveringIsland) {
+      nativeApi.hideIsland?.();
+    }
+  }, 4000);
+}
+
 function loadPref(key, fallback) {
   try {
     return localStorage.getItem(key) ?? fallback;
@@ -133,6 +184,10 @@ function setState(nextState, opts = {}) {
 
   if (nextState === "idle") {
     closeThemePopover();
+    scheduleAutoHideIfIdle();
+  } else {
+    cancelAutoHide();
+    nativeApi?.wakeIsland?.();
   }
 
   if (statusText && activeStatusEl) activeStatusEl.textContent = statusText;
@@ -198,6 +253,13 @@ function applyAutoHide(enabled) {
   if (btnToggleAutohide) {
     btnToggleAutohide.setAttribute("aria-pressed", String(autoHideEnabled));
     btnToggleAutohide.textContent = autoHideEnabled ? "已开启" : "关闭";
+  }
+  nativeApi?.setAutoHide?.(autoHideEnabled);
+  if (autoHideEnabled) {
+    scheduleAutoHideIfIdle();
+  } else {
+    cancelAutoHide();
+    nativeApi?.wakeIsland?.();
   }
 }
 
@@ -330,6 +392,8 @@ function renderHealthList(adapters) {
 
 function showConfirmCard({ kind, id, title, badge, body, acceptLabel }) {
   if (!confirmCard) return;
+  cancelAutoHide();
+  nativeApi?.wakeIsland?.();
   pendingConfirm = { kind, id };
   if (confirmTitle) confirmTitle.textContent = title;
   if (confirmBadge) confirmBadge.textContent = badge;
@@ -344,6 +408,7 @@ function showConfirmCard({ kind, id, title, badge, body, acceptLabel }) {
 function hideConfirmCard() {
   pendingConfirm = null;
   if (confirmCard) confirmCard.hidden = true;
+  scheduleAutoHideIfIdle();
   requestAnimationFrame(() => window.__lingxiReportHitRect?.());
 }
 
@@ -571,25 +636,255 @@ btnExpand?.addEventListener("click", () => {
 });
 btnCollapse?.addEventListener("click", () => setState("idle"));
 
-function triggerVoicePreview() {
-  markActive("正在看屏幕", "语音与实时状态已开启，点击右侧停止");
-  scheduleIdleShrink();
+function stopVoiceRecording({ keepSubtitle = false } = {}) {
+  voiceEpoch += 1;
+  voiceActive = false;
+  voiceReady = false;
+  voicePreReadyQueue = [];
+  clearTimeout(voiceAutoExecTimer);
+  voiceAutoExecTimer = null;
+
+  if (voiceMicNode) {
+    try {
+      voiceMicNode.port.onmessage = null;
+      voiceMicNode.disconnect();
+    } catch {
+      // Ignore
+    }
+    voiceMicNode = null;
+  }
+  if (voiceMicSource) {
+    try {
+      voiceMicSource.disconnect();
+    } catch {
+      // Ignore
+    }
+    voiceMicSource = null;
+  }
+  if (voiceMicCtx) {
+    try {
+      voiceMicCtx.close();
+    } catch {
+      // Ignore
+    }
+    voiceMicCtx = null;
+  }
+  if (voiceStream) {
+    try {
+      for (const track of voiceStream.getTracks()) track.stop();
+    } catch {
+      // Ignore
+    }
+    voiceStream = null;
+  }
+  if (voiceWs) {
+    try {
+      if (voiceWs.readyState === WebSocket.OPEN || voiceWs.readyState === WebSocket.CONNECTING) {
+        voiceWs.close(1000, "client_stop");
+      }
+    } catch {
+      // Ignore
+    }
+    voiceWs = null;
+  }
+
+  if (!keepSubtitle) {
+    pushSubtitle({ visible: false });
+  }
 }
 
-btnIdleMic?.addEventListener("click", (e) => {
-  e.stopPropagation();
-  triggerVoicePreview();
-});
-btnBottomVoice?.addEventListener("click", triggerVoicePreview);
+async function commitVoiceTranscript() {
+  const text = getCombinedTranscript();
+  voiceFinalSegments = [];
+  voicePartialText = "";
+  stopVoiceRecording({ keepSubtitle: Boolean(text) });
+  if (!text) {
+    pushSubtitle({ visible: false });
+    setState(returnToState === "drawer" ? "drawer" : "idle");
+    return;
+  }
+  await submitPrompt(text, { fromVoice: true });
+}
 
-btnActiveStop?.addEventListener("click", async () => {
+function scheduleVoiceAutoExec() {
+  clearTimeout(voiceAutoExecTimer);
+  const text = getCombinedTranscript();
+  if (!text) return;
+  pushSubtitle({
+    visible: true,
+    phase: "transcript",
+    text,
+    countdownMs: AUTO_EXEC_DELAY_MS,
+  });
+  if (activeStatusEl) activeStatusEl.textContent = text;
+  if (activeSubEl) activeSubEl.textContent = "停顿 2 秒后自动执行（点右侧停止取消）";
+  voiceAutoExecTimer = setTimeout(() => {
+    commitVoiceTranscript();
+  }, AUTO_EXEC_DELAY_MS);
+}
+
+async function startVoiceRecording() {
+  if (voiceActive) return;
+  cancelAutoHide();
+  nativeApi?.wakeIsland?.();
+  stopVoiceRecording({ keepSubtitle: false });
+
+  const epoch = voiceEpoch;
+  voiceActive = true;
+  voiceReady = false;
+  voicePreReadyQueue = [];
+  voiceFinalSegments = [];
+  voicePartialText = "";
+
+  markActive("正在聆听…", "离线语音就绪后直接说话，停顿 2 秒自动执行");
+  pushSubtitle({
+    visible: true,
+    phase: "listening",
+    text: "正在聆听…",
+  });
+
+  try {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx || !navigator.mediaDevices?.getUserMedia) {
+      throw new Error("当前环境不支持麦克风录音");
+    }
+    const proto = location.protocol === "https:" ? "wss:" : "ws:";
+    const ws = new WebSocket(`${proto}//${location.host}/api/asr/ws`);
+    ws.binaryType = "arraybuffer";
+    voiceWs = ws;
+
+    ws.addEventListener("message", (ev) => {
+      if (epoch !== voiceEpoch) return;
+      let msg;
+      try {
+        msg = JSON.parse(String(ev.data || "{}"));
+      } catch {
+        return;
+      }
+      if (msg.type === "ready") {
+        voiceReady = true;
+        for (const chunk of voicePreReadyQueue) {
+          if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
+        }
+        voicePreReadyQueue = [];
+        if (activeSubEl) activeSubEl.textContent = "本机 SenseVoice 离线语音已就绪";
+      } else if (msg.type === "speech_started") {
+        clearTimeout(voiceAutoExecTimer);
+        const cur = getCombinedTranscript();
+        pushSubtitle({
+          visible: true,
+          phase: "listening",
+          text: cur || "正在聆听…",
+        });
+      } else if (msg.type === "user_transcript" && msg.text) {
+        if (msg.isFinal) {
+          voiceFinalSegments.push(String(msg.text));
+          voicePartialText = "";
+        } else {
+          voicePartialText = String(msg.text);
+        }
+        scheduleVoiceAutoExec();
+      } else if (msg.type === "error") {
+        const errText = msg.message || msg.code || "本机离线语音异常";
+        pushSubtitle({ visible: true, phase: "error", text: errText });
+        hideSubtitleAfter(2600);
+        stopVoiceRecording({ keepSubtitle: true });
+        setState(returnToState === "drawer" ? "drawer" : "idle");
+      }
+    });
+
+    ws.addEventListener("close", () => {
+      if (epoch === voiceEpoch && voiceActive) {
+        stopVoiceRecording({ keepSubtitle: Boolean(getCombinedTranscript()) });
+        if (!getCombinedTranscript()) {
+          setState(returnToState === "drawer" ? "drawer" : "idle");
+        }
+      }
+    });
+
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        channelCount: 1,
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+      video: false,
+    });
+    if (epoch !== voiceEpoch) {
+      for (const track of stream.getTracks()) track.stop();
+      return;
+    }
+    voiceStream = stream;
+
+    const micCtx = new AudioCtx({ sampleRate: 16000, latencyHint: "interactive" });
+    voiceMicCtx = micCtx;
+    await micCtx.audioWorklet.addModule("/duplex-mic-worklet.js");
+    if (epoch !== voiceEpoch) {
+      stopVoiceRecording({ keepSubtitle: false });
+      return;
+    }
+    voiceMicSource = micCtx.createMediaStreamSource(stream);
+    voiceMicNode = new AudioWorkletNode(micCtx, "lingxi-duplex-mic");
+    voiceMicNode.port.onmessage = (e) => {
+      if (epoch !== voiceEpoch || !voiceActive) return;
+      const pcm = e.data?.pcm;
+      if (!pcm) return;
+      const buf = pcm.buffer;
+      if (voiceReady && ws.readyState === WebSocket.OPEN) {
+        ws.send(buf);
+      } else if (voicePreReadyQueue.length < 40) {
+        voicePreReadyQueue.push(buf);
+      }
+    };
+    voiceMicSource.connect(voiceMicNode);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    const friendly = /NotFound|Requested device/i.test(detail)
+      ? "未检测到麦克风，请检查系统录音设备"
+      : /NotAllowed|Permission/i.test(detail)
+        ? "麦克风权限被拒绝，请在系统设置中允许"
+        : `语音启动失败：${detail}`;
+    pushSubtitle({ visible: true, phase: "error", text: friendly });
+    hideSubtitleAfter(2800);
+    showToast(friendly, 2800);
+    stopVoiceRecording({ keepSubtitle: true });
+    setState(returnToState === "drawer" ? "drawer" : "idle");
+  }
+}
+
+function toggleVoiceRecording() {
+  if (voiceActive) {
+    const text = getCombinedTranscript();
+    if (text) {
+      commitVoiceTranscript();
+    } else {
+      stopVoiceRecording({ keepSubtitle: false });
+      setState(returnToState === "drawer" ? "drawer" : "idle");
+    }
+  } else {
+    startVoiceRecording();
+  }
+}
+
+async function emergencyStop() {
+  voiceFinalSegments = [];
+  voicePartialText = "";
+  stopVoiceRecording({ keepSubtitle: false });
   try {
     await fetch("/api/duplex/interrupt", { method: "POST" });
   } catch {
     // Ignore
   }
   setState(returnToState === "drawer" ? "drawer" : "idle");
+}
+
+btnIdleMic?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleVoiceRecording();
 });
+btnBottomVoice?.addEventListener("click", toggleVoiceRecording);
+btnActiveStop?.addEventListener("click", emergencyStop);
 
 utilTheme?.addEventListener("click", () => {
   const willOpen = popoverTheme.hidden;
@@ -690,7 +985,7 @@ btnToggleDesktopControl?.addEventListener("click", async () => {
 
 btnToggleAutohide?.addEventListener("click", () => {
   applyAutoHide(!autoHideEnabled);
-  showToast(autoHideEnabled ? "已开启空闲自动隐藏偏好（下一步接入）" : "已关闭空闲自动隐藏");
+  showToast(autoHideEnabled ? "已开启空闲 4s 自动隐藏（按 Ctrl+Shift+L 或 Alt+Space 唤醒）" : "已关闭空闲自动隐藏");
 });
 
 utilPin?.addEventListener("click", () => {
@@ -750,6 +1045,13 @@ document.addEventListener("click", (e) => {
 
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    const now = Date.now();
+    if (now - lastEscAt < 450 && (voiceActive || currentState === "active")) {
+      lastEscAt = 0;
+      emergencyStop();
+      return;
+    }
+    lastEscAt = now;
     if (popoverTheme && !popoverTheme.hidden) {
       closeThemePopover();
       return;
@@ -759,12 +1061,12 @@ document.addEventListener("keydown", (e) => {
       return;
     }
   }
-  // Allow bare Space to trigger voice only when drawer is open and NOT typing in an input
+  // Allow bare Space to toggle voice only when drawer is open and NOT typing in an input
   if (e.code === "Space" && currentState === "drawer" && currentDrawerView === "main") {
     const tag = document.activeElement?.tagName;
     if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && tag !== "BUTTON") {
       e.preventDefault();
-      triggerVoicePreview();
+      toggleVoiceRecording();
     }
   }
 });
@@ -775,25 +1077,27 @@ btnChatToggle?.addEventListener("click", () => {
   requestAnimationFrame(() => window.__lingxiReportHitRect?.());
 });
 
-chatForm?.addEventListener("submit", async (e) => {
-  e.preventDefault();
-  const prompt = chatInput.value.trim();
-  if (!prompt) return;
+async function submitPrompt(prompt, { fromVoice = false } = {}) {
+  const cleanPrompt = String(prompt ?? "").trim();
+  if (!cleanPrompt) return;
 
-  btnChatSend.disabled = true;
+  if (btnChatSend) btnChatSend.disabled = true;
   if (workMode === "chat") {
-    appendChatMessage("user", prompt);
+    appendChatMessage("user", cleanPrompt);
+    if (fromVoice) pushSubtitle({ visible: false });
+  } else if (fromVoice) {
+    pushSubtitle({ visible: true, phase: "executing", text: `执行中：${cleanPrompt}` });
   }
-  chatQuiet.textContent = "思考中…";
-  chatInput.value = "";
-  markActive("正在思考…", prompt);
+  if (chatQuiet) chatQuiet.textContent = "思考中…";
+  if (chatInput) chatInput.value = "";
+  markActive("正在思考…", cleanPrompt);
 
   try {
     const mode = llmConfigured ? "live" : "stub";
     const res = await fetch("/api/session/prompt", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt, mode }),
+      body: JSON.stringify({ prompt: cleanPrompt, mode }),
     });
     const data = await res.json();
     if (res.ok && data.ok) {
@@ -801,35 +1105,60 @@ chatForm?.addEventListener("submit", async (e) => {
       if (workMode === "chat") {
         appendChatMessage("assistant", replyText);
         if (chatReply) chatReply.hidden = true;
-      } else if (chatReply) {
-        chatReply.textContent = replyText;
-        chatReply.hidden = false;
+      } else {
+        if (chatReply) {
+          chatReply.textContent = replyText;
+          chatReply.hidden = false;
+        }
+        if (fromVoice) {
+          pushSubtitle({ visible: true, phase: "done", text: `✓ ${replyText}` });
+          hideSubtitleAfter(3200);
+        }
       }
-      chatQuiet.textContent = mode === "live" ? "已回复" : "已回复（离线 stub）";
-      returnToState = "drawer";
+      if (chatQuiet) chatQuiet.textContent = mode === "live" ? "已回复" : "已回复（离线 stub）";
+      returnToState = workMode === "chat" ? "drawer" : returnToState;
     } else {
       const errMsg = `发送失败：${data.error || res.status}`;
       if (workMode === "chat") {
         appendChatMessage("assistant", errMsg);
-      } else if (chatReply) {
-        chatReply.textContent = errMsg;
-        chatReply.hidden = false;
+      } else {
+        if (chatReply) {
+          chatReply.textContent = errMsg;
+          chatReply.hidden = false;
+        }
+        if (fromVoice) {
+          pushSubtitle({ visible: true, phase: "error", text: errMsg });
+          hideSubtitleAfter(3000);
+        }
       }
-      chatQuiet.textContent = "请求未完成";
+      if (chatQuiet) chatQuiet.textContent = "请求未完成";
     }
   } catch (err) {
     const errMsg = `网络错误：${err instanceof Error ? err.message : String(err)}`;
     if (workMode === "chat") {
       appendChatMessage("assistant", errMsg);
-    } else if (chatReply) {
-      chatReply.textContent = errMsg;
-      chatReply.hidden = false;
+    } else {
+      if (chatReply) {
+        chatReply.textContent = errMsg;
+        chatReply.hidden = false;
+      }
+      if (fromVoice) {
+        pushSubtitle({ visible: true, phase: "error", text: errMsg });
+        hideSubtitleAfter(3000);
+      }
     }
-    chatQuiet.textContent = "连接异常";
+    if (chatQuiet) chatQuiet.textContent = "连接异常";
   } finally {
-    btnChatSend.disabled = false;
+    if (btnChatSend) btnChatSend.disabled = false;
     scheduleIdleShrink();
   }
+}
+
+chatForm?.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const prompt = chatInput.value.trim();
+  if (!prompt) return;
+  await submitPrompt(prompt, { fromVoice: false });
 });
 
 // Detect shell mode hint & wire native Electron transparency / click-through / drag
@@ -895,9 +1224,21 @@ if (nativeApi) {
   );
 
   document.addEventListener("mouseleave", () => {
+    isHoveringIsland = false;
     if (!isDragging && !pointerActive) {
       syncIgnoreMouse(true);
+      scheduleAutoHideIfIdle();
     }
+  });
+
+  islandEl.addEventListener("mouseenter", () => {
+    isHoveringIsland = true;
+    cancelAutoHide();
+  });
+
+  islandEl.addEventListener("mouseleave", () => {
+    isHoveringIsland = false;
+    scheduleAutoHideIfIdle();
   });
 
   // Smooth JS delta drag (never uses -webkit-app-region: drag, preserving click-through)
@@ -963,6 +1304,8 @@ if (nativeApi) {
       setState(cmd.value);
     } else if (cmd.type === "toggle-drawer") {
       setState(currentState === "drawer" ? "idle" : "drawer");
+    } else if (cmd.type === "toggle-voice") {
+      toggleVoiceRecording();
     } else if (cmd.type === "pin-changed") {
       isPinned = Boolean(cmd.value);
       utilPin?.setAttribute("aria-pressed", String(isPinned));

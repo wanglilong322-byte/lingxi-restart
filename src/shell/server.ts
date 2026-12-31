@@ -681,6 +681,13 @@ export async function createShellServer(
         return;
       }
 
+      if (req.method === "GET" && pathname === "/subtitle") {
+        const content = fs.readFileSync(path.join(publicDir, "subtitle.html"));
+        res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+        res.end(content);
+        return;
+      }
+
       if (req.method === "GET" && pathname === "/core/pujiang-data.js") {
         if (cachedPujiangModule === null) {
           const rawJson = fs.readFileSync(path.join(publicDir, "core", "pujiang.json"), "utf8");

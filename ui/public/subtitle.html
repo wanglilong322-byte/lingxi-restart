@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>灵犀 · 实时字幕</title>
+    <link rel="stylesheet" href="/subtitle.css" />
+  </head>
+  <body>
+    <main class="sub-stage" aria-live="polite" aria-label="灵犀实时语音字幕">
+      <div id="sub-pill" class="sub-pill" data-phase="idle" hidden>
+        <span class="sub-dot" aria-hidden="true"></span>
+        <span class="sub-text" id="sub-text"></span>
+        <span class="sub-progress" id="sub-progress" aria-hidden="true"></span>
+      </div>
+    </main>
+    <script type="module" src="/subtitle.js"></script>
+  </body>
+</html>
