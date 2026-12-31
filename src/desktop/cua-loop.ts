@@ -1,9 +1,16 @@
-import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { findSecretOrProtectedViolation, type HardPermissionGate } from "../gate/hard-gate.ts";
 import type { DesktopEnvelope, DesktopRunner } from "../gate/types.ts";
 import type { LlmConfig } from "../harness/llm-config.ts";
+import { getDefaultJpegWorker, type PersistentJpegWorker } from "./jpeg-worker.ts";
+import {
+  mapRelativeToBounds,
+  resolveTextTemplate,
+  type CuaMacroCache,
+  type CuaMacroEntry,
+  type CuaMacroStep,
+} from "./macro-cache.ts";
 import { APP_NAME_ALIASES } from "./win-app-launch.ts";
 
 export interface ScreenBounds {
@@ -42,6 +49,8 @@ export interface CuaLoopResult {
   aborted?: boolean;
   blocked?: boolean;
   circuitBroken?: boolean;
+  replayed?: boolean;
+  captureMode?: "window" | "screen";
   model: string;
   assistantText: string;
   steps: CuaStepRecord[];
@@ -63,6 +72,9 @@ export interface CuaLoopOptions {
   maxRunMs?: number;
   vlmTimeoutMs?: number;
   compressJpeg?: boolean;
+  windowCapture?: boolean;
+  jpegWorker?: PersistentJpegWorker;
+  macroCache?: CuaMacroCache;
   tmpDir?: string;
 }
 
@@ -106,6 +118,34 @@ export function mapNormalizedToScreenCoords(
     x: Math.max(minX, Math.min(maxX, x)),
     y: Math.max(minY, Math.min(maxY, y)),
   };
+}
+
+export function computeWindowCaptureBounds(
+  winBounds: ScreenBounds,
+  imgWidth: number,
+  imgHeight: number,
+): ScreenBounds {
+  const bx = Number.isFinite(winBounds?.x) ? Math.max(-1_000_000, Math.min(1_000_000, winBounds.x)) : 0;
+  const by = Number.isFinite(winBounds?.y) ? Math.max(-1_000_000, Math.min(1_000_000, winBounds.y)) : 0;
+  const bw = Number.isFinite(winBounds?.width) && winBounds.width > 0
+    ? Math.max(1, Math.min(1_000_000, winBounds.width))
+    : 1;
+  const bh = Number.isFinite(winBounds?.height) && winBounds.height > 0
+    ? Math.max(1, Math.min(1_000_000, winBounds.height))
+    : 1;
+  const iw = Number.isFinite(imgWidth) && imgWidth > 0 ? Math.max(1, Math.round(imgWidth)) : Math.round(bw);
+  const ih = Number.isFinite(imgHeight) && imgHeight > 0 ? Math.max(1, Math.round(imgHeight)) : Math.round(bh);
+
+  let originX = Math.round(bx);
+  let originY = Math.round(by);
+  if (bx < 0 || by < 0) {
+    originX = Math.round(bx + (bw - iw) / 2);
+    originY = Math.round(by + (bh - ih) / 2);
+  } else if (bw >= iw && bw - iw <= 32 && bh >= ih && bh - ih <= 24) {
+    originX = Math.round(bx + (bw - iw) / 2);
+    originY = Math.round(by);
+  }
+  return { x: originX, y: originY, width: iw, height: ih };
 }
 
 function readPngDimensions(buf: Buffer): { width: number; height: number } | null {
@@ -171,77 +211,6 @@ function extractAppAliases(appName: string): string[] {
     }
   }
   return [cleaned];
-}
-
-function psQuote(value: string): string {
-  return value.replace(/'/g, "''");
-}
-
-function compressPngToJpegWindows(
-  pngBuf: Buffer,
-  tmpDir: string,
-  crosshair: { nx: number; ny: number } | null,
-  signal?: AbortSignal,
-): Promise<{ buf: Buffer; mime: "image/jpeg" | "image/png" }> {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve({ buf: pngBuf, mime: "image/png" });
-      return;
-    }
-    const rand = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-    const tmpPng = path.join(tmpDir, `_cua_tmp_${rand}.png`);
-    const tmpJpg = path.join(tmpDir, `_cua_tmp_${rand}.jpg`);
-    const cleanup = () => {
-      fs.rmSync(tmpPng, { force: true });
-      fs.rmSync(tmpJpg, { force: true });
-    };
-    try {
-      fs.mkdirSync(tmpDir, { recursive: true });
-      fs.writeFileSync(tmpPng, pngBuf);
-    } catch {
-      cleanup();
-      resolve({ buf: pngBuf, mime: "image/png" });
-      return;
-    }
-
-    const drawScript = crosshair
-      ? `$cx=[int]([Math]::Round(${crosshair.nx.toFixed(6)}*$nw)); $cy=[int]([Math]::Round(${crosshair.ny.toFixed(6)}*$nh)); $pen=New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(240,255,36,36),2); $g.DrawEllipse($pen,$cx-12,$cy-12,24,24); $g.DrawLine($pen,$cx-18,$cy,$cx+18,$cy); $g.DrawLine($pen,$cx,$cy-18,$cx,$cy+18); $pen.Dispose();`
-      : "";
-    const psCmd =
-      `Add-Type -AssemblyName System.Drawing; ` +
-      `$img=[System.Drawing.Image]::FromFile('${psQuote(tmpPng)}'); ` +
-      `$nw=[Math]::Min(1280,$img.Width); $nh=[int]([Math]::Round($img.Height*$nw/$img.Width)); ` +
-      `$bmp=New-Object System.Drawing.Bitmap($nw,$nh); ` +
-      `$g=[System.Drawing.Graphics]::FromImage($bmp); ` +
-      `$g.InterpolationMode=[System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic; ` +
-      `$g.DrawImage($img,0,0,$nw,$nh); ` +
-      drawScript +
-      `$codec=[System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders()|Where-Object{$_.MimeType -eq 'image/jpeg'}; ` +
-      `$ep=New-Object System.Drawing.Imaging.EncoderParameters(1); ` +
-      `$ep.Param[0]=New-Object System.Drawing.Imaging.EncoderParameter([System.Drawing.Imaging.Encoder]::Quality,75L); ` +
-      `$bmp.Save('${psQuote(tmpJpg)}',$codec,$ep); ` +
-      `$g.Dispose(); $bmp.Dispose(); $img.Dispose();`;
-
-    execFile(
-      "powershell.exe",
-      ["-NoProfile", "-NonInteractive", "-Command", psCmd],
-      { windowsHide: true, timeout: 4000, ...(signal ? { signal } : {}) },
-      (err) => {
-        try {
-          if (err || !fs.existsSync(tmpJpg)) {
-            resolve({ buf: pngBuf, mime: "image/png" });
-            return;
-          }
-          const jpgBuf = fs.readFileSync(tmpJpg);
-          resolve(jpgBuf.length > 0 ? { buf: jpgBuf, mime: "image/jpeg" } : { buf: pngBuf, mime: "image/png" });
-        } catch {
-          resolve({ buf: pngBuf, mime: "image/png" });
-        } finally {
-          cleanup();
-        }
-      },
-    );
-  });
 }
 
 function extractPngFromEnvelope(env: DesktopEnvelope): Buffer | null {
@@ -314,10 +283,36 @@ function detectMentionedAppAliases(
   return null;
 }
 
+function extractValidWindowBounds(rec: Record<string, unknown>): ScreenBounds | undefined {
+  const b = rec.bounds as Record<string, unknown> | undefined;
+  if (!b || typeof b !== "object") return undefined;
+  const x = Number(b.x);
+  const y = Number(b.y);
+  const width = Number(b.width);
+  const height = Number(b.height);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width) || !Number.isFinite(height)) {
+    return undefined;
+  }
+  if (x <= -10_000 || y <= -10_000 || width < 240 || height < 180) return undefined;
+  return { x, y, width, height };
+}
+
+function isLingxiOwnWindow(title: string): boolean {
+  return /lingxi-island|LINGXI \/\/ MUSE HUB/i.test(title);
+}
+
+interface MatchedWindowInfo {
+  id: string;
+  title: string;
+  isFocused: boolean;
+  minimized: boolean;
+  bounds?: ScreenBounds;
+}
+
 function findMatchingWindowDetailed(
   data: unknown,
   aliases: string[],
-): { id: string; title: string; isFocused: boolean; minimized: boolean } | null {
+): MatchedWindowInfo | null {
   const list = Array.isArray(data)
     ? data
     : data && typeof data === "object" && Array.isArray((data as { windows?: unknown }).windows)
@@ -333,15 +328,304 @@ function findMatchingWindowDetailed(
     const app = String(rec.app ?? rec.app_name ?? "").replace(/\.exe$/i, "");
     const hay = `${title} ${app}`.toLowerCase();
     if (needles.some((n) => hay.includes(n))) {
+      const bounds = extractValidWindowBounds(rec);
       return {
         id,
         title: title || app,
         isFocused: rec.is_focused === true,
         minimized: rec.minimized === true,
+        ...(bounds ? { bounds } : {}),
       };
     }
   }
   return null;
+}
+
+function findActiveTargetWindow(
+  data: unknown,
+  preferredAliases: string[],
+): (MatchedWindowInfo & { bounds: ScreenBounds }) | null {
+  const list = Array.isArray(data)
+    ? data
+    : data && typeof data === "object" && Array.isArray((data as { windows?: unknown }).windows)
+      ? (data as { windows: unknown[] }).windows
+      : [];
+  if (preferredAliases.length > 0) {
+    const matched = findMatchingWindowDetailed(list, preferredAliases);
+    if (matched && !matched.minimized && matched.bounds && !isLingxiOwnWindow(matched.title)) {
+      return { ...matched, bounds: matched.bounds };
+    }
+  }
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    if (rec.is_focused !== true || rec.minimized === true) continue;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    const title = String(rec.title ?? "");
+    if (!id || isLingxiOwnWindow(title)) continue;
+    const bounds = extractValidWindowBounds(rec);
+    if (bounds) {
+      return {
+        id,
+        title,
+        isFocused: true,
+        minimized: false,
+        bounds,
+      };
+    }
+  }
+  return null;
+}
+
+async function resolvePrimaryScreenBounds(
+  runner: DesktopRunner,
+  runSignal: AbortSignal,
+  fallback?: ScreenBounds,
+): Promise<ScreenBounds> {
+  let bounds: ScreenBounds = fallback ?? { x: 0, y: 0, width: 1920, height: 1080 };
+  try {
+    const displays = await runner.run("list-displays", [], { signal: runSignal });
+    if (!displays.aborted && displays.ok && Array.isArray(displays.data)) {
+      const list = displays.data as Array<Record<string, unknown>>;
+      const primary = list.find((d) => d.is_primary === true) ?? list[0];
+      const b = primary?.bounds as Record<string, unknown> | undefined;
+      if (
+        b &&
+        typeof b.x === "number" &&
+        typeof b.y === "number" &&
+        typeof b.width === "number" &&
+        typeof b.height === "number" &&
+        b.width > 0 &&
+        b.height > 0
+      ) {
+        bounds = { x: b.x, y: b.y, width: b.width, height: b.height };
+      }
+    }
+  } catch {
+    // Fallback to screenshot PNG dimensions or default
+  }
+  return bounds;
+}
+
+async function tryReplayMacro(
+  entry: CuaMacroEntry,
+  slotValues: string[],
+  opts: {
+    gate: HardPermissionGate;
+    runner: DesktopRunner;
+    runSignal: AbortSignal;
+    userSignal?: AbortSignal;
+    isDeadlineExceeded: () => boolean;
+    steps: CuaStepRecord[];
+    toolEvents: CuaLoopResult["toolEvents"];
+  },
+): Promise<{ status: "ok" | "fallback" | "aborted" | "timeout" | "blocked"; error?: string }> {
+  const { gate, runner, runSignal, userSignal, isDeadlineExceeded, steps, toolEvents } = opts;
+
+  const getReplayBounds = async (): Promise<ScreenBounds | null> => {
+    if (entry.coordSpace === "screen") {
+      return resolvePrimaryScreenBounds(runner, runSignal);
+    }
+    const listRes = await runner.run("list-windows", [], { signal: runSignal });
+    if (isUserAbort(userSignal)) return null;
+    if (isDeadlineExceeded()) return null;
+    if (!listRes.ok) return null;
+    const target = findActiveTargetWindow(listRes.data, entry.appAliases);
+    return target?.bounds ?? null;
+  };
+
+  if (entry.coordSpace === "window" && entry.appAliases.length > 0 && entry.steps[0]?.action !== "launch") {
+    const listRes = await runner.run("list-windows", [], { signal: runSignal });
+    if (isUserAbort(userSignal)) return { status: "aborted" };
+    if (isDeadlineExceeded()) return { status: "timeout" };
+    if (!listRes.ok) return { status: "fallback" };
+    const matched = findMatchingWindowDetailed(listRes.data, entry.appAliases);
+    if (!matched) return { status: "fallback" };
+    if (!matched.isFocused || matched.minimized) {
+      const focusOut = await gate.execute(
+        {
+          source: "cua:replay:focus",
+          command: "focus-window",
+          windowId: matched.id,
+          targetWindow: matched.title,
+          targetApp: entry.appAliases[0],
+          signal: runSignal,
+        },
+        runner,
+      );
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      const fsStatus = formatGateFailure(focusOut.decision, focusOut.result);
+      toolEvents.push({
+        toolName: "focus-window",
+        args: { windowId: matched.id, replay: true },
+        isError: !fsStatus.ok,
+      });
+      if (fsStatus.blocked) return { status: "blocked", error: fsStatus.error };
+      if (!fsStatus.ok) return { status: "fallback", error: fsStatus.error };
+    }
+  }
+
+  for (let i = 0; i < entry.steps.length; i += 1) {
+    if (isUserAbort(userSignal)) return { status: "aborted" };
+    if (isDeadlineExceeded()) return { status: "timeout" };
+    const ms = entry.steps[i];
+    const actT0 = Date.now();
+
+    if (ms.action === "launch" && ms.app) {
+      const aliases = extractAppAliases(ms.app);
+      const listRes = await runner.run("list-windows", [], { signal: runSignal });
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      const existing = listRes.ok ? findMatchingWindowDetailed(listRes.data, aliases) : null;
+      const execOut = existing
+        ? await gate.execute(
+            {
+              source: "cua:replay:launch",
+              command: "focus-window",
+              windowId: existing.id,
+              targetWindow: existing.title,
+              targetApp: ms.app,
+              signal: runSignal,
+            },
+            runner,
+          )
+        : await gate.execute(
+            { source: "cua:replay:launch", command: "launch", targetApp: ms.app, signal: runSignal },
+            runner,
+          );
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      const st = formatGateFailure(execOut.decision, execOut.result);
+      toolEvents.push({
+        toolName: existing ? "focus-window" : "launch",
+        args: existing ? { windowId: existing.id, app: ms.app, replay: true } : { app: ms.app, replay: true },
+        isError: !st.ok,
+      });
+      steps.push({ step: i + 1, action: "launch", app: ms.app, ok: st.ok, error: st.error, blocked: st.blocked, vlmMs: 0, actionMs: Date.now() - actT0, reason: "replay" });
+      if (st.blocked) return { status: "blocked", error: st.error };
+      if (!st.ok) return { status: "fallback", error: st.error };
+      continue;
+    }
+
+    if (ms.action === "click" || ms.action === "double_click") {
+      if (ms.rx === undefined || ms.ry === undefined) return { status: "fallback" };
+      const bounds = await getReplayBounds();
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      if (!bounds) return { status: "fallback" };
+      const { x: px, y: py } = mapRelativeToBounds(ms.rx, ms.ry, bounds);
+      const cmd = ms.action === "double_click" ? "double-click" : "mouse-click";
+      const execOut = await gate.execute(
+        { source: `cua:replay:${ms.action}`, command: cmd, x: px, y: py, signal: runSignal },
+        runner,
+      );
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      const st = formatGateFailure(execOut.decision, execOut.result);
+      toolEvents.push({ toolName: cmd, args: { x: px, y: py, replay: true }, isError: !st.ok });
+      steps.push({ step: i + 1, action: ms.action, x: px, y: py, ok: st.ok, error: st.error, blocked: st.blocked, vlmMs: 0, actionMs: Date.now() - actT0, reason: "replay" });
+      if (st.blocked) return { status: "blocked", error: st.error };
+      if (!st.ok) return { status: "fallback", error: st.error };
+      continue;
+    }
+
+    if (ms.action === "type") {
+      const resolvedText = resolveTextTemplate(ms.textTemplate ?? "", slotValues);
+      const textViolation = findSecretOrProtectedViolation(resolvedText);
+      if (textViolation) {
+        return { status: "blocked", error: textViolation };
+      }
+      let px: number | undefined;
+      let py: number | undefined;
+      if (ms.rx !== undefined && ms.ry !== undefined) {
+        const bounds = await getReplayBounds();
+        if (isUserAbort(userSignal)) return { status: "aborted" };
+        if (isDeadlineExceeded()) return { status: "timeout" };
+        if (!bounds) return { status: "fallback" };
+        const mapped = mapRelativeToBounds(ms.rx, ms.ry, bounds);
+        px = mapped.x;
+        py = mapped.y;
+        const clickOut = await gate.execute(
+          { source: "cua:replay:type", command: "mouse-click", x: px, y: py, signal: runSignal },
+          runner,
+        );
+        if (isUserAbort(userSignal)) return { status: "aborted" };
+        if (isDeadlineExceeded()) return { status: "timeout" };
+        const cs = formatGateFailure(clickOut.decision, clickOut.result);
+        toolEvents.push({ toolName: "mouse-click", args: { x: px, y: py, replay: true }, isError: !cs.ok });
+        if (cs.blocked) return { status: "blocked", error: cs.error };
+        if (!cs.ok) return { status: "fallback", error: cs.error };
+      }
+
+      const clipOut = await gate.execute(
+        { source: "cua:replay:type", command: "clipboard-set", text: resolvedText, signal: runSignal },
+        runner,
+      );
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      const cls = formatGateFailure(clipOut.decision, clipOut.result);
+      toolEvents.push({ toolName: "clipboard-set", args: { len: resolvedText.length, replay: true }, isError: !cls.ok });
+      if (cls.blocked) return { status: "blocked", error: cls.error };
+      if (!cls.ok) return { status: "fallback", error: cls.error };
+
+      const pasteOut = await gate.execute(
+        { source: "cua:replay:type", command: "press", key: "ctrl+v", signal: runSignal },
+        runner,
+      );
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      const ps = formatGateFailure(pasteOut.decision, pasteOut.result);
+      toolEvents.push({ toolName: "press", args: { key: "ctrl+v", replay: true }, isError: !ps.ok });
+      if (ps.blocked) return { status: "blocked", error: ps.error };
+      if (!ps.ok) return { status: "fallback", error: ps.error };
+
+      if (ms.enter) {
+        const enterOut = await gate.execute(
+          { source: "cua:replay:type", command: "press", key: "return", signal: runSignal },
+          runner,
+        );
+        if (isUserAbort(userSignal)) return { status: "aborted" };
+        if (isDeadlineExceeded()) return { status: "timeout" };
+        const es = formatGateFailure(enterOut.decision, enterOut.result);
+        toolEvents.push({ toolName: "press", args: { key: "return", replay: true }, isError: !es.ok });
+        if (es.blocked) return { status: "blocked", error: es.error };
+        if (!es.ok) return { status: "fallback", error: es.error };
+      }
+
+      steps.push({
+        step: i + 1,
+        action: "type",
+        ...(px !== undefined && py !== undefined ? { x: px, y: py } : {}),
+        textPreview: resolvedText.slice(0, 20),
+        enter: Boolean(ms.enter),
+        ok: true,
+        vlmMs: 0,
+        actionMs: Date.now() - actT0,
+        reason: "replay",
+      });
+      continue;
+    }
+
+    if (ms.action === "key" && ms.key) {
+      const execOut = await gate.execute(
+        { source: "cua:replay:key", command: "press", key: ms.key, signal: runSignal },
+        runner,
+      );
+      if (isUserAbort(userSignal)) return { status: "aborted" };
+      if (isDeadlineExceeded()) return { status: "timeout" };
+      const st = formatGateFailure(execOut.decision, execOut.result);
+      toolEvents.push({ toolName: "press", args: { key: ms.key, replay: true }, isError: !st.ok });
+      steps.push({ step: i + 1, action: "key", key: ms.key, ok: st.ok, error: st.error, blocked: st.blocked, vlmMs: 0, actionMs: Date.now() - actT0, reason: "replay" });
+      if (st.blocked) return { status: "blocked", error: st.error };
+      if (!st.ok) return { status: "fallback", error: st.error };
+      continue;
+    }
+
+    return { status: "fallback" };
+  }
+
+  return { status: "ok" };
 }
 
 function formatGateFailure(
@@ -531,11 +815,15 @@ export async function runCuaDesktopLoop(
   const toolEvents: CuaLoopResult["toolEvents"] = [];
   const usage: CuaLoopUsage = { input: 0, output: 0, total: 0 };
 
-  let cachedBounds: ScreenBounds | null = null;
+  let cachedScreenBounds: ScreenBounds | null = null;
   let lastClick: { x: number; y: number } | null = null;
   const launchCounts = new Map<string, number>();
   const clickCoords: Array<{ x: number; y: number }> = [];
   let consecutiveErrors = 0;
+  let hadAnyStepError = false;
+  let lastCaptureMode: "window" | "screen" = "screen";
+  let lastAppAliases: string[] = [];
+  const recordedMacroSteps: CuaMacroStep[] = [];
 
   const remainingMs = (): number => Math.max(0, deadlineAt - Date.now());
   const isDeadlineExceeded = (): boolean =>
@@ -601,9 +889,61 @@ export async function runCuaDesktopLoop(
   const runSignal = signal ? AbortSignal.any([signal, deadlineController.signal]) : deadlineController.signal;
 
   try {
+  const mentionedApp = detectMentionedAppAliases(prompt);
+  if (mentionedApp) {
+    lastAppAliases = mentionedApp.aliases;
+  }
+
+  // Stage B fast-path: 0-VLM replay of verified macros (still passes HardPermissionGate on every step).
+  if (options.macroCache) {
+    const matchedMacro = options.macroCache.lookup(prompt);
+    if (matchedMacro) {
+      const replayRes = await tryReplayMacro(matchedMacro.entry, matchedMacro.slotValues, {
+        gate,
+        runner,
+        runSignal,
+        userSignal: signal,
+        isDeadlineExceeded,
+        steps,
+        toolEvents,
+      });
+      if (replayRes.status === "aborted") return abortResult();
+      if (replayRes.status === "timeout") return timeoutResult();
+      if (replayRes.status === "blocked") {
+        return {
+          ok: false,
+          blocked: true,
+          model: "cua-macro-cache",
+          assistantText: `操作已被权限闸门拦截：${replayRes.error}`,
+          steps,
+          usage,
+          toolEvents,
+          error: replayRes.error,
+        };
+      }
+      if (replayRes.status === "ok") {
+        options.macroCache.markHit(matchedMacro.entry.templateKey);
+        return {
+          ok: true,
+          replayed: true,
+          captureMode: matchedMacro.entry.coordSpace,
+          model: "cua-macro-cache",
+          assistantText: "已完成操作（极速重放）。",
+          steps,
+          usage,
+          toolEvents,
+        };
+      }
+      // Stale macro: invalidate and fall through seamlessly to visual CUA loop.
+      options.macroCache.invalidate(matchedMacro.entry.templateKey);
+      steps.length = 0;
+      toolEvents.length = 0;
+    }
+  }
+
   // Generic pre-loop auto-focus: if the mentioned app is already running in the background or minimized,
   // bring it to the foreground once via HardPermissionGate before screenshot #1 (saves 2-3 VLM steps).
-  const mentionedApp = detectMentionedAppAliases(prompt);
+  let activeWindowInfo: (MatchedWindowInfo & { bounds: ScreenBounds }) | null = null;
   if (mentionedApp) {
     try {
       const listRes = await runner.run("list-windows", [], { signal: runSignal });
@@ -638,7 +978,15 @@ export async function runCuaDesktopLoop(
               if (isUserAbort(signal)) return abortResult();
               return timeoutResult();
             }
+            const refreshed = await runner.run("list-windows", [], { signal: runSignal });
+            if (isUserAbort(signal)) return abortResult();
+            if (isDeadlineExceeded()) return timeoutResult();
+            if (refreshed.ok) {
+              activeWindowInfo = findActiveTargetWindow(refreshed.data, mentionedApp.aliases);
+            }
           }
+        } else if (win && !win.minimized && win.bounds) {
+          activeWindowInfo = { ...win, bounds: win.bounds };
         }
       }
     } catch {
@@ -648,58 +996,85 @@ export async function runCuaDesktopLoop(
     }
   }
 
+  let shouldRefreshActiveWin = false;
   for (let stepIdx = 1; stepIdx <= maxSteps; stepIdx += 1) {
     if (isUserAbort(signal)) return abortResult();
     if (isDeadlineExceeded()) return timeoutResult();
 
-    const shotEnv = await runner.run("screenshot", [], { signal: runSignal });
-    if (isUserAbort(signal)) return abortResult();
-    if (isDeadlineExceeded()) return timeoutResult();
-    if (shotEnv.aborted) return abortResult();
-    const pngBuf = extractPngFromEnvelope(shotEnv);
-    if (!pngBuf) {
-      return {
-        ok: false,
-        model,
-        assistantText: "截图失败，无法继续看屏操作。",
-        steps,
-        usage,
-        toolEvents,
-        error: shotEnv.error?.code ?? "SCREENSHOT_FAILED",
-      };
+    let shotEnv: DesktopEnvelope | null = null;
+    let pngBuf: Buffer | null = null;
+    let stepBounds: ScreenBounds | null = null;
+    let stepCaptureMode: "window" | "screen" = "screen";
+
+    if (options.windowCapture !== false) {
+      if (!activeWindowInfo || shouldRefreshActiveWin) {
+        shouldRefreshActiveWin = false;
+        try {
+          const listRes = await runner.run("list-windows", [], { signal: runSignal });
+          if (isUserAbort(signal)) return abortResult();
+          if (isDeadlineExceeded()) return timeoutResult();
+          if (listRes.ok) {
+            activeWindowInfo = findActiveTargetWindow(listRes.data, lastAppAliases);
+          }
+        } catch {
+          if (isUserAbort(signal)) return abortResult();
+          if (isDeadlineExceeded()) return timeoutResult();
+        }
+      }
+
+      if (activeWindowInfo) {
+        const winShot = await runner.run(
+          "screenshot",
+          ["--window-id", activeWindowInfo.id],
+          { signal: runSignal },
+        );
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
+        if (winShot.aborted) return abortResult();
+        const winPng = extractPngFromEnvelope(winShot);
+        const winDims = winPng ? readPngDimensions(winPng) : null;
+        if (winPng && winDims && winDims.width >= 200 && winDims.height >= 150) {
+          shotEnv = winShot;
+          pngBuf = winPng;
+          stepBounds = computeWindowCaptureBounds(activeWindowInfo.bounds, winDims.width, winDims.height);
+          stepCaptureMode = "window";
+        }
+      }
     }
 
-    if (!cachedBounds) {
-      const dims = readPngDimensions(pngBuf) ?? { width: 1920, height: 1080 };
-      let bounds: ScreenBounds = { x: 0, y: 0, width: dims.width, height: dims.height };
-      try {
-        const displays = await runner.run("list-displays", [], { signal: runSignal });
-        if (isUserAbort(signal)) return abortResult();
-        if (isDeadlineExceeded()) return timeoutResult();
-        if (displays.aborted) return abortResult();
-        if (displays.ok && Array.isArray(displays.data)) {
-          const list = displays.data as Array<Record<string, unknown>>;
-          const primary = list.find((d) => d.is_primary === true) ?? list[0];
-          const b = primary?.bounds as Record<string, unknown> | undefined;
-          if (
-            b &&
-            typeof b.x === "number" &&
-            typeof b.y === "number" &&
-            typeof b.width === "number" &&
-            typeof b.height === "number" &&
-            b.width > 0 &&
-            b.height > 0
-          ) {
-            bounds = { x: b.x, y: b.y, width: b.width, height: b.height };
-          }
-        }
-      } catch {
-        if (isUserAbort(signal)) return abortResult();
-        if (isDeadlineExceeded()) return timeoutResult();
-        // Fallback to screenshot PNG dimensions
+    if (!pngBuf) {
+      shotEnv = await runner.run("screenshot", [], { signal: runSignal });
+      if (isUserAbort(signal)) return abortResult();
+      if (isDeadlineExceeded()) return timeoutResult();
+      if (shotEnv.aborted) return abortResult();
+      pngBuf = extractPngFromEnvelope(shotEnv);
+      if (!pngBuf) {
+        return {
+          ok: false,
+          model,
+          assistantText: "截图失败，无法继续看屏操作。",
+          steps,
+          usage,
+          toolEvents,
+          error: shotEnv.error?.code ?? "SCREENSHOT_FAILED",
+        };
       }
-      cachedBounds = bounds;
+      if (!cachedScreenBounds) {
+        const dims = readPngDimensions(pngBuf) ?? { width: 1920, height: 1080 };
+        cachedScreenBounds = await resolvePrimaryScreenBounds(
+          runner,
+          runSignal,
+          { x: 0, y: 0, width: dims.width, height: dims.height },
+        );
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
+      }
+      stepBounds = cachedScreenBounds;
+      stepCaptureMode = "screen";
     }
+
+    lastCaptureMode = stepCaptureMode;
+    const cachedBounds = stepBounds!;
 
     const crosshairNorm =
       lastClick && cachedBounds
@@ -712,17 +1087,28 @@ export async function runCuaDesktopLoop(
     let imgBuf = pngBuf;
     let imgMime: "image/jpeg" | "image/png" = "image/png";
     if (process.platform === "win32" && options.compressJpeg !== false && pngBuf.length > 20_000) {
-      const compressed = await compressPngToJpegWindows(pngBuf, tmpDir, crosshairNorm, runSignal);
+      const worker = options.jpegWorker ?? getDefaultJpegWorker();
+      const compressed = await worker.compress(pngBuf, {
+        maxWidth: 1280,
+        quality: 75,
+        crosshair: crosshairNorm,
+        signal: runSignal,
+        timeoutMs: Math.max(500, Math.min(4000, remainingMs())),
+      });
       if (isUserAbort(signal)) return abortResult();
       if (isDeadlineExceeded()) return timeoutResult();
       imgBuf = compressed.buf;
       imgMime = compressed.mime;
     }
 
+    const scopeLine =
+      stepCaptureMode === "window"
+        ? "当前画面为目标应用窗口截图（坐标仍按本图左上(0,0)到右下(1000,1000)）。"
+        : "当前画面为全屏截图（坐标按左上(0,0)到右下(1000,1000)）。";
     const vlmPrompt = [
       `任务：${prompt}`,
       `已执行：\n${formatRecentSteps(steps)}`,
-      "坐标：左上(0,0)到右下(1000,1000)。红十字是上次点击落点。",
+      `${scopeLine}红十字是上次点击落点。`,
       "严格只输出1行JSON（不要markdown），仅限以下动作：",
       '{"action":"launch","app":"notepad","reason":"..."}',
       '{"action":"click","x":500,"y":500,"reason":"..."}',
@@ -793,7 +1179,23 @@ export async function runCuaDesktopLoop(
         ? parsed.summary.trim()
         : reason || "操作已完成。";
       steps.push({ step: stepIdx, action: "done", ok: true, vlmMs, actionMs: 0, reason: summary });
-      return { ok: true, model, assistantText: summary, steps, usage, toolEvents };
+      if (options.macroCache && !hadAnyStepError && recordedMacroSteps.length >= 1 && recordedMacroSteps.length <= 6) {
+        const coordSpace = recordedMacroSteps.some((s) => s.coordSpace === "window") ? "window" : "screen";
+        options.macroCache.record(prompt, {
+          appAliases: lastAppAliases,
+          coordSpace,
+          steps: recordedMacroSteps,
+        });
+      }
+      return {
+        ok: true,
+        captureMode: lastCaptureMode,
+        model,
+        assistantText: summary,
+        steps,
+        usage,
+        toolEvents,
+      };
     }
 
     const actT0 = Date.now();
@@ -870,6 +1272,13 @@ export async function runCuaDesktopLoop(
       if (status.blocked) {
         return { ok: false, blocked: true, model, assistantText: `操作已被权限闸门拦截：${status.error}`, steps, usage, toolEvents, error: status.error };
       }
+      if (status.ok) {
+        lastAppAliases = aliases;
+        shouldRefreshActiveWin = true;
+        recordedMacroSteps.push({ action: "launch", app });
+      } else {
+        hadAnyStepError = true;
+      }
       consecutiveErrors = status.ok ? 0 : consecutiveErrors + 1;
       if (consecutiveErrors >= 2) {
         return { ok: false, model, assistantText: `打开 ${app} 失败：${status.error}`, steps, usage, toolEvents, error: status.error };
@@ -911,7 +1320,14 @@ export async function runCuaDesktopLoop(
       const status = formatGateFailure(execOut.decision, execOut.result);
       toolEvents.push({ toolName: cmd, args: { x: px, y: py }, isError: !status.ok });
       steps.push({ step: stepIdx, action, x: px, y: py, ok: status.ok, error: status.error, blocked: status.blocked, aborted: status.aborted, vlmMs, actionMs: Date.now() - actT0, reason });
-      if (status.ok) lastClick = { x: px, y: py };
+      if (status.ok) {
+        lastClick = { x: px, y: py };
+        const rx = Math.max(0, Math.min(1, (px - cachedBounds.x) / Math.max(1, cachedBounds.width - 1)));
+        const ry = Math.max(0, Math.min(1, (py - cachedBounds.y) / Math.max(1, cachedBounds.height - 1)));
+        recordedMacroSteps.push({ action, rx, ry, coordSpace: stepCaptureMode });
+      } else {
+        hadAnyStepError = true;
+      }
       if (isUserAbort(signal)) return abortResult();
       if (isDeadlineExceeded()) return timeoutResult();
       if (status.aborted) return abortResult();
@@ -1018,6 +1434,21 @@ export async function runCuaDesktopLoop(
       if (finalStatus.blocked) {
         return { ok: false, blocked: true, model, assistantText: `操作已被权限闸门拦截：${finalStatus.error}`, steps, usage, toolEvents, error: finalStatus.error };
       }
+      if (finalStatus.ok) {
+        const recStep: CuaMacroStep = {
+          action: "type",
+          textTemplate: text,
+          enter: pressEnter,
+        };
+        if (px !== undefined && py !== undefined) {
+          recStep.rx = Math.max(0, Math.min(1, (px - cachedBounds.x) / Math.max(1, cachedBounds.width - 1)));
+          recStep.ry = Math.max(0, Math.min(1, (py - cachedBounds.y) / Math.max(1, cachedBounds.height - 1)));
+          recStep.coordSpace = stepCaptureMode;
+        }
+        recordedMacroSteps.push(recStep);
+      } else {
+        hadAnyStepError = true;
+      }
       consecutiveErrors = finalStatus.ok ? 0 : consecutiveErrors + 1;
       if (consecutiveErrors >= 2) {
         return { ok: false, model, assistantText: `输入失败：${finalStatus.error}`, steps, usage, toolEvents, error: finalStatus.error };
@@ -1047,6 +1478,11 @@ export async function runCuaDesktopLoop(
       if (status.aborted) return abortResult();
       if (status.blocked) {
         return { ok: false, blocked: true, model, assistantText: `操作已被权限闸门拦截：${status.error}`, steps, usage, toolEvents, error: status.error };
+      }
+      if (status.ok) {
+        recordedMacroSteps.push({ action: "key", key });
+      } else {
+        hadAnyStepError = true;
       }
       consecutiveErrors = status.ok ? 0 : consecutiveErrors + 1;
       if (consecutiveErrors >= 2) {

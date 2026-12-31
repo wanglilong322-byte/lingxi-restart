@@ -7,6 +7,8 @@ import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
 import { runCuaDesktopLoop, shouldRouteToCuaLoop } from "../desktop/cua-loop.ts";
 import { executeFastDesktopIntent, parseFastDesktopIntent } from "../desktop/fast-intent.ts";
+import { disposeDefaultJpegWorker } from "../desktop/jpeg-worker.ts";
+import { CuaMacroCache } from "../desktop/macro-cache.ts";
 import { LocalSenseVoiceEngine } from "../duplex/local-asr.ts";
 import {
   QwenOmniRealtimeSession,
@@ -423,6 +425,7 @@ export async function createShellServer(
     options.permissionsPrefsPath ?? path.join(projectRoot, "data", "desktop-permissions.json");
   const llmPrefsPath = options.llmPrefsPath ?? path.join(projectRoot, "data", "llm-prefs.json");
   let llmPrefs: SavedLlmPrefs = loadSavedLlmPrefs(llmPrefsPath);
+  const cuaMacroCache = new CuaMacroCache(path.join(projectRoot, "data", "cua-macro-cache.json"));
   const resolveEffectiveLlmConfig = (): LlmConfig | null => {
     if (llmPrefs.channel === "custom" && llmPrefs.custom?.baseUrl && llmPrefs.custom?.model) {
       const protocol = VALID_PROTOCOLS.has(llmPrefs.custom.protocol)
@@ -804,6 +807,7 @@ export async function createShellServer(
             themes: THEME_IDS,
           },
           duplex: duplexSlot.getStats(),
+          cuaMacroCacheCount: cuaMacroCache.size(),
           realtime: {
             configured: Boolean(rtState.config),
             model: rtState.config?.model ?? null,
@@ -1182,6 +1186,12 @@ export async function createShellServer(
             error: err instanceof Error ? err.message : String(err),
           });
         }
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cua/cache/clear") {
+        cuaMacroCache.clear();
+        sendJson(res, 200, { ok: true, cuaMacroCacheCount: cuaMacroCache.size() });
         return;
       }
 
@@ -1584,6 +1594,7 @@ export async function createShellServer(
                 runner: handRouter,
                 llmConfig,
                 signal: reqAbort.signal,
+                macroCache: cuaMacroCache,
                 maxSteps: 8,
                 maxRunMs: llmPrefs.channel === "custom" ? 75_000 : 35_000,
               });
@@ -1595,6 +1606,8 @@ export async function createShellServer(
                     ? { aborted: true, error: "ABORTED" }
                     : {}),
                   ...(cuaRes.blocked ? { blocked: true } : {}),
+                  ...(cuaRes.replayed ? { replayed: true } : {}),
+                  ...(cuaRes.captureMode ? { captureMode: cuaRes.captureMode } : {}),
                   mode,
                   engine: "cua-loop",
                   model: cuaRes.model,
@@ -1933,6 +1946,7 @@ export async function createShellServer(
       }
       runManager.dispose();
       await disposeWarmLiveHarness();
+      disposeDefaultJpegWorker();
       await primaryHarness.dispose();
       await (primaryRunner as { dispose?: () => Promise<void> | void }).dispose?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));

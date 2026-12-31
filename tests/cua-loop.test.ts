@@ -5,10 +5,13 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { after, describe, it } from "node:test";
 import {
+  computeWindowCaptureBounds,
   mapNormalizedToScreenCoords,
   runCuaDesktopLoop,
   shouldRouteToCuaLoop,
 } from "../src/desktop/cua-loop.ts";
+import { PersistentJpegWorker } from "../src/desktop/jpeg-worker.ts";
+import { CuaMacroCache } from "../src/desktop/macro-cache.ts";
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
 import type { DesktopEnvelope, DesktopRunner } from "../src/gate/types.ts";
 import type { LlmConfig } from "../src/harness/llm-config.ts";
@@ -186,7 +189,7 @@ describe("Single-hop CUA desktop loop", () => {
     const runner: DesktopRunner = {
       async run(command) {
         if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64 } };
-        if (command === "list-displays") return { ok: true, command, data: [] };
+        if (command === "list-displays" || command === "list-windows") return { ok: true, command, data: [] };
         actedCommands.push(command);
         return { ok: true, command };
       },
@@ -230,7 +233,7 @@ describe("Single-hop CUA desktop loop", () => {
     const runner: DesktopRunner = {
       async run(command) {
         if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64 } };
-        if (command === "list-displays") return { ok: true, command, data: [] };
+        if (command === "list-displays" || command === "list-windows") return { ok: true, command, data: [] };
         actedCommands.push(command);
         return { ok: true, command };
       },
@@ -544,7 +547,8 @@ describe("Single-hop CUA desktop loop", () => {
         compressJpeg: false,
       });
       assert.equal(res.ok, true);
-      assert.deepEqual(order.slice(0, 3), ["list-windows", "focus-window", "screenshot"]);
+      assert.deepEqual(order.slice(0, 2), ["list-windows", "focus-window"]);
+      assert.ok(order.includes("screenshot"), "must take screenshot after prefocus");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
@@ -598,6 +602,182 @@ describe("Single-hop CUA desktop loop", () => {
       assert.ok(seenPrompt.includes("严禁幻觉报done"));
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("Stage B: windowCapture scopes screenshot to --window-id, maps DWM coords, and falls back to screen", async () => {
+    const winPngB64 = makeTinyPng(800, 600).toString("base64");
+    const fullPngB64 = makeTinyPng(1920, 1080).toString("base64");
+    const calls: Array<{ command: string; args: string[]; x?: number }> = [];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      const payload = turn++ === 0
+        ? { action: "click", x: 500, y: 500, reason: "center of window" }
+        : { action: "done", summary: "ok" };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const runner: DesktopRunner = {
+      async run(command, args = []): Promise<DesktopEnvelope> {
+        calls.push({ command, args });
+        if (command === "list-windows") {
+          return {
+            ok: true,
+            command,
+            data: [{ id: "w-100", title: "QQ", app_name: "QQ.exe", is_focused: true, minimized: false, bounds: { x: 200, y: 100, width: 816, height: 608 } }],
+          };
+        }
+        if (command === "screenshot" && args.includes("--window-id")) {
+          return { ok: true, command, data: { data: winPngB64, width: 800, height: 600 } };
+        }
+        if (command === "screenshot") {
+          return { ok: true, command, data: { data: fullPngB64, width: 1920, height: 1080 } };
+        }
+        return { ok: true, command, receipt: { command, delivered: true, durationMs: 1, completedAt: new Date().toISOString() } };
+      },
+    };
+    try {
+      const res = await runCuaDesktopLoop("点击QQ中间", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-win",
+          apiKey: "local-no-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        compressJpeg: false,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.captureMode, "window");
+      assert.ok(calls.some((c) => c.command === "screenshot" && c.args.includes("w-100")));
+      // DWM centered X offset: 200 + (816 - 800)/2 = 208; center of 800px = 208 + 400 = 608
+      const clickCall = calls.find((c) => c.command === "mouse-click");
+      assert.ok(clickCall);
+      assert.ok(clickCall.args.includes("608,400"), `expected 608,400 got ${JSON.stringify(clickCall.args)}`);
+
+      // Verify DWM maximized negative offset normalization
+      assert.deepEqual(
+        computeWindowCaptureBounds({ x: -8, y: -8, width: 1936, height: 1056 }, 1920, 1040),
+        { x: 0, y: 0, width: 1920, height: 1040 },
+      );
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("Stage B: macroCache records verified flow, replays with 0 VLM calls, adapts to moved window, and invalidates on error", async () => {
+    const winPngB64 = makeTinyPng(400, 400).toString("base64");
+    let vlmCalls = 0;
+    const server = http.createServer((_req, res) => {
+      vlmCalls += 1;
+      const payload = vlmCalls === 1
+        ? { action: "type", x: 500, y: 500, text: "第一条消息", enter: true, reason: "send msg" }
+        : { action: "done", summary: "已发送。" };
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(payload) } }] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const macroCache = new CuaMacroCache();
+    let winOrigin = { x: 100, y: 100 };
+    let failNextClick = false;
+    const clicked: string[] = [];
+    const typed: string[] = [];
+    const runner: DesktopRunner = {
+      async run(command, args = [], opts): Promise<DesktopEnvelope> {
+        if (command === "list-windows") {
+          return {
+            ok: true,
+            command,
+            data: [{ id: "w-200", title: "QQ", app_name: "QQ.exe", is_focused: true, minimized: false, bounds: { x: winOrigin.x, y: winOrigin.y, width: 400, height: 400 } }],
+          };
+        }
+        if (command === "screenshot") {
+          return { ok: true, command, data: { data: winPngB64, width: 400, height: 400 } };
+        }
+        if (command === "mouse-click") {
+          if (failNextClick) {
+            failNextClick = false;
+            return { ok: false, command, error: { code: "STALE_TARGET", message: "fail" } };
+          }
+          const xyIdx = args.indexOf("--xy");
+          if (xyIdx >= 0) clicked.push(args[xyIdx + 1]);
+        }
+        if (command === "clipboard-set" && opts?.stdin !== undefined) {
+          typed.push(opts.stdin);
+        }
+        return { ok: true, command, receipt: { command, delivered: true, durationMs: 1, completedAt: new Date().toISOString() } };
+      },
+    };
+    const llmConfig: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-macro",
+      apiKey: "local-no-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+
+    try {
+      // 1) First run uses VLM and records parameterized macro
+      const r1 = await runCuaDesktopLoop("在QQ发送第一条消息", { gate: makeGate(), runner, llmConfig, macroCache, compressJpeg: false });
+      assert.equal(r1.ok, true);
+      assert.equal(vlmCalls, 2);
+      assert.equal(macroCache.size(), 1);
+      assert.equal(clicked[0], "300,300");
+
+      // 2) Move window from (100,100) to (400,250) and replay with new text -> 0 VLM calls!
+      winOrigin = { x: 400, y: 250 };
+      const r2 = await runCuaDesktopLoop("在QQ发送第二条测试消息", { gate: makeGate(), runner, llmConfig, macroCache, compressJpeg: false });
+      assert.equal(r2.ok, true);
+      assert.equal(r2.replayed, true);
+      assert.equal(r2.usage.total, 0);
+      assert.equal(vlmCalls, 2, "replay must make zero VLM HTTP calls");
+      assert.equal(clicked[1], "600,450", "replay must adapt to moved window bounds");
+      assert.equal(typed[1], "第二条测试消息");
+
+      // 3) Secret substituted into slot is STILL blocked before clipboard-set
+      const rSecret = await runCuaDesktopLoop("在QQ发送sk-testsecretkey1234567890", { gate: makeGate(), runner, llmConfig, macroCache, compressJpeg: false });
+      assert.equal(rSecret.ok, false);
+      assert.equal(rSecret.blocked, true);
+
+      // 4) Stale macro fails -> auto-invalidates and falls back to VLM seamlessly
+      failNextClick = true;
+      vlmCalls = 0;
+      const r3 = await runCuaDesktopLoop("在QQ发送第三条", { gate: makeGate(), runner, llmConfig, macroCache, compressJpeg: false });
+      assert.equal(r3.ok, true);
+      assert.ok(vlmCalls >= 1, "must fall back to VLM when replay step fails");
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("Stage B: PersistentJpegWorker compresses PNG with crosshair in-memory and reuses worker on warm call", async () => {
+    if (process.platform !== "win32") return;
+    const worker = new PersistentJpegWorker({ idleTimeoutMs: 10_000 });
+    const bigPng = makeTinyPng(640, 480);
+    try {
+      const r1 = await worker.compress(bigPng, { maxWidth: 640, quality: 75, crosshair: { nx: 0.5, ny: 0.5 } });
+      assert.equal(r1.mime, "image/jpeg");
+      assert.equal(r1.buf[0], 0xff);
+      assert.equal(r1.buf[1], 0xd8);
+      assert.equal(r1.workerReused, false);
+
+      const r2 = await worker.compress(bigPng, { maxWidth: 640, quality: 75, crosshair: { nx: 0.25, ny: 0.75 } });
+      assert.equal(r2.mime, "image/jpeg");
+      assert.equal(r2.buf[0], 0xff);
+      assert.equal(r2.buf[1], 0xd8);
+      assert.equal(r2.workerReused, true);
+    } finally {
+      worker.dispose();
+      assert.equal(worker.isRunning(), false);
     }
   });
 });

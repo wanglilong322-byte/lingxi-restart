@@ -8,9 +8,15 @@ import { after, describe, it } from "node:test";
 import { normalizeDesktopIntent } from "../src/desktop/action-compiler.ts";
 import { attachReceipt } from "../src/desktop/agent-desktop-client.ts";
 import {
+  computeWindowCaptureBounds,
   mapNormalizedToScreenCoords,
   runCuaDesktopLoop,
 } from "../src/desktop/cua-loop.ts";
+import {
+  buildPromptTemplate,
+  CuaMacroCache,
+  matchPromptTemplate,
+} from "../src/desktop/macro-cache.ts";
 import {
   LocalSenseVoiceEngine,
   type LocalAsrStreamEvent,
@@ -787,6 +793,105 @@ describe(`Stage A Property-Based Tests (seed=${SEED})`, () => {
         }
       },
       1201,
+    );
+  });
+
+  it("P13 (Stage B): computeWindowCaptureBounds always yields finite positive bounds and normalizes DWM frames", () => {
+    const weirdVals = [NaN, Infinity, -Infinity, -100, -8, 0, 200, 1936, 1056, 1e9];
+    forAll(
+      "P13-window-capture-bounds",
+      400,
+      (rng) => {
+        const pickNum = () => (rng() < 0.35 ? pick(rng, weirdVals) : randInt(rng, -50, 3000));
+        return {
+          winBounds: { x: pickNum(), y: pickNum(), width: pickNum(), height: pickNum() },
+          iw: rng() < 0.2 ? pick(rng, weirdVals) : randInt(rng, 100, 3840),
+          ih: rng() < 0.2 ? pick(rng, weirdVals) : randInt(rng, 100, 2160),
+        };
+      },
+      ({ winBounds, iw, ih }) => {
+        const out = computeWindowCaptureBounds(winBounds, iw, ih);
+        assert.equal(Number.isFinite(out.x) && Number.isInteger(out.x), true);
+        assert.equal(Number.isFinite(out.y) && Number.isInteger(out.y), true);
+        assert.equal(Number.isFinite(out.width) && out.width >= 1, true);
+        assert.equal(Number.isFinite(out.height) && out.height >= 1, true);
+      },
+      1301,
+    );
+  });
+
+  it("P14 (Stage B): buildPromptTemplate + matchPromptTemplate round-trip safely across regex metacharacters", () => {
+    const alphabet = "abcXYZ0123456789你好测试$()[]{}*+?.^\\|/-_";
+    forAll(
+      "P14-macro-template-roundtrip",
+      400,
+      (rng) => {
+        const payload = randomString(rng, 1, 24, alphabet);
+        const prefix = pick(rng, ["在QQ发送", "打开记事本输入：", "帮我写 "]);
+        const suffix = pick(rng, ["", " 并发送", "（完）"]);
+        return { prefix, payload, suffix, prompt: `${prefix}${payload}${suffix}` };
+      },
+      ({ prompt, payload }) => {
+        const built = buildPromptTemplate(prompt, [payload]);
+        const normPayload = payload.trim().replace(/\s+/g, " ");
+        const normPrompt = prompt.trim().replace(/\s+/g, " ");
+        if (!normPayload || !normPrompt.includes(normPayload)) return;
+        const matched = matchPromptTemplate(prompt, {
+          templateKey: built.templateKey,
+          appAliases: ["QQ"],
+          coordSpace: "window",
+          steps: [],
+          slotCount: built.slotTexts.length,
+          createdAt: "",
+          lastUsedAt: "",
+          hitCount: 0,
+        });
+        assert.ok(matched !== null, "template must match its own source prompt");
+        if (built.slotTexts.length === 1) {
+          assert.equal(matched[0], built.slotTexts[0]);
+        }
+      },
+      1401,
+    );
+  });
+
+  it("P15 (Stage B): CuaMacroCache.record never persists secrets, protected paths, dangerous keys, or invalid coords", () => {
+    const cache = new CuaMacroCache();
+    const badKeys = [...DESTRUCTIVE_KEYS, ...DANGEROUS_KEYS, "delete+shift", "alt+ctrl+del", "meta+r"];
+    forAll(
+      "P15-macro-safety",
+      300,
+      (rng, i) => {
+        const mode = i % 4;
+        if (mode === 0) {
+          return {
+            prompt: `打开 ${pick(rng, PROTECTED_PATH_PATTERNS)}`,
+            steps: [{ action: "click" as const, rx: 0.5, ry: 0.5 }],
+          };
+        }
+        if (mode === 1) {
+          return {
+            prompt: "安全提示",
+            steps: [{ action: "type" as const, textTemplate: "sk-testsecretkey1234567890" }],
+          };
+        }
+        if (mode === 2) {
+          return {
+            prompt: "安全按键",
+            steps: [{ action: "key" as const, key: pick(rng, badKeys) }],
+          };
+        }
+        return {
+          prompt: "坏坐标",
+          steps: [{ action: "click" as const, rx: pick(rng, [-0.1, 1.01, NaN, Infinity]), ry: 0.5 }],
+        };
+      },
+      ({ prompt, steps }) => {
+        const ok = cache.record(prompt, { appAliases: ["QQ"], coordSpace: "window", steps });
+        assert.equal(ok, false, "unsafe macro must be rejected");
+        assert.equal(cache.size(), 0);
+      },
+      1501,
     );
   });
 });
