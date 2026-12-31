@@ -7,8 +7,9 @@ import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
 import { runCuaDesktopLoop, shouldRouteToCuaLoop } from "../desktop/cua-loop.ts";
 import { executeFastDesktopIntent, parseFastDesktopIntent } from "../desktop/fast-intent.ts";
-import { disposeDefaultJpegWorker } from "../desktop/jpeg-worker.ts";
+import { disposeDefaultJpegWorker, getDefaultJpegWorker } from "../desktop/jpeg-worker.ts";
 import { CuaMacroCache } from "../desktop/macro-cache.ts";
+import { SpeculationGate } from "../desktop/speculation-gate.ts";
 import { LocalSenseVoiceEngine } from "../duplex/local-asr.ts";
 import { findSecretOrProtectedViolation, HardPermissionGate } from "../gate/hard-gate.ts";
 import type { AuditLogEntry, DesktopActionRequest } from "../gate/types.ts";
@@ -276,6 +277,7 @@ export async function createShellServer(
   const llmPrefsPath = options.llmPrefsPath ?? path.join(projectRoot, "data", "llm-prefs.json");
   let llmPrefs: SavedLlmPrefs = loadSavedLlmPrefs(llmPrefsPath);
   const cuaMacroCache = new CuaMacroCache(path.join(projectRoot, "data", "cua-macro-cache.json"));
+  const speculationGate = new SpeculationGate();
   const resolveEffectiveLlmConfig = (): LlmConfig | null => {
     if (llmPrefs.channel === "custom" && llmPrefs.custom?.baseUrl && llmPrefs.custom?.model) {
       const protocol = VALID_PROTOCOLS.has(llmPrefs.custom.protocol)
@@ -578,6 +580,38 @@ export async function createShellServer(
     }
   };
 
+  const flushInterruptPipeline = async (reason: string) => {
+    if (reason === "user_mouse_takeover") {
+      lastTakeoverAt = Date.now();
+    }
+    livePromptEpoch += 1;
+    activeLiveAbort?.abort();
+    const speculationCancelled = speculationGate.cancel(reason);
+    let approvalsCleared = 0;
+    for (const entry of [...pendingApprovals.values()]) {
+      clearTimeout(entry.timer);
+      entry.resolve(false);
+      approvalsCleared += 1;
+    }
+    if (approvalsCleared > 0) {
+      broadcast("approvals_cleared", { reason, count: approvalsCleared });
+    }
+    const interrupt = await duplexSlot.interrupt(reason);
+    duplexSlot.setPhase("idle", "interrupt_complete");
+    const hadWarmHarness = warmLiveHarness !== null;
+    await disposeWarmLiveHarness();
+    lastVoicePrompt = { text: "", at: 0 };
+    broadcast("ai_task_state", { active: false, reason });
+    return {
+      interrupt,
+      flushed: {
+        approvalsCleared,
+        warmHarnessDisposed: hadWarmHarness,
+        speculationCancelled,
+      },
+    };
+  };
+
   const ensureStubServer = async (): Promise<OfflineStubServer> => {
     if (!stubServer) {
       stubServer = await startOfflineStubServer();
@@ -678,6 +712,7 @@ export async function createShellServer(
           },
           duplex: duplexSlot.getStats(),
           cuaMacroCacheCount: cuaMacroCache.size(),
+          speculation: speculationGate.getStats(),
           realtime: {
             configured: false,
           },
@@ -1059,18 +1094,62 @@ export async function createShellServer(
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/cua/prewarm") {
+        const body = await readJsonBody(req);
+        if (activeLiveAbort !== null || Date.now() - lastTakeoverAt < 4000) {
+          sendJson(res, 200, { ok: true, skipped: true });
+          return;
+        }
+        const text = typeof body.text === "string" ? body.text : "";
+        const prewarm = await speculationGate.prewarm(text, {
+          runner: handRouter,
+          macroCache: cuaMacroCache,
+          jpegWorker: getDefaultJpegWorker(),
+        });
+        sendJson(res, 200, { ok: true, prewarm });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cua/speculate") {
+        const body = await readJsonBody(req);
+        if (activeLiveAbort !== null) {
+          sendJson(res, 200, { ok: true, started: false, skipped: true, reason: "TASK_IN_FLIGHT" });
+          return;
+        }
+        if (Date.now() - lastTakeoverAt < 4000) {
+          sendJson(res, 200, { ok: true, started: false, skipped: true, reason: "TAKEOVER_COOLDOWN" });
+          return;
+        }
+        const effective = resolveEffectiveLlmConfig();
+        if (!effective) {
+          sendJson(res, 200, { ok: true, started: false, skipped: true, reason: "LLM_UNCONFIGURED" });
+          return;
+        }
+        const prompt = typeof body.prompt === "string" ? body.prompt : "";
+        const out = speculationGate.startSpeculation(prompt, {
+          runner: handRouter,
+          llmConfig: effective,
+          macroCache: cuaMacroCache,
+          jpegWorker: getDefaultJpegWorker(),
+          epoch: livePromptEpoch,
+        });
+        sendJson(res, out.started ? 202 : 200, { ok: true, ...out });
+        return;
+      }
+
+      if (req.method === "POST" && pathname === "/api/cua/speculate/cancel") {
+        const body = await readJsonBody(req);
+        const reason = typeof body.reason === "string" ? body.reason : "client_cancel";
+        const cancelled = speculationGate.cancel(reason);
+        sendJson(res, 200, { ok: true, cancelled });
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/duplex/interrupt") {
         const body = await readJsonBody(req);
         const reason = typeof body.reason === "string" ? body.reason : "user_barge_in";
-        if (reason === "user_mouse_takeover") {
-          lastTakeoverAt = Date.now();
-        }
-        livePromptEpoch += 1;
-        activeLiveAbort?.abort();
-        const result = await duplexSlot.interrupt(reason);
-        duplexSlot.setPhase("idle", "interrupt_complete");
-        broadcast("ai_task_state", { active: false, reason });
-        sendJson(res, 200, { ok: true, interrupt: result, stats: duplexSlot.getStats() });
+        const { interrupt, flushed } = await flushInterruptPipeline(reason);
+        sendJson(res, 200, { ok: true, interrupt, flushed, stats: duplexSlot.getStats() });
         return;
       }
 
@@ -1403,15 +1482,13 @@ export async function createShellServer(
           }
           const fastIntent = parseFastDesktopIntent(promptText);
           if (fastIntent?.kind === "cancel") {
-            livePromptEpoch += 1;
-            activeLiveAbort?.abort();
-            await duplexSlot.interrupt("voice_cancel");
-            duplexSlot.setPhase("idle", "voice_cancel");
+            const { flushed } = await flushInterruptPipeline("voice_cancel");
             sendJson(res, 200, {
               ok: true,
               mode,
               fastPath: true,
               cancelled: true,
+              flushed,
               durationMs: Date.now() - startedAt,
               assistantText: "已停止当前任务。",
               toolEvents: [],
@@ -1463,6 +1540,7 @@ export async function createShellServer(
             activeLiveAbort = reqAbort;
             broadcast("ai_task_state", { active: true, mode });
             if (fastIntent) {
+              speculationGate.cancel("routed_non_cua");
               duplexSlot.setPhase("thinking", "fast_intent_started");
               duplexSlot.bindAbortHandler(() => reqAbort.abort());
               const fastResult = await executeFastDesktopIntent(fastIntent, {
@@ -1489,12 +1567,19 @@ export async function createShellServer(
             if (shouldRouteToCuaLoop(promptText)) {
               duplexSlot.setPhase("thinking", "cua_started");
               duplexSlot.bindAbortHandler(() => reqAbort.abort());
+              const specPlan = await speculationGate.consume(promptText, {
+                signal: reqAbort.signal,
+                maxAgeMs: 8000,
+              });
+              const prewarmedWindows = speculationGate.getFreshWindows(5000);
               const cuaRes = await runCuaDesktopLoop(promptText, {
                 gate,
                 runner: handRouter,
                 llmConfig,
                 signal: reqAbort.signal,
                 macroCache: cuaMacroCache,
+                ...(specPlan ? { speculativeStep1: specPlan } : {}),
+                ...(prewarmedWindows ? { prewarmedWindows } : {}),
                 maxSteps: 8,
                 maxRunMs: llmPrefs.channel === "custom" ? 75_000 : 35_000,
               });
@@ -1507,6 +1592,7 @@ export async function createShellServer(
                     : {}),
                   ...(cuaRes.blocked ? { blocked: true } : {}),
                   ...(cuaRes.replayed ? { replayed: true } : {}),
+                  ...(cuaRes.speculativeHit ? { speculativeHit: true } : {}),
                   ...(cuaRes.captureMode ? { captureMode: cuaRes.captureMode } : {}),
                   mode,
                   engine: "cua-loop",
@@ -1520,6 +1606,8 @@ export async function createShellServer(
               }
               return;
             }
+
+            speculationGate.cancel("routed_non_cua");
 
             const key = `${llmConfig.provider}|${llmConfig.baseUrl ?? ""}|${llmConfig.model}|${gate.isFullDesktopControlEnabled()}`;
             if (!warmLiveHarness || warmLiveHarness.key !== key || warmLiveHarness.turnCount >= 16) {
@@ -1721,6 +1809,7 @@ export async function createShellServer(
         stubServer = undefined;
       }
       runManager.dispose();
+      speculationGate.cancel("server_shutdown");
       await disposeWarmLiveHarness();
       disposeDefaultJpegWorker();
       await primaryHarness.dispose();

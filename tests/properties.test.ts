@@ -17,6 +17,7 @@ import {
   CuaMacroCache,
   matchPromptTemplate,
 } from "../src/desktop/macro-cache.ts";
+import { SpeculationGate } from "../src/desktop/speculation-gate.ts";
 import {
   LocalSenseVoiceEngine,
   type LocalAsrStreamEvent,
@@ -946,5 +947,62 @@ describe(`Stage A Property-Based Tests (seed=${SEED})`, () => {
       },
       1601,
     );
+  });
+
+  it("P17 (SpeculationGate): never executes write commands, never leaks secrets, and never hits mismatched prompts", async () => {
+    const READ_ONLY_ALLOWED = new Set(["list-windows", "list-displays", "screenshot"]);
+    const samplePrompts = [
+      "打开QQ聊天窗口",
+      "在记事本输入hello",
+      "点击屏幕中间按钮",
+      "帮我看看桌面",
+      "sk-testsecretkey1234567890",
+      "打开 F:\\新灵犀开发\\源码\\test.ts",
+    ];
+    const llmConfig: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: "http://127.0.0.1:9/v1",
+      model: "offline-pbt",
+      apiKey: "local-no-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+
+    const specGate = new SpeculationGate();
+    const runner: DesktopRunner = {
+      async run(command): Promise<DesktopEnvelope> {
+        assert.ok(READ_ONLY_ALLOWED.has(command), `SpeculationGate attempted forbidden command: ${command}`);
+        if (command === "list-windows") {
+          return { ok: true, command, data: [] };
+        }
+        return { ok: true, command, data: {} };
+      },
+    };
+
+    const rng = createRng((SEED + 1701) >>> 0);
+    for (let i = 0; i < 100; i += 1) {
+      const op = randInt(rng, 0, 3);
+      const text = pick(rng, samplePrompts);
+      if (op === 0) {
+        const res = await specGate.prewarm(text, { runner });
+        if (text.includes("sk-") || text.includes("新灵犀开发")) {
+          assert.equal(res.ok, false);
+          assert.equal(res.blocked, true);
+        }
+      } else if (op === 1) {
+        const res = specGate.startSpeculation(text, { runner, llmConfig, epoch: i, compressJpeg: false, vlmTimeoutMs: 50 });
+        if (text.includes("sk-") || text.includes("新灵犀开发")) {
+          assert.equal(res.started, false);
+          assert.equal(res.reason, "PROTECTED_OR_SECRET_BLOCKED");
+        }
+      } else if (op === 2) {
+        specGate.cancel(pick(rng, ["user_voice_off", "transcript_changed", "user_emergency_stop"]));
+      } else {
+        const plan = await specGate.consume(text + " DIFFERENT");
+        assert.equal(plan, null, "mismatched prompt must never consume a speculative plan");
+      }
+    }
+    specGate.cancel("server_shutdown");
   });
 });

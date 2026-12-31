@@ -12,9 +12,11 @@ import {
 } from "../src/desktop/cua-loop.ts";
 import { PersistentJpegWorker } from "../src/desktop/jpeg-worker.ts";
 import { CuaMacroCache } from "../src/desktop/macro-cache.ts";
+import { SpeculationGate } from "../src/desktop/speculation-gate.ts";
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
 import type { DesktopEnvelope, DesktopRunner } from "../src/gate/types.ts";
 import type { LlmConfig } from "../src/harness/llm-config.ts";
+import { createShellServer } from "../src/shell/server.ts";
 
 const TEST_AUDIT_LOG = "F:\\新灵犀-新起跑\\logs\\test-cua-loop-audit.jsonl";
 
@@ -778,6 +780,205 @@ describe("Single-hop CUA desktop loop", () => {
     } finally {
       worker.dispose();
       assert.equal(worker.isRunning(), false);
+    }
+  });
+
+  it("Scheme A+B: SpeculationGate L1 prewarm is read-only, blocks secrets, and caches list-windows", async () => {
+    const specGate = new SpeculationGate();
+    const calls: string[] = [];
+    const runner: DesktopRunner = {
+      async run(command): Promise<DesktopEnvelope> {
+        calls.push(command);
+        if (command === "list-windows") {
+          return { ok: true, command, data: [{ id: "w-qq", title: "QQ", app_name: "QQ.exe", is_focused: true, minimized: false, bounds: { x: 0, y: 0, width: 900, height: 700 } }] };
+        }
+        throw new Error(`UNEXPECTED_WRITE_CMD:${command}`);
+      },
+    };
+    const r1 = await specGate.prewarm("打开QQ发消息", { runner });
+    assert.equal(r1.ok, true);
+    assert.equal(r1.mentionedApp, "QQ");
+    assert.equal(r1.windowsCached, true);
+    assert.deepEqual(calls, ["list-windows"]);
+
+    // Repeat call within TTL reuses cached windows (0 extra runner calls)
+    const r2 = await specGate.prewarm("打开QQ", { runner });
+    assert.equal(r2.ok, true);
+    assert.deepEqual(calls, ["list-windows"]);
+
+    // Protected path / secret literal blocked cleanly
+    const rSecret = await specGate.prewarm("发送sk-testsecretkey1234567890", { runner });
+    assert.equal(rSecret.ok, false);
+    assert.equal(rSecret.blocked, true);
+    assert.deepEqual(calls, ["list-windows"]);
+  });
+
+  it("Scheme B: SpeculationGate L2 skips unfocused windows, hits ready & in-flight plans, and discards on mismatch/cancel", async () => {
+    const specGate = new SpeculationGate();
+    const tinyPngB64 = makeTinyPng(320, 240).toString("base64");
+    let vlmCalls = 0;
+    let releaseVlm!: () => void;
+    let vlmGatePromise: Promise<void> | null = null;
+    const server = http.createServer((_req, res) => {
+      vlmCalls += 1;
+      const idx = vlmCalls;
+      const send = () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        const content = idx === 1
+          ? JSON.stringify({ action: "click", x: 500, y: 500, reason: "speculated click" })
+          : JSON.stringify({ action: "done", summary: "spec done" });
+        res.end(JSON.stringify({ choices: [{ message: { content } }], usage: { prompt_tokens: 10, completion_tokens: 5, total_tokens: 15 } }));
+      };
+      if (vlmGatePromise) {
+        vlmGatePromise.then(send);
+      } else {
+        send();
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const llmConfig: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-spec",
+      apiKey: "local-no-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+
+    const commandsSeen: string[] = [];
+    let qqFocused = false;
+    const runner: DesktopRunner = {
+      async run(command, args = []): Promise<DesktopEnvelope> {
+        commandsSeen.push(command);
+        if (command === "list-windows") {
+          return {
+            ok: true,
+            command,
+            data: [{ id: "w-qq", title: "QQ", app_name: "QQ.exe", is_focused: qqFocused, minimized: !qqFocused, bounds: { x: 0, y: 0, width: 800, height: 600 } }],
+          };
+        }
+        if (command === "screenshot") {
+          return { ok: true, command, data: { data: tinyPngB64, width: 320, height: 240 } };
+        }
+        if (command === "list-displays") {
+          return { ok: true, command, data: [{ is_primary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }] };
+        }
+        return { ok: true, command, data: { args }, receipt: { command, delivered: true, durationMs: 1, completedAt: new Date().toISOString() } };
+      },
+    };
+
+    try {
+      // 1) Unfocused/minimized mentioned window -> L2 aborts silently without wasting VLM tokens
+      const sUnfocused = specGate.startSpeculation("在QQ点击中间按钮", { runner, llmConfig, epoch: 1, compressJpeg: false });
+      assert.equal(sUnfocused.started, true);
+      const cUnfocused = await specGate.consume("在QQ点击中间按钮");
+      assert.equal(cUnfocused, null);
+      assert.equal(vlmCalls, 0);
+
+      // 2) Focused window -> L2 in-flight hit waits for existing VLM call instead of duplicating it
+      qqFocused = true;
+      specGate.cancel("user_emergency_stop"); // clear cached unfocused window list
+      vlmGatePromise = new Promise<void>((r) => {
+        releaseVlm = r;
+      });
+      const sInFlight = specGate.startSpeculation("在QQ点击中间按钮", { runner, llmConfig, epoch: 2, compressJpeg: false });
+      assert.equal(sInFlight.started, true);
+      const consumePromise = specGate.consume("在QQ点击中间按钮");
+      setTimeout(() => releaseVlm(), 20);
+      const specPlan = await consumePromise;
+      vlmGatePromise = null;
+      assert.ok(specPlan, "in-flight matching speculation must hit");
+      assert.equal(vlmCalls, 1);
+
+      // 3) Feed ready plan into runCuaDesktopLoop -> skips Screenshot #1 & VLM #1, still executes click through gate
+      const clicksBefore = commandsSeen.filter((c) => c === "mouse-click").length;
+      const shotsBefore = commandsSeen.filter((c) => c === "screenshot").length;
+      const res = await runCuaDesktopLoop("在QQ点击中间按钮", {
+        gate: makeGate(),
+        runner,
+        llmConfig,
+        speculativeStep1: specPlan!,
+        compressJpeg: false,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.speculativeHit, true);
+      assert.equal(commandsSeen.filter((c) => c === "mouse-click").length, clicksBefore + 1);
+      // Only step 2 (verification/done) took a screenshot; step 1 skipped screenshot & VLM
+      assert.equal(commandsSeen.filter((c) => c === "screenshot").length, shotsBefore + 1);
+      assert.equal(vlmCalls, 2);
+
+      // 4) Mismatched prompt discards plan with zero side effects
+      specGate.startSpeculation("在QQ点击确认按钮", { runner, llmConfig, epoch: 3, compressJpeg: false });
+      const miss = await specGate.consume("在QQ点击取消按钮");
+      assert.equal(miss, null);
+      assert.ok(specGate.getStats().speculateDiscards >= 1);
+    } finally {
+      specGate.cancel("server_shutdown");
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("Scheme A: POST /api/duplex/interrupt flushes pending approvals, cancels speculation, and returns flushed counts", async () => {
+    const tmpAudit = path.join(process.cwd(), "logs", "test-interrupt-flush-audit.jsonl");
+    const mockRunner: DesktopRunner = {
+      async run(command) {
+        if (command === "list-windows") {
+          return { ok: true, command, data: [] };
+        }
+        return { ok: true, command, receipt: { command, delivered: true, durationMs: 1, completedAt: new Date().toISOString() } };
+      },
+    };
+    const handle = await createShellServer({
+      port: 0,
+      auditLogPath: tmpAudit,
+      runner: mockRunner,
+      fullDesktopControl: false,
+      approvalTimeoutMs: 10_000,
+    });
+    try {
+      // Trigger a pending approval via Tier 2 desktop action (do not await until interrupt fires)
+      const actPromise = fetch(`${handle.url}/api/desktop/act`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ command: "close-app", targetApp: "notepad" }),
+      }).then((r) => r.json());
+
+      // Wait briefly for pending approval to register
+      let hasPending = false;
+      for (let i = 0; i < 20; i += 1) {
+        const st = await fetch(`${handle.url}/api/status`).then((r) => r.json()) as {
+          pendingApprovals?: unknown[];
+          speculation?: { prewarmCount: number };
+        };
+        assert.ok(st.speculation, "/api/status must expose speculation stats");
+        if ((st.pendingApprovals ?? []).length > 0) {
+          hasPending = true;
+          break;
+        }
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      assert.equal(hasPending, true, "expected pending approval before interrupt");
+
+      // Fire unified interrupt flush
+      const intRes = await fetch(`${handle.url}/api/duplex/interrupt`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ reason: "user_voice_off" }),
+      }).then((r) => r.json()) as {
+        ok: boolean;
+        flushed?: { approvalsCleared: number; warmHarnessDisposed: boolean; speculationCancelled: boolean };
+      };
+      assert.equal(intRes.ok, true);
+      assert.equal(intRes.flushed?.approvalsCleared, 1);
+
+      const actRes = await actPromise as { isError?: boolean; details?: { decision?: { allowed?: boolean } }; decision?: { allowed?: boolean } };
+      const allowed = actRes.decision?.allowed ?? actRes.details?.decision?.allowed;
+      assert.equal(allowed === false || actRes.isError === true, true, "pending approval must be rejected by interrupt flush");
+    } finally {
+      await handle.close();
+      fs.rmSync(tmpAudit, { force: true });
     }
   });
 });

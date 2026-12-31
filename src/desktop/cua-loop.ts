@@ -44,12 +44,26 @@ export interface CuaLoopUsage {
   total: number;
 }
 
+export interface SpeculativeStep1Plan {
+  promptNormalized: string;
+  epoch: number;
+  createdAt: number;
+  model: string;
+  captureMode: "window" | "screen";
+  bounds: ScreenBounds;
+  windowId?: string;
+  rawContent: string;
+  vlmMs: number;
+  usage: CuaLoopUsage;
+}
+
 export interface CuaLoopResult {
   ok: boolean;
   aborted?: boolean;
   blocked?: boolean;
   circuitBroken?: boolean;
   replayed?: boolean;
+  speculativeHit?: boolean;
   captureMode?: "window" | "screen";
   model: string;
   assistantText: string;
@@ -75,6 +89,8 @@ export interface CuaLoopOptions {
   windowCapture?: boolean;
   jpegWorker?: PersistentJpegWorker;
   macroCache?: CuaMacroCache;
+  speculativeStep1?: SpeculativeStep1Plan;
+  prewarmedWindows?: { data: unknown; at: number };
   tmpDir?: string;
 }
 
@@ -148,7 +164,7 @@ export function computeWindowCaptureBounds(
   return { x: originX, y: originY, width: iw, height: ih };
 }
 
-function readPngDimensions(buf: Buffer): { width: number; height: number } | null {
+export function readPngDimensions(buf: Buffer): { width: number; height: number } | null {
   if (buf.length < 24) return null;
   if (!buf.subarray(0, 8).equals(PNG_SIGNATURE)) return null;
   const width = buf.readUInt32BE(16);
@@ -157,7 +173,7 @@ function readPngDimensions(buf: Buffer): { width: number; height: number } | nul
   return { width, height };
 }
 
-function parseJsonObject(text: string): Record<string, unknown> | null {
+export function parseJsonObject(text: string): Record<string, unknown> | null {
   const trimmed = text.trim();
   if (!trimmed) return null;
   const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
@@ -213,7 +229,7 @@ function extractAppAliases(appName: string): string[] {
   return [cleaned];
 }
 
-function extractPngFromEnvelope(env: DesktopEnvelope): Buffer | null {
+export function extractPngFromEnvelope(env: DesktopEnvelope): Buffer | null {
   if (!env.ok || !env.data || typeof env.data !== "object") return null;
   const data = env.data as Record<string, unknown>;
   const b64 =
@@ -265,7 +281,7 @@ function isTimeoutError(err: unknown): boolean {
   );
 }
 
-function detectMentionedAppAliases(
+export function detectMentionedAppAliases(
   prompt: string,
 ): { appName: string; aliases: string[] } | null {
   const lower = String(prompt ?? "").toLowerCase();
@@ -301,7 +317,7 @@ function isLingxiOwnWindow(title: string): boolean {
   return /lingxi-island|LINGXI \/\/ MUSE HUB/i.test(title);
 }
 
-interface MatchedWindowInfo {
+export interface MatchedWindowInfo {
   id: string;
   title: string;
   isFocused: boolean;
@@ -309,7 +325,7 @@ interface MatchedWindowInfo {
   bounds?: ScreenBounds;
 }
 
-function findMatchingWindowDetailed(
+export function findMatchingWindowDetailed(
   data: unknown,
   aliases: string[],
 ): MatchedWindowInfo | null {
@@ -341,7 +357,7 @@ function findMatchingWindowDetailed(
   return null;
 }
 
-function findActiveTargetWindow(
+export function findActiveTargetWindow(
   data: unknown,
   preferredAliases: string[],
 ): (MatchedWindowInfo & { bounds: ScreenBounds }) | null {
@@ -377,7 +393,7 @@ function findActiveTargetWindow(
   return null;
 }
 
-async function resolvePrimaryScreenBounds(
+export async function resolvePrimaryScreenBounds(
   runner: DesktopRunner,
   runSignal: AbortSignal,
   fallback?: ScreenBounds,
@@ -651,7 +667,34 @@ function isLocalOrDashScopeUrl(baseUrl: string): boolean {
   }
 }
 
-async function callCuaVisionModel(
+export function buildCuaStepPrompt(
+  prompt: string,
+  steps: CuaStepRecord[],
+  captureMode: "window" | "screen",
+): string {
+  const scopeLine =
+    captureMode === "window"
+      ? "当前画面为目标应用窗口截图（坐标仍按本图左上(0,0)到右下(1000,1000)）。"
+      : "当前画面为全屏截图（坐标按左上(0,0)到右下(1000,1000)）。";
+  return [
+    `任务：${prompt}`,
+    `已执行：\n${formatRecentSteps(steps)}`,
+    `${scopeLine}红十字是上次点击落点。`,
+    "严格只输出1行JSON（不要markdown），仅限以下动作：",
+    '{"action":"launch","app":"notepad","reason":"..."}',
+    '{"action":"click","x":500,"y":500,"reason":"..."}',
+    '{"action":"double_click","x":500,"y":500,"reason":"..."}',
+    '{"action":"type","text":"...","x":500,"y":500,"enter":false,"reason":"..."}',
+    '{"action":"key","key":"ctrl+a","reason":"..."}',
+    '{"action":"wait","ms":800,"reason":"..."}',
+    '{"action":"done","summary":"..."}',
+    "提醒：若目标软件不在画面上，优先用 launch 唤起，不要反复点击桌面或任务栏图标。",
+    "发送消息规范：聊天输入框在窗口最底部（发送按钮正上方空白处），不要点到上方历史消息区或顶部搜索栏；首次输入文字请用 enter:false，下一帧截图亲眼确认文字已出现在底部输入框后，再点击发送按钮或按回车。",
+    "严禁幻觉报done：只有当前最新截图里亲眼看到目标已真正达成（例如聊天记录最底部已出现刚发出的消息气泡），才允许输出 done！若未看到，请根据红十字落点调整坐标重试。",
+  ].join("\n");
+}
+
+export async function callCuaVisionModel(
   llmConfig: LlmConfig,
   imgMime: "image/jpeg" | "image/png",
   base64Img: string,
@@ -941,17 +984,31 @@ export async function runCuaDesktopLoop(
     }
   }
 
+  let freshPrewarmedWinData =
+    options.prewarmedWindows && Date.now() - options.prewarmedWindows.at <= 5000
+      ? options.prewarmedWindows.data
+      : null;
+  let usedSpeculativeStep1 = false;
+
   // Generic pre-loop auto-focus: if the mentioned app is already running in the background or minimized,
   // bring it to the foreground once via HardPermissionGate before screenshot #1 (saves 2-3 VLM steps).
+  // Skip when L2 speculativeStep1 is provided (L2 never speculates on minimized/unfocused windows).
   let activeWindowInfo: (MatchedWindowInfo & { bounds: ScreenBounds }) | null = null;
-  if (mentionedApp) {
+  if (mentionedApp && !options.speculativeStep1) {
     try {
-      const listRes = await runner.run("list-windows", [], { signal: runSignal });
-      if (isUserAbort(signal)) return abortResult();
-      if (isDeadlineExceeded()) return timeoutResult();
-      if (listRes.aborted) return abortResult();
-      if (listRes.ok) {
-        const win = findMatchingWindowDetailed(listRes.data, mentionedApp.aliases);
+      let winData: unknown = null;
+      if (freshPrewarmedWinData !== null) {
+        winData = freshPrewarmedWinData;
+        freshPrewarmedWinData = null;
+      } else {
+        const listRes = await runner.run("list-windows", [], { signal: runSignal });
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
+        if (listRes.aborted) return abortResult();
+        if (listRes.ok) winData = listRes.data;
+      }
+      if (winData !== null) {
+        const win = findMatchingWindowDetailed(winData, mentionedApp.aliases);
         if (win && (!win.isFocused || win.minimized)) {
           const focusOut = await gate.execute(
             {
@@ -1001,156 +1058,167 @@ export async function runCuaDesktopLoop(
     if (isUserAbort(signal)) return abortResult();
     if (isDeadlineExceeded()) return timeoutResult();
 
-    let shotEnv: DesktopEnvelope | null = null;
-    let pngBuf: Buffer | null = null;
-    let stepBounds: ScreenBounds | null = null;
-    let stepCaptureMode: "window" | "screen" = "screen";
-
-    if (options.windowCapture !== false) {
-      if (!activeWindowInfo || shouldRefreshActiveWin) {
-        shouldRefreshActiveWin = false;
-        try {
-          const listRes = await runner.run("list-windows", [], { signal: runSignal });
-          if (isUserAbort(signal)) return abortResult();
-          if (isDeadlineExceeded()) return timeoutResult();
-          if (listRes.ok) {
-            activeWindowInfo = findActiveTargetWindow(listRes.data, lastAppAliases);
-          }
-        } catch {
-          if (isUserAbort(signal)) return abortResult();
-          if (isDeadlineExceeded()) return timeoutResult();
-        }
-      }
-
-      if (activeWindowInfo) {
-        const winShot = await runner.run(
-          "screenshot",
-          ["--window-id", activeWindowInfo.id],
-          { signal: runSignal },
-        );
-        if (isUserAbort(signal)) return abortResult();
-        if (isDeadlineExceeded()) return timeoutResult();
-        if (winShot.aborted) return abortResult();
-        const winPng = extractPngFromEnvelope(winShot);
-        const winDims = winPng ? readPngDimensions(winPng) : null;
-        if (winPng && winDims && winDims.width >= 200 && winDims.height >= 150) {
-          shotEnv = winShot;
-          pngBuf = winPng;
-          stepBounds = computeWindowCaptureBounds(activeWindowInfo.bounds, winDims.width, winDims.height);
-          stepCaptureMode = "window";
-        }
-      }
-    }
-
-    if (!pngBuf) {
-      shotEnv = await runner.run("screenshot", [], { signal: runSignal });
-      if (isUserAbort(signal)) return abortResult();
-      if (isDeadlineExceeded()) return timeoutResult();
-      if (shotEnv.aborted) return abortResult();
-      pngBuf = extractPngFromEnvelope(shotEnv);
-      if (!pngBuf) {
-        return {
-          ok: false,
-          model,
-          assistantText: "截图失败，无法继续看屏操作。",
-          steps,
-          usage,
-          toolEvents,
-          error: shotEnv.error?.code ?? "SCREENSHOT_FAILED",
-        };
-      }
-      if (!cachedScreenBounds) {
-        const dims = readPngDimensions(pngBuf) ?? { width: 1920, height: 1080 };
-        cachedScreenBounds = await resolvePrimaryScreenBounds(
-          runner,
-          runSignal,
-          { x: 0, y: 0, width: dims.width, height: dims.height },
-        );
-        if (isUserAbort(signal)) return abortResult();
-        if (isDeadlineExceeded()) return timeoutResult();
-      }
-      stepBounds = cachedScreenBounds;
-      stepCaptureMode = "screen";
-    }
-
-    lastCaptureMode = stepCaptureMode;
-    const cachedBounds = stepBounds!;
-
-    const crosshairNorm =
-      lastClick && cachedBounds
-        ? {
-            nx: Math.max(0, Math.min(1, (lastClick.x - cachedBounds.x) / Math.max(1, cachedBounds.width))),
-            ny: Math.max(0, Math.min(1, (lastClick.y - cachedBounds.y) / Math.max(1, cachedBounds.height))),
-          }
-        : null;
-
-    let imgBuf = pngBuf;
-    let imgMime: "image/jpeg" | "image/png" = "image/png";
-    if (process.platform === "win32" && options.compressJpeg !== false && pngBuf.length > 20_000) {
-      const worker = options.jpegWorker ?? getDefaultJpegWorker();
-      const compressed = await worker.compress(pngBuf, {
-        maxWidth: 1280,
-        quality: 75,
-        crosshair: crosshairNorm,
-        signal: runSignal,
-        timeoutMs: Math.max(500, Math.min(4000, remainingMs())),
-      });
-      if (isUserAbort(signal)) return abortResult();
-      if (isDeadlineExceeded()) return timeoutResult();
-      imgBuf = compressed.buf;
-      imgMime = compressed.mime;
-    }
-
-    const scopeLine =
-      stepCaptureMode === "window"
-        ? "当前画面为目标应用窗口截图（坐标仍按本图左上(0,0)到右下(1000,1000)）。"
-        : "当前画面为全屏截图（坐标按左上(0,0)到右下(1000,1000)）。";
-    const vlmPrompt = [
-      `任务：${prompt}`,
-      `已执行：\n${formatRecentSteps(steps)}`,
-      `${scopeLine}红十字是上次点击落点。`,
-      "严格只输出1行JSON（不要markdown），仅限以下动作：",
-      '{"action":"launch","app":"notepad","reason":"..."}',
-      '{"action":"click","x":500,"y":500,"reason":"..."}',
-      '{"action":"double_click","x":500,"y":500,"reason":"..."}',
-      '{"action":"type","text":"...","x":500,"y":500,"enter":false,"reason":"..."}',
-      '{"action":"key","key":"ctrl+a","reason":"..."}',
-      '{"action":"wait","ms":800,"reason":"..."}',
-      '{"action":"done","summary":"..."}',
-      "提醒：若目标软件不在画面上，优先用 launch 唤起，不要反复点击桌面或任务栏图标。",
-      "发送消息规范：聊天输入框在窗口最底部（发送按钮正上方空白处），不要点到上方历史消息区或顶部搜索栏；首次输入文字请用 enter:false，下一帧截图亲眼确认文字已出现在底部输入框后，再点击发送按钮或按回车。",
-      "严禁幻觉报done：只有当前最新截图里亲眼看到目标已真正达成（例如聊天记录最底部已出现刚发出的消息气泡），才允许输出 done！若未看到，请根据红十字落点调整坐标重试。",
-    ].join("\n");
-
-    const vlmT0 = Date.now();
+    let cachedBounds: ScreenBounds;
     let rawContent = "";
-    try {
-      const vlmBudgetMs = Math.max(1, Math.min(options.vlmTimeoutMs ?? 25_000, remainingMs()));
-      const vlmOut = await callCuaVisionModel(
-        llmConfig,
-        imgMime,
-        imgBuf.toString("base64"),
-        vlmPrompt,
-        runSignal,
-        vlmBudgetMs,
-      );
-      rawContent = vlmOut.content;
-      if (Number.isFinite(vlmOut.input)) usage.input += vlmOut.input;
-      if (Number.isFinite(vlmOut.output)) usage.output += vlmOut.output;
-      if (Number.isFinite(vlmOut.total)) usage.total += vlmOut.total;
-    } catch (err) {
-      if (isUserAbort(signal)) return abortResult();
-      if (isDeadlineExceeded()) return timeoutResult();
-      const timedOut = isTimeoutError(err);
-      const msg = timedOut ? "VLM_TIMEOUT" : (err instanceof Error ? err.message : String(err));
-      steps.push({ step: stepIdx, action: "vlm", ok: false, error: msg, vlmMs: Date.now() - vlmT0, actionMs: 0 });
-      consecutiveErrors += 1;
-      if (consecutiveErrors >= 2) {
-        return { ok: false, model, assistantText: `视觉模型连续出错：${msg}`, steps, usage, toolEvents, error: msg };
+    let vlmMs = 0;
+
+    if (stepIdx === 1 && options.speculativeStep1) {
+      const spec = options.speculativeStep1;
+      cachedBounds = spec.bounds;
+      lastCaptureMode = spec.captureMode;
+      rawContent = spec.rawContent;
+      vlmMs = spec.vlmMs;
+      if (Number.isFinite(spec.usage.input)) usage.input += spec.usage.input;
+      if (Number.isFinite(spec.usage.output)) usage.output += spec.usage.output;
+      if (Number.isFinite(spec.usage.total)) usage.total += spec.usage.total;
+      usedSpeculativeStep1 = true;
+    } else {
+      let shotEnv: DesktopEnvelope | null = null;
+      let pngBuf: Buffer | null = null;
+      let stepBounds: ScreenBounds | null = null;
+      let stepCaptureMode: "window" | "screen" = "screen";
+
+      if (options.windowCapture !== false) {
+        if (!activeWindowInfo || shouldRefreshActiveWin) {
+          shouldRefreshActiveWin = false;
+          try {
+            if (freshPrewarmedWinData !== null) {
+              activeWindowInfo = findActiveTargetWindow(freshPrewarmedWinData, lastAppAliases);
+              freshPrewarmedWinData = null;
+            } else {
+              const listRes = await runner.run("list-windows", [], { signal: runSignal });
+              if (isUserAbort(signal)) return abortResult();
+              if (isDeadlineExceeded()) return timeoutResult();
+              if (listRes.ok) {
+                activeWindowInfo = findActiveTargetWindow(listRes.data, lastAppAliases);
+              }
+            }
+          } catch {
+            if (isUserAbort(signal)) return abortResult();
+            if (isDeadlineExceeded()) return timeoutResult();
+          }
+        }
+
+        if (activeWindowInfo) {
+          const winShot = await runner.run(
+            "screenshot",
+            ["--window-id", activeWindowInfo.id],
+            { signal: runSignal },
+          );
+          if (isUserAbort(signal)) return abortResult();
+          if (isDeadlineExceeded()) return timeoutResult();
+          if (winShot.aborted) return abortResult();
+          const winPng = extractPngFromEnvelope(winShot);
+          const winDims = winPng ? readPngDimensions(winPng) : null;
+          if (winPng && winDims && winDims.width >= 200 && winDims.height >= 150) {
+            shotEnv = winShot;
+            pngBuf = winPng;
+            stepBounds = computeWindowCaptureBounds(activeWindowInfo.bounds, winDims.width, winDims.height);
+            stepCaptureMode = "window";
+          }
+        }
       }
-      continue;
+
+      if (!pngBuf) {
+        shotEnv = await runner.run("screenshot", [], { signal: runSignal });
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
+        if (shotEnv.aborted) return abortResult();
+        pngBuf = extractPngFromEnvelope(shotEnv);
+        if (!pngBuf) {
+          return {
+            ok: false,
+            ...(usedSpeculativeStep1 ? { speculativeHit: true } : {}),
+            model,
+            assistantText: "截图失败，无法继续看屏操作。",
+            steps,
+            usage,
+            toolEvents,
+            error: shotEnv.error?.code ?? "SCREENSHOT_FAILED",
+          };
+        }
+        if (!cachedScreenBounds) {
+          const dims = readPngDimensions(pngBuf) ?? { width: 1920, height: 1080 };
+          cachedScreenBounds = await resolvePrimaryScreenBounds(
+            runner,
+            runSignal,
+            { x: 0, y: 0, width: dims.width, height: dims.height },
+          );
+          if (isUserAbort(signal)) return abortResult();
+          if (isDeadlineExceeded()) return timeoutResult();
+        }
+        stepBounds = cachedScreenBounds;
+        stepCaptureMode = "screen";
+      }
+
+      lastCaptureMode = stepCaptureMode;
+      cachedBounds = stepBounds!;
+
+      const crosshairNorm =
+        lastClick && cachedBounds
+          ? {
+              nx: Math.max(0, Math.min(1, (lastClick.x - cachedBounds.x) / Math.max(1, cachedBounds.width))),
+              ny: Math.max(0, Math.min(1, (lastClick.y - cachedBounds.y) / Math.max(1, cachedBounds.height))),
+            }
+          : null;
+
+      let imgBuf = pngBuf;
+      let imgMime: "image/jpeg" | "image/png" = "image/png";
+      if (process.platform === "win32" && options.compressJpeg !== false && pngBuf.length > 20_000) {
+        const worker = options.jpegWorker ?? getDefaultJpegWorker();
+        const compressed = await worker.compress(pngBuf, {
+          maxWidth: 1280,
+          quality: 75,
+          crosshair: crosshairNorm,
+          signal: runSignal,
+          timeoutMs: Math.max(500, Math.min(4000, remainingMs())),
+        });
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
+        imgBuf = compressed.buf;
+        imgMime = compressed.mime;
+      }
+
+      const vlmPrompt = buildCuaStepPrompt(prompt, steps, stepCaptureMode);
+
+      const vlmT0 = Date.now();
+      try {
+        const vlmBudgetMs = Math.max(1, Math.min(options.vlmTimeoutMs ?? 25_000, remainingMs()));
+        const vlmOut = await callCuaVisionModel(
+          llmConfig,
+          imgMime,
+          imgBuf.toString("base64"),
+          vlmPrompt,
+          runSignal,
+          vlmBudgetMs,
+        );
+        rawContent = vlmOut.content;
+        if (Number.isFinite(vlmOut.input)) usage.input += vlmOut.input;
+        if (Number.isFinite(vlmOut.output)) usage.output += vlmOut.output;
+        if (Number.isFinite(vlmOut.total)) usage.total += vlmOut.total;
+      } catch (err) {
+        if (isUserAbort(signal)) return abortResult();
+        if (isDeadlineExceeded()) return timeoutResult();
+        const timedOut = isTimeoutError(err);
+        const msg = timedOut ? "VLM_TIMEOUT" : (err instanceof Error ? err.message : String(err));
+        steps.push({ step: stepIdx, action: "vlm", ok: false, error: msg, vlmMs: Date.now() - vlmT0, actionMs: 0 });
+        consecutiveErrors += 1;
+        if (consecutiveErrors >= 2) {
+          return {
+            ok: false,
+            ...(usedSpeculativeStep1 ? { speculativeHit: true } : {}),
+            model,
+            assistantText: `视觉模型连续出错：${msg}`,
+            steps,
+            usage,
+            toolEvents,
+            error: msg,
+          };
+        }
+        continue;
+      }
+      vlmMs = Date.now() - vlmT0;
     }
-    const vlmMs = Date.now() - vlmT0;
 
     if (isUserAbort(signal)) return abortResult();
     if (isDeadlineExceeded()) return timeoutResult();
@@ -1189,6 +1257,7 @@ export async function runCuaDesktopLoop(
       }
       return {
         ok: true,
+        ...(usedSpeculativeStep1 ? { speculativeHit: true } : {}),
         captureMode: lastCaptureMode,
         model,
         assistantText: summary,
@@ -1324,7 +1393,7 @@ export async function runCuaDesktopLoop(
         lastClick = { x: px, y: py };
         const rx = Math.max(0, Math.min(1, (px - cachedBounds.x) / Math.max(1, cachedBounds.width - 1)));
         const ry = Math.max(0, Math.min(1, (py - cachedBounds.y) / Math.max(1, cachedBounds.height - 1)));
-        recordedMacroSteps.push({ action, rx, ry, coordSpace: stepCaptureMode });
+        recordedMacroSteps.push({ action, rx, ry, coordSpace: lastCaptureMode });
       } else {
         hadAnyStepError = true;
       }
@@ -1443,7 +1512,7 @@ export async function runCuaDesktopLoop(
         if (px !== undefined && py !== undefined) {
           recStep.rx = Math.max(0, Math.min(1, (px - cachedBounds.x) / Math.max(1, cachedBounds.width - 1)));
           recStep.ry = Math.max(0, Math.min(1, (py - cachedBounds.y) / Math.max(1, cachedBounds.height - 1)));
-          recStep.coordSpace = stepCaptureMode;
+          recStep.coordSpace = lastCaptureMode;
         }
         recordedMacroSteps.push(recStep);
       } else {

@@ -33,6 +33,7 @@ const settingModelSelect = document.getElementById("setting-model-select");
 const btnSettingMode = document.getElementById("btn-setting-mode");
 const btnToggleDesktopControl = document.getElementById("btn-toggle-desktop-control");
 const btnToggleAlwaysListen = document.getElementById("btn-toggle-always-listen");
+const btnTogglePreemptive = document.getElementById("btn-toggle-preemptive");
 const btnToggleAutohide = document.getElementById("btn-toggle-autohide");
 const settingShellMode = document.getElementById("setting-shell-mode");
 
@@ -67,6 +68,7 @@ let llmConfigured = false;
 let isPinned = true;
 let workMode = loadPref("lingxi.workMode", "silent") === "chat" ? "chat" : "silent";
 let alwaysListenEnabled = loadPref("lingxi.alwaysListen", "true") === "true";
+let preemptiveEnabled = loadPref("lingxi.preemptive", "true") === "true";
 let autoHideEnabled = loadPref("lingxi.autoHide", "false") === "true";
 let lastAdapters = [];
 let pendingConfirm = null; // { kind: "dispatch" | "approval", id: string }
@@ -74,6 +76,7 @@ let confirmTarget = "drawer"; // "bubble" | "drawer"
 
 // Offline ASR (SenseVoice-Small + Silero VAD) & 7x24 continuous silent standby state
 const AUTO_EXEC_DELAY_MS = 2500;
+const PREEMPTIVE_SPECULATE_DELAY_MS = 800;
 let voiceActive = false;
 let userSpeaking = false;
 let voiceEpoch = 0;
@@ -87,6 +90,10 @@ let voicePreReadyQueue = [];
 let voiceFinalSegments = [];
 let voicePartialText = "";
 let voiceAutoExecTimer = null;
+let voiceSpeculateTimer = null;
+let lastPrewarmAt = 0;
+let lastPrewarmText = "";
+let activeSpeculateText = "";
 let subtitleHideTimer = null;
 let autoHideTimer = null;
 let lastEscAt = 0;
@@ -276,6 +283,65 @@ function applyAlwaysListen(enabled, { startNow = false } = {}) {
     startVoiceRecording({ silentStart: true });
   } else if (!alwaysListenEnabled && voiceActive) {
     stopVoiceRecording({ keepSubtitle: false });
+  }
+}
+
+function applyPreemptive(enabled) {
+  preemptiveEnabled = Boolean(enabled);
+  savePref("lingxi.preemptive", preemptiveEnabled);
+  if (btnTogglePreemptive) {
+    btnTogglePreemptive.setAttribute("aria-pressed", String(preemptiveEnabled));
+    btnTogglePreemptive.textContent = preemptiveEnabled ? "已开启" : "仅 L1 预热";
+  }
+  if (!preemptiveEnabled) {
+    cancelSpeculation("preemptive_disabled");
+  }
+}
+
+function triggerL1Prewarm(text) {
+  const clean = String(text ?? "").trim();
+  if (clean.length < 2 || promptInFlight || Date.now() < takeoverCooldownUntil) return;
+  const now = Date.now();
+  if (clean === lastPrewarmText && now - lastPrewarmAt < 4000) return;
+  if (now - lastPrewarmAt < 1500 && clean.length - lastPrewarmText.length < 4) return;
+  lastPrewarmAt = now;
+  lastPrewarmText = clean;
+  fetch("/api/cua/prewarm", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ text: clean }),
+  }).catch(() => {});
+}
+
+function triggerL2Speculation(text) {
+  const clean = String(text ?? "").trim();
+  if (
+    !preemptiveEnabled ||
+    promptInFlight ||
+    Date.now() < takeoverCooldownUntil ||
+    clean.length < 4 ||
+    VOICE_STOP_RE.test(clean)
+  ) {
+    return;
+  }
+  activeSpeculateText = clean;
+  fetch("/api/cua/speculate", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ prompt: clean }),
+  }).catch(() => {});
+}
+
+function cancelSpeculation(reason = "client_cancel") {
+  clearTimeout(voiceSpeculateTimer);
+  voiceSpeculateTimer = null;
+  if (activeSpeculateText) {
+    activeSpeculateText = "";
+    fetch("/api/cua/speculate/cancel", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ reason }),
+    }).catch(() => {});
   }
 }
 
@@ -759,6 +825,12 @@ function connectSse() {
     }
   });
 
+  es.addEventListener("approvals_cleared", () => {
+    if (pendingConfirm?.kind === "approval") {
+      hideConfirmCard();
+    }
+  });
+
   es.addEventListener("duplex_event", (ev) => {
     if (workMode === "silent") return;
     try {
@@ -819,6 +891,8 @@ function stopVoiceRecording({ keepSubtitle = false } = {}) {
   voicePreReadyQueue = [];
   clearTimeout(voiceAutoExecTimer);
   voiceAutoExecTimer = null;
+  clearTimeout(voiceSpeculateTimer);
+  voiceSpeculateTimer = null;
   setMicVisualActive(false);
 
   if (voiceMicNode) {
@@ -873,6 +947,8 @@ function stopVoiceRecording({ keepSubtitle = false } = {}) {
 async function commitVoiceTranscript({ stopMic = false } = {}) {
   clearTimeout(voiceAutoExecTimer);
   voiceAutoExecTimer = null;
+  clearTimeout(voiceSpeculateTimer);
+  voiceSpeculateTimer = null;
   const text = getCombinedTranscript();
   voiceFinalSegments = [];
   voicePartialText = "";
@@ -882,39 +958,49 @@ async function commitVoiceTranscript({ stopMic = false } = {}) {
     stopVoiceRecording({ keepSubtitle: false });
   }
   if (!text) {
+    cancelSpeculation("empty_transcript");
     if (workMode === "chat") {
       setState(returnToState === "drawer" ? "drawer" : "idle");
     }
     return;
   }
   if (VOICE_STOP_RE.test(text)) {
-    await emergencyStop();
+    cancelSpeculation("voice_stop_word");
+    await emergencyStop("voice_stop_word");
     return;
   }
   const now = Date.now();
   // Yield silently right after user moved the mouse to take over control
   if (now < takeoverCooldownUntil) {
+    cancelSpeculation("takeover_cooldown");
     return;
   }
   // Do NOT let ambient speech abort or restart an already-running desktop task
   if (promptInFlight) {
+    cancelSpeculation("prompt_in_flight");
     return;
   }
   // Deduplicate identical repeated voice transcripts within 10s
   if (text === lastVoiceSubmittedText && now - lastVoiceSubmittedAt < VOICE_DEDUP_WINDOW_MS) {
+    cancelSpeculation("duplicate_voice_prompt");
     return;
   }
   lastVoiceSubmittedText = text;
   lastVoiceSubmittedAt = now;
+  // Clear client speculation tracker so server consumes the in-flight/ready plan without cancel
+  activeSpeculateText = "";
   // Keep mic armed in 7x24 silent standby across commands
   await submitPrompt(text, { fromVoice: true });
 }
 
 function scheduleVoiceAutoExec() {
   clearTimeout(voiceAutoExecTimer);
+  clearTimeout(voiceSpeculateTimer);
+  voiceSpeculateTimer = null;
   if (userSpeaking) return;
   const text = getCombinedTranscript();
   if (!text) {
+    cancelSpeculation("empty_transcript");
     pushSubtitle({ visible: false });
     return;
   }
@@ -927,6 +1013,18 @@ function scheduleVoiceAutoExec() {
   if (workMode === "chat") {
     if (activeStatusEl) activeStatusEl.textContent = text;
     if (activeSubEl) activeSubEl.textContent = "停顿 2.5 秒后自动执行（继续说话自动续听）";
+  }
+  if (
+    preemptiveEnabled &&
+    !promptInFlight &&
+    Date.now() >= takeoverCooldownUntil &&
+    !VOICE_STOP_RE.test(text) &&
+    text.length >= 4
+  ) {
+    voiceSpeculateTimer = setTimeout(() => {
+      voiceSpeculateTimer = null;
+      triggerL2Speculation(text);
+    }, PREEMPTIVE_SPECULATE_DELAY_MS);
   }
   voiceAutoExecTimer = setTimeout(() => {
     commitVoiceTranscript({ stopMic: false });
@@ -1001,6 +1099,7 @@ async function startVoiceRecording({ silentStart = false } = {}) {
         userSpeaking = true;
         clearTimeout(voiceAutoExecTimer);
         voiceAutoExecTimer = null;
+        cancelSpeculation("user_resumed_speaking");
         clearTimeout(subtitleHideTimer);
         const cur = getCombinedTranscript();
         pushSubtitle({
@@ -1017,6 +1116,10 @@ async function startVoiceRecording({ silentStart = false } = {}) {
         }
         const combined = getCombinedTranscript();
         if (combined) {
+          if (activeSpeculateText && combined !== activeSpeculateText) {
+            cancelSpeculation("transcript_changed");
+          }
+          triggerL1Prewarm(combined);
           clearTimeout(subtitleHideTimer);
           pushSubtitle({
             visible: true,
@@ -1109,13 +1212,21 @@ async function startVoiceRecording({ silentStart = false } = {}) {
 
 function toggleVoiceRecording() {
   if (voiceActive) {
-    const text = getCombinedTranscript();
-    if (text) {
-      commitVoiceTranscript({ stopMic: true });
+    // Turning off voice = immediate cancel & discard draft (never submit unfinished text)
+    clearTimeout(voiceAutoExecTimer);
+    voiceAutoExecTimer = null;
+    clearTimeout(voiceSpeculateTimer);
+    voiceSpeculateTimer = null;
+    voiceFinalSegments = [];
+    voicePartialText = "";
+    cancelSpeculation("user_voice_off");
+
+    if (promptInFlight || activePromptController || pendingConfirm || currentState === "active") {
+      emergencyStop("user_voice_off");
     } else {
       stopVoiceRecording({ keepSubtitle: false });
       if (workMode === "silent") {
-        pushSubtitle({ visible: true, phase: "idle", text: "已关闭静默收音" });
+        pushSubtitle({ visible: true, phase: "idle", text: "已关闭语音" });
         hideSubtitleAfter(1000);
       } else {
         setState(returnToState === "drawer" ? "drawer" : "idle");
@@ -1126,10 +1237,19 @@ function toggleVoiceRecording() {
   }
 }
 
-async function emergencyStop() {
-  const hadWork = Boolean(voiceActive || promptInFlight || activePromptController || currentState === "active");
+async function emergencyStop(reason = "user_emergency_stop") {
+  const stopReason = typeof reason === "string" ? reason : "user_emergency_stop";
+  const hadWork = Boolean(
+    voiceActive || promptInFlight || activePromptController || pendingConfirm || currentState === "active",
+  );
   voiceFinalSegments = [];
   voicePartialText = "";
+  lastVoiceSubmittedText = "";
+  lastVoiceSubmittedAt = 0;
+  cancelSpeculation(stopReason);
+  if (pendingConfirm) {
+    hideConfirmCard();
+  }
   if (activePromptController) {
     try {
       activePromptController.abort();
@@ -1144,7 +1264,7 @@ async function emergencyStop() {
     await fetch("/api/duplex/interrupt", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ reason: "user_emergency_stop" }),
+      body: JSON.stringify({ reason: stopReason }),
     });
   } catch {
     // Ignore
@@ -1414,6 +1534,15 @@ btnToggleAlwaysListen?.addEventListener("click", () => {
     alwaysListenEnabled
       ? "已开启常驻静默收音（开口即说，停顿 2.5s 自动执行）"
       : "已关闭常驻静默收音（按 Alt+Space 手动开关）",
+  );
+});
+
+btnTogglePreemptive?.addEventListener("click", () => {
+  applyPreemptive(!preemptiveEnabled);
+  showToast(
+    preemptiveEnabled
+      ? "已开启说话提前预判 (L2)（停顿 0.8s 先算不动手）"
+      : "已切换为仅 L1 静默预热（0 额外 Token）",
   );
 });
 
@@ -1765,6 +1894,10 @@ if (nativeApi) {
       voiceAutoExecTimer = null;
       voiceFinalSegments = [];
       voicePartialText = "";
+      cancelSpeculation("user_mouse_takeover");
+      if (pendingConfirm) {
+        hideConfirmCard();
+      }
       takeoverCooldownUntil = Date.now() + 5000;
       if (activePromptController) {
         try {
@@ -1810,6 +1943,7 @@ if (nativeApi) {
 // Initial hydration
 applyWorkMode(workMode);
 applyAlwaysListen(alwaysListenEnabled);
+applyPreemptive(preemptiveEnabled);
 applyAutoHide(autoHideEnabled);
 fetchStatus();
 fetchTheme();

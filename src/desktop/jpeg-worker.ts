@@ -103,6 +103,21 @@ export class PersistentJpegWorker {
     return this.child !== null && !this.child.killed && this.child.exitCode === null;
   }
 
+  warmUp(): boolean {
+    if (process.platform !== "win32" || this.disposed) return false;
+    if (this.isRunning()) {
+      this.scheduleIdleShutdown();
+      return true;
+    }
+    try {
+      this.ensureChild();
+      this.scheduleIdleShutdown();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private clearIdleTimer(): void {
     if (this.idleTimer) {
       clearTimeout(this.idleTimer);
