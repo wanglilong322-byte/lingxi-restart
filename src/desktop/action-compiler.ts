@@ -50,6 +50,7 @@ export const REF_TARGETED_COMMANDS: ReadonlySet<string> = new Set([
 
 export const COORDINATE_COMMANDS: ReadonlySet<string> = new Set([
   "click",
+  "double-click",
   "mouse-click",
   "mouse-move",
   "hover",
@@ -249,7 +250,8 @@ export function normalizeDesktopIntent(
       Number.isFinite(req.y);
 
     if (hasStructCoords) {
-      if (command === "click") {
+      const wasDoubleClick = command === "double-click";
+      if (command === "click" || wasDoubleClick) {
         command = "mouse-click";
       }
       // Strip any conflicting --x/--y/--xy flags before appending structured coords
@@ -266,13 +268,25 @@ export function normalizeDesktopIntent(
         cleaned.push(args[i]);
       }
       args = [...cleaned, ...formatXyArgs(req.x!, req.y!)];
+      if (wasDoubleClick && !hasFlag(args, "--count")) {
+        args.push("--count", "2");
+      }
     } else if (!hasFlag(args, "--xy")) {
       const extracted = extractCoordinateArgs(args);
       if (extracted.found && extracted.x !== undefined && extracted.y !== undefined) {
-        if (command === "click") {
+        const wasDoubleClick = command === "double-click";
+        if (command === "click" || wasDoubleClick) {
           command = "mouse-click";
         }
         args = [...extracted.remaining, ...formatXyArgs(extracted.x, extracted.y)];
+        if (wasDoubleClick && !hasFlag(args, "--count")) {
+          args.push("--count", "2");
+        }
+      }
+    } else if (command === "double-click") {
+      command = "mouse-click";
+      if (!hasFlag(args, "--count")) {
+        args.push("--count", "2");
       }
     }
   }

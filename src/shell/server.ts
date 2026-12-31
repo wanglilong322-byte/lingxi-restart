@@ -5,8 +5,8 @@ import path from "node:path";
 import { WebSocketServer } from "ws";
 import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
+import { runCuaDesktopLoop, shouldRouteToCuaLoop } from "../desktop/cua-loop.ts";
 import { executeFastDesktopIntent, parseFastDesktopIntent } from "../desktop/fast-intent.ts";
-import { VisualGroundingSession } from "../desktop/visual-grounding.ts";
 import { LocalSenseVoiceEngine } from "../duplex/local-asr.ts";
 import {
   QwenOmniRealtimeSession,
@@ -434,7 +434,6 @@ export async function createShellServer(
     }
     return loaded.config;
   };
-  const visualSession = new VisualGroundingSession();
   const localAsrEngine = new LocalSenseVoiceEngine(
     options.modelsDir ?? path.join(projectRoot, "models"),
   );
@@ -539,12 +538,10 @@ export async function createShellServer(
   });
 
   const buildDesktopPolicyPrompt = (): string => {
-    const antiLoopRule =
-      "打开桌面软件直接调用 desktop_act(command='launch', args=['应用名'])（已自动解析 Windows 桌面/开始菜单快捷方式、中文应用名并可唤醒托盘窗口）；调用后只需 list-windows 一次核验。如果用户只要求打开/启动某个软件，launch 成功或窗口已出现即可直接结束回复，严禁擅自截图或点击软件内的登录按钮、广告或弹窗。严禁盲目逐个 snapshot 无关窗口！若应用未找到或打开失败，最多重试一次或直接简短向用户说明原因，绝不反复轮询桌面其他软件。";
     if (gate.isFullDesktopControlEnabled()) {
-      return `已开通全局桌面操控总授权，可直接对任意桌面窗口/应用执行 desktop_observe 和 desktop_act（含 launch、close-app、Alt+F4、click、double-click、right-click、type、set-value、press、scroll、focus-window、drag、mouse-click、screenshot、clipboard-set 等，物理键鼠操作可带 --headed），不要再要求用户手动添加窗口白名单；仅涉及密钥/密码、删除文档/文件（Delete/Shift+Delete）或高危系统命令（cmd/powershell/regedit/shutdown 等）才需二次确认。${antiLoopRule}`;
+      return "已开通全局桌面操控总授权，可直接对任意窗口执行 desktop_observe 和 desktop_act；仅涉及密钥/密码、删除文件或高危系统命令才需二次确认。";
     }
-    return `打开桌面应用请使用 desktop_act(command='launch', args=['应用名'])，普通应用默认放行；其他常规动作按白名单校验；高危命令（如 close-app）需本地弹窗确认，若返回 blocked=true 如实说明已拦截。${antiLoopRule}`;
+    return "常规桌面操作按白名单校验；高危命令需本地弹窗确认，若返回 blocked=true 如实说明已拦截。";
   };
 
   const duplexSlot = new DuplexSlot({
@@ -628,17 +625,13 @@ export async function createShellServer(
     runner: handRouter,
     projectRoot,
     getLlmConfig: resolveEffectiveLlmConfig,
-    visualSession,
     resultTools,
     memorySlot,
   });
 
   const systemPrompt = [
     "你是灵犀（Lingxi），极速静默桌面助手。",
-    "提速规则：连续步骤优先用 desktop_batch 一次合并执行（如 [launch, wait 400ms, list-windows] 或 [press ctrl+a, press backspace]），避免一步一往返。",
-    "双通道定位：原生软件（记事本/设置）走 UIA（list-windows/snapshot/click/type）；Electron/自绘软件（QQ/微信/PS）或 UIA 失败时走视觉闭环（desktop_screen_locate → desktop_type_at → desktop_visual_verify，聊天软件严禁误填顶部搜索栏）。",
-    "按键（press --headed）传 targetWindow 会自动前置聚焦窗口。看板外部助手（antigravity/codex）支持经 board_dispatch_preview 弹出原文预览窗由用户确认后启动（隔离 git worktree 或只读模式）；严禁谎称未经用户确认的任务已在后台运行；任务进入 review 后可调用 board_inspect_run 只读验收并汇报结果。",
-    "desktop_act / desktop_batch 优先传结构化字段（x/y 坐标、windowId、key、targetRef、text），底层自动补齐 --headed/--force/--xy/--stdin；无 @ref 文本输入请直接用 desktop_type_at。",
+    "看板外部助手（antigravity/codex）支持经 board_dispatch_preview 弹出原文预览窗由用户确认后启动（隔离 git worktree 或只读模式）；严禁谎称未经用户确认的任务已在后台运行；任务进入 review 后可调用 board_inspect_run 只读验收并汇报结果。",
     ...(resultToolNames.length > 0 ? [`扩展工具: ${resultToolNames.join(", ")}。`] : []),
     "回复极简（≤1句），直接报结果。",
   ].join("\n");
@@ -1336,6 +1329,38 @@ export async function createShellServer(
               return;
             }
 
+            if (shouldRouteToCuaLoop(promptText)) {
+              duplexSlot.setPhase("thinking", "cua_started");
+              duplexSlot.bindAbortHandler(() => reqAbort.abort());
+              const cuaRes = await runCuaDesktopLoop(promptText, {
+                gate,
+                runner: handRouter,
+                llmConfig,
+                signal: reqAbort.signal,
+                maxSteps: 8,
+                maxRunMs: 35_000,
+              });
+              duplexSlot.setPhase("idle", "cua_finished");
+              if (!res.writableEnded) {
+                sendJson(res, 200, {
+                  ok: cuaRes.ok && !cuaRes.aborted && myEpoch === livePromptEpoch,
+                  ...(cuaRes.aborted || myEpoch !== livePromptEpoch
+                    ? { aborted: true, error: "ABORTED" }
+                    : {}),
+                  ...(cuaRes.blocked ? { blocked: true } : {}),
+                  mode,
+                  engine: "cua-loop",
+                  model: cuaRes.model,
+                  durationMs: Date.now() - startedAt,
+                  usage: cuaRes.usage,
+                  steps: cuaRes.steps,
+                  assistantText: cuaRes.assistantText,
+                  toolEvents: cuaRes.toolEvents,
+                });
+              }
+              return;
+            }
+
             const key = `${llmConfig.provider}|${llmConfig.baseUrl ?? ""}|${llmConfig.model}|${gate.isFullDesktopControlEnabled()}`;
             if (!warmLiveHarness || warmLiveHarness.key !== key || warmLiveHarness.turnCount >= 16) {
               await disposeWarmLiveHarness();
@@ -1345,7 +1370,6 @@ export async function createShellServer(
                 projectRoot,
                 llmConfig,
                 getLlmConfig: () => llmConfig,
-                visualSession,
                 systemPrompt: `${systemPrompt}\n${buildDesktopPolicyPrompt()}`,
                 resultTools,
                 memorySlot,
@@ -1363,16 +1387,18 @@ export async function createShellServer(
             });
             const result = await active.prompt(promptText, { signal: reqAbort.signal });
             duplexSlot.setPhase("idle", "prompt_finished");
+            const wasAborted = Boolean(result.aborted || myEpoch !== livePromptEpoch);
+            if (wasAborted) {
+              await disposeWarmLiveHarness();
+            }
             if (!res.writableEnded) {
               sendJson(res, 200, {
-                ok: !result.aborted && myEpoch === livePromptEpoch,
-                ...(result.aborted || myEpoch !== livePromptEpoch
-                  ? { aborted: true, error: "ABORTED" }
-                  : {}),
+                ok: !wasAborted,
+                ...(wasAborted ? { aborted: true, error: "ABORTED" } : {}),
                 mode,
                 model: llmConfig.model,
-                warmSession: warmLiveHarness.turnCount > 1,
-                turnIndex: warmLiveHarness.turnCount,
+                warmSession: !wasAborted && warmLiveHarness !== null && warmLiveHarness.turnCount > 1,
+                turnIndex: warmLiveHarness?.turnCount ?? 0,
                 durationMs: Date.now() - startedAt,
                 ...(result.usage ? { usage: result.usage } : {}),
                 assistantText: result.assistantText,
@@ -1400,7 +1426,6 @@ export async function createShellServer(
           projectRoot,
           llmConfig,
           getLlmConfig: () => llmConfig,
-          visualSession,
           systemPrompt: `${systemPrompt}\n${buildDesktopPolicyPrompt()}`,
           resultTools,
           memorySlot,

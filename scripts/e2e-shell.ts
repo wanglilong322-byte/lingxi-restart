@@ -250,10 +250,6 @@ async function main(): Promise<void> {
     assert.deepEqual(statusJson.activeTools, [
       "desktop_observe",
       "desktop_act",
-      "desktop_screen_locate",
-      "desktop_type_at",
-      "desktop_visual_verify",
-      "desktop_batch",
       "board_list",
       "board_create_task",
       "board_update_task",

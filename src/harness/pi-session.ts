@@ -11,7 +11,6 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { HardPermissionGate } from "../gate/hard-gate.ts";
 import type { DesktopRunner } from "../gate/types.ts";
-import type { VisualGroundingSession } from "../desktop/visual-grounding.ts";
 import type { HabitMemorySlot } from "../slots/memory.ts";
 import type { ResultToolPlugin } from "../slots/tools.ts";
 import { createConfiguredModelRuntime, type LlmConfig } from "./llm-config.ts";
@@ -51,7 +50,6 @@ export interface LingxiHarnessOptions {
   projectRoot?: string;
   llmConfig?: LlmConfig;
   getLlmConfig?: () => LlmConfig | null;
-  visualSession?: VisualGroundingSession;
   systemPrompt?: string;
   resultTools?: ResultToolPlugin[];
   memorySlot?: HabitMemorySlot;
@@ -139,7 +137,6 @@ export async function createLingxiHarness(
         getLlmConfig: options.getLlmConfig ?? (options.llmConfig ? () => options.llmConfig ?? null : undefined),
         getRunSignal: () => activeRunController?.signal,
         getRunGuard: () => activeRunGuard,
-        visualSession: options.visualSession,
         resultTools: options.resultTools,
         onToolRegistered: (name: string, toolDef: ToolDefinition<any, any, any>) => {
           registeredTools.set(name, toolDef);

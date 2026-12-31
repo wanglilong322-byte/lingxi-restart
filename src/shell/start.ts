@@ -2,7 +2,11 @@ import { createShellServer } from "./server.ts";
 import { loadLlmConfig } from "../harness/llm-config.ts";
 
 const port = Number(process.env.PORT || 18765);
-const server = await createShellServer({ host: "127.0.0.1", port, enableAiCursorOverlay: true });
+const server = await createShellServer({
+  host: "127.0.0.1",
+  port,
+  enableAiCursorOverlay: process.env.LINGXI_AI_CURSOR === "1",
+});
 const llm = loadLlmConfig();
 
 console.log(

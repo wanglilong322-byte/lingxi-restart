@@ -470,8 +470,10 @@ export class AgentDesktopClient implements DesktopRunner {
           "0.5",
           "--accent",
           "#38BDF8",
+          "--no-ripple",
+          "--no-highlight",
           "--travel-ms",
-          "50,150",
+          "30,80",
         ]);
       } catch {
         // non-fatal: continue without overlay if unsupported

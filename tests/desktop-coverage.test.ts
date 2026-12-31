@@ -1,8 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import http from "node:http";
 import path from "node:path";
-import zlib from "node:zlib";
 import { after, describe, it } from "node:test";
 import type { ExtensionAPI, ToolDefinition } from "@earendil-works/pi-coding-agent";
 import {
@@ -20,60 +18,15 @@ import {
   parseFastDesktopIntent,
 } from "../src/desktop/fast-intent.ts";
 import {
-  annotateCrosshairOnPng,
-  VisualGroundingSession,
-} from "../src/desktop/visual-grounding.ts";
-import {
   launchResolvedWindowsTarget,
   resolveWindowsAppTarget,
 } from "../src/desktop/win-app-launch.ts";
 import { HardPermissionGate } from "../src/gate/hard-gate.ts";
-import type { DesktopEnvelope, DesktopRunOptions, DesktopRunner } from "../src/gate/types.ts";
-import type { LlmConfig } from "../src/harness/llm-config.ts";
+import type { DesktopRunner } from "../src/gate/types.ts";
 import { createDesktopExtension, RunLoopGuard } from "../src/harness/pi-desktop-extension.ts";
 
 const TEST_AUDIT_LOG = "F:\\新灵犀-新起跑\\logs\\test-desktop-coverage-audit.jsonl";
 const TMP_ROOT = "F:\\新灵犀-新起跑\\logs\\test-desktop-coverage-tmp";
-
-function crc32(buf: Buffer): number {
-  let c = 0xffffffff;
-  for (let i = 0; i < buf.length; i += 1) {
-    c ^= buf[i];
-    for (let k = 0; k < 8; k += 1) {
-      c = (c >>> 1) ^ (c & 1 ? 0xedb88320 : 0);
-    }
-  }
-  return (c ^ 0xffffffff) >>> 0;
-}
-
-function pngChunk(type: string, data: Buffer): Buffer {
-  const len = Buffer.alloc(4);
-  len.writeUInt32BE(data.length, 0);
-  const typeBuf = Buffer.from(type, "ascii");
-  const crcBuf = Buffer.alloc(4);
-  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
-  return Buffer.concat([len, typeBuf, data, crcBuf]);
-}
-
-function makeTinyPng(width = 64, height = 64): Buffer {
-  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
-  const ihdr = Buffer.alloc(13);
-  ihdr.writeUInt32BE(width, 0);
-  ihdr.writeUInt32BE(height, 4);
-  ihdr[8] = 8;
-  ihdr[9] = 2;
-  const stride = width * 3;
-  const raw = Buffer.alloc(height * (1 + stride));
-  for (let y = 0; y < height; y += 1) {
-    raw[y * (1 + stride)] = 0;
-  }
-  return Buffer.concat([
-    sig,
-    pngChunk("IHDR", ihdr),
-    pngChunk("IDAT", zlib.deflateSync(raw)),
-    pngChunk("IEND", Buffer.alloc(0)),
-  ]);
-}
 
 after(() => {
   fs.rmSync(TEST_AUDIT_LOG, { force: true });
@@ -335,12 +288,8 @@ describe("win-app-launch shortcut resolution, process probe & safety blocks", ()
   }
 });
 
-describe("pi-desktop-extension error paths, pressEnter, batch modes & tool_call guard", () => {
-  function mountExtension(opts: {
-    runner: DesktopRunner;
-    getLlmConfig?: () => LlmConfig | null;
-    visualSession?: VisualGroundingSession;
-  }) {
+describe("pi-desktop-extension slim tools & tool_call guard", () => {
+  function mountExtension(opts: { runner: DesktopRunner }) {
     const tools = new Map<string, ToolDefinition<any, any, any>>();
     let toolCallHook: ((event: { toolName: string; input?: unknown }) => Promise<unknown>) | null =
       null;
@@ -364,182 +313,20 @@ describe("pi-desktop-extension error paths, pressEnter, batch modes & tool_call 
     createDesktopExtension({
       gate,
       runner: opts.runner,
-      getLlmConfig: opts.getLlmConfig,
-      visualSession: opts.visualSession,
     })(mockPi);
 
-    const invoke = (name: string, params: Record<string, unknown>, signal?: AbortSignal) => {
-      const tool = tools.get(name);
-      assert.ok(tool, `Tool ${name} not registered`);
-      return tool.execute("tid", params, signal, undefined, undefined as any) as Promise<{
-        content: Array<{ text: string }>;
-        details?: { blocked?: boolean; aborted?: boolean; results?: Array<Record<string, unknown>> };
-      }>;
-    };
-
-    return { invoke, toolCallHook };
+    return { tools, toolCallHook };
   }
 
-  it("handles screen_locate & visual_verify blocked, unconfigured, missing session, and exception branches", async () => {
-    const runner: DesktopRunner = {
-      async run(command) {
-        return { ok: true, command };
-      },
-    };
-    const uncfg = mountExtension({ runner });
-    const locBlocked = await uncfg.invoke("desktop_screen_locate", {
-      target: "sk-1234567890abcdefghijklmnop",
-      targetWindow: "F:\\新灵犀开发\\源码",
-    });
-    assert.equal(locBlocked.details?.blocked, true);
-
-    const locNoLlm = JSON.parse(
-      (await uncfg.invoke("desktop_screen_locate", { target: "按钮" })).content[0].text,
-    ) as { error?: string };
-    assert.equal(locNoLlm.error, "LLM_UNCONFIGURED");
-
-    const verBlocked = await uncfg.invoke("desktop_visual_verify", {
-      expectation: "ok",
-      targetWindow: "F:\\新灵犀开发\\源码",
-    });
-    assert.equal(verBlocked.details?.blocked, true);
-
-    const verNoLlm = JSON.parse(
-      (await uncfg.invoke("desktop_visual_verify", { expectation: "ok" })).content[0].text,
-    ) as { error?: string };
-    assert.equal(verNoLlm.error, "LLM_UNCONFIGURED");
-
-    const fakeCfg: LlmConfig = {
-      provider: "openai-compatible",
-      api: "openai-completions",
-      baseUrl: "http://127.0.0.1:1/v1",
-      model: "mock",
-      apiKey: "local-no-key",
-      thinkingLevel: "off",
-      source: "env",
-    };
-    const noVisual = mountExtension({ runner, getLlmConfig: () => fakeCfg });
-    assert.equal(
-      JSON.parse((await noVisual.invoke("desktop_screen_locate", { target: "按钮" })).content[0].text).error,
-      "VISUAL_SESSION_UNAVAILABLE",
-    );
-    assert.equal(
-      JSON.parse((await noVisual.invoke("desktop_visual_verify", { expectation: "ok" })).content[0].text).error,
-      "VISUAL_SESSION_UNAVAILABLE",
-    );
-
-    const throwingVisual = {
-      async locateTargetOnScreen() {
-        throw new Error("vision boom");
-      },
-      async verifyScreenWithVision() {
-        throw new Error("verify boom");
-      },
-    } as unknown as VisualGroundingSession;
-    const withThrow = mountExtension({
-      runner,
-      getLlmConfig: () => fakeCfg,
-      visualSession: throwingVisual,
-    });
-    assert.equal(
-      JSON.parse((await withThrow.invoke("desktop_screen_locate", { target: "按钮" })).content[0].text).error,
-      "vision boom",
-    );
-    assert.equal(
-      JSON.parse((await withThrow.invoke("desktop_visual_verify", { expectation: "ok" })).content[0].text).error,
-      "verify boom",
-    );
-  });
-
-  it("handles desktop_type_at with windowId + pressEnter and all 3 stage failures", async () => {
-    const calls: Array<{ command: string; args: string[] }> = [];
-    const okRunner: DesktopRunner = {
-      async run(command, args = []) {
-        calls.push({ command, args });
-        return { ok: true, command };
-      },
-    };
-    const ext = mountExtension({ runner: okRunner });
-    const res = JSON.parse(
-      (
-        await ext.invoke("desktop_type_at", {
-          x: 100,
-          y: 200,
-          text: "你好",
-          windowId: "w-55",
-          pressEnter: true,
-        })
-      ).content[0].text,
-    ) as { ok: boolean; enterPressed: boolean };
-    assert.equal(res.ok, true);
-    assert.equal(res.enterPressed, true);
-    assert.ok(calls.some((c) => c.command === "focus-window" && c.args.includes("--headed") && c.args.includes("w-55")));
-    assert.ok(calls.some((c) => c.command === "press" && c.args.includes("--force") && c.args.includes("return")));
-
-    for (const [failCmd, expectedStage] of [
-      ["mouse-click", "mouse-click"],
-      ["clipboard-set", "clipboard-set"],
-      ["press", "paste-ctrl-v"],
-    ] as const) {
-      const failExt = mountExtension({
-        runner: {
-          async run(command) {
-            if (command === failCmd) {
-              return { ok: false, command, error: { code: "MOCK_FAIL", message: "fail" } };
-            }
-            return { ok: true, command };
-          },
+  it("registers only slim desktop_observe/desktop_act and enforces tool_call guard hook", async () => {
+    const ext = mountExtension({
+      runner: {
+        async run(command) {
+          return { ok: true, command };
         },
-      });
-      const out = JSON.parse(
-        (await failExt.invoke("desktop_type_at", { x: 1, y: 2, text: "hi" })).content[0].text,
-      ) as { ok: boolean; stage?: string };
-      assert.equal(out.ok, false);
-      assert.equal(out.stage, expectedStage);
-    }
-  });
-
-  it("handles desktop_batch stopOnError true/false, waitMs, and tool_call guard hook", async () => {
-    const runner: DesktopRunner = {
-      async run(command) {
-        if (command === "minimize") {
-          return { ok: false, command, error: { code: "ERR_MIN", message: "nope" } };
-        }
-        return { ok: true, command };
       },
-    };
-    const ext = mountExtension({ runner });
-
-    const stopped = JSON.parse(
-      (
-        await ext.invoke("desktop_batch", {
-          steps: [
-            { command: "list-windows", waitMs: 5 },
-            { command: "minimize" },
-            { command: "status" },
-          ],
-          stopOnError: true,
-        })
-      ).content[0].text,
-    ) as { ok: boolean; completedSteps: number };
-    assert.equal(stopped.ok, false);
-    assert.equal(stopped.completedSteps, 2);
-
-    const continued = JSON.parse(
-      (
-        await ext.invoke("desktop_batch", {
-          steps: [
-            { command: "press", key: "Delete" },
-            { command: "minimize" },
-            { command: "status" },
-          ],
-          stopOnError: false,
-        })
-      ).content[0].text,
-    ) as { ok: boolean; blocked: boolean; completedSteps: number };
-    assert.equal(continued.ok, false);
-    assert.equal(continued.blocked, true);
-    assert.equal(continued.completedSteps, 3);
+    });
+    assert.deepEqual([...ext.tools.keys()], ["desktop_observe", "desktop_act"]);
 
     assert.ok(ext.toolCallHook);
     assert.equal(
@@ -565,113 +352,8 @@ describe("pi-desktop-extension error paths, pressEnter, batch modes & tool_call 
   });
 });
 
-describe("visual-grounding error & edge branches", () => {
-  it("covers found=false, invalid JSON, non-finite coords, fenced JSON, HTTP 500, capture errors, and non-PNG", async () => {
-    const imgDir = path.join(TMP_ROOT, "vision");
-    fs.mkdirSync(imgDir, { recursive: true });
-    const imgPath = path.join(imgDir, "frame.png");
-    fs.writeFileSync(imgPath, makeTinyPng(64, 64));
-
-    const notPng = Buffer.from("hello world");
-    assert.equal(annotateCrosshairOnPng(notPng, 10, 10), notPng);
-    const clamped = annotateCrosshairOnPng(makeTinyPng(64, 64), -50, 999);
-    assert.ok(clamped.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])));
-
-    let replyMode: "not-found" | "bad-json" | "bad-coords" | "verify-fenced" | "verify-bad" | "http-500" = "not-found";
-    const server = http.createServer((_req, res) => {
-      if (replyMode === "http-500") {
-        res.writeHead(500, { "Content-Type": "text/plain" });
-        res.end("boom");
-        return;
-      }
-      const textMap = {
-        "not-found": '{"found":false,"confidence":"low","description":"none"}',
-        "bad-json": "not valid json at all",
-        "bad-coords": '{"found":true,"x":"oops","y":500}',
-        "verify-fenced": '```json\n{"verified":false,"observed":"文字在搜索栏","warning":"误填顶部搜索栏"}\n```',
-        "verify-bad": "nope",
-      };
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(
-        JSON.stringify({
-          choices: [{ message: { content: textMap[replyMode] } }],
-        }),
-      );
-    });
-    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", () => resolve()));
-    const addr = server.address() as { port: number };
-    const llmConfig: LlmConfig = {
-      provider: "openai-compatible",
-      api: "openai-completions",
-      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
-      model: "mock-vision",
-      apiKey: "local-no-key",
-      thinkingLevel: "off",
-      source: "env",
-    };
-    const tinyPngB64 = makeTinyPng(64, 64).toString("base64");
-    const runner: DesktopRunner = {
-      async run(command): Promise<DesktopEnvelope> {
-        if (command === "screenshot") {
-          return { ok: true, command, data: { data: tinyPngB64, width: 64, height: 64 } };
-        }
-        return { ok: true, command };
-      },
-    };
-    const session = new VisualGroundingSession();
-
-    try {
-      replyMode = "not-found";
-      const nf = await session.locateTargetOnScreen({ target: "x", runner, llmConfig });
-      assert.equal(nf.ok, true);
-      assert.equal(nf.found, false);
-
-      replyMode = "bad-json";
-      const bj = await session.locateTargetOnScreen({ target: "x", runner, llmConfig });
-      assert.equal(bj.ok, false);
-      assert.ok(bj.error?.startsWith("INVALID_VISION_JSON"));
-
-      replyMode = "bad-coords";
-      const bc = await session.locateTargetOnScreen({ target: "x", runner, llmConfig });
-      assert.equal(bc.ok, false);
-      assert.equal(bc.error, "INVALID_COORDS");
-
-      replyMode = "verify-fenced";
-      const vf = await session.verifyScreenWithVision({ expectation: "ok", runner, llmConfig });
-      assert.equal(vf.ok, true);
-      assert.equal(vf.verified, false);
-      assert.equal(vf.warning, "误填顶部搜索栏");
-
-      replyMode = "verify-bad";
-      const vb = await session.verifyScreenWithVision({ expectation: "ok", runner, llmConfig });
-      assert.equal(vb.ok, false);
-      assert.ok(vb.error?.startsWith("INVALID_VERIFY_JSON"));
-
-      replyMode = "http-500";
-      await assert.rejects(() => session.locateTargetOnScreen({ target: "x", runner, llmConfig }));
-
-      await assert.rejects(() =>
-        session.locateTargetOnScreen({
-          target: "x",
-          runner: { async run(cmd) { return { ok: false, command: cmd, error: { code: "NO_CAP" } }; } },
-          llmConfig,
-        }),
-      );
-      await assert.rejects(() =>
-        session.locateTargetOnScreen({
-          target: "x",
-          runner: { async run(cmd) { return { ok: true, command: cmd, data: { data: "" } }; } },
-          llmConfig,
-        }),
-      );
-    } finally {
-      await new Promise<void>((resolve) => server.close(() => resolve()));
-    }
-  });
-});
-
 describe("action-compiler remaining edge branches", () => {
-  it("handles --x=/--y=, pair string, preserved flags, stripping conflicting coords, close-app, headless press, and clipboard image", () => {
+  it("handles --x=/--y=, pair string, double-click coords, preserved flags, stripping conflicting coords, close-app, headless press, and clipboard image", () => {
     assert.deepEqual(
       normalizeDesktopIntent({ command: "click", args: ["--button", "right", "--x=100", "--y=200"] }),
       { command: "mouse-click", args: ["--button", "right", "--xy", "100,200"] },
@@ -679,6 +361,14 @@ describe("action-compiler remaining edge branches", () => {
     assert.deepEqual(
       normalizeDesktopIntent({ command: "click", args: ["320,480"] }),
       { command: "mouse-click", args: ["--xy", "320,480"] },
+    );
+    assert.deepEqual(
+      normalizeDesktopIntent({ command: "double-click", x: 466, y: 252 }),
+      { command: "mouse-click", args: ["--xy", "466,252", "--count", "2"] },
+    );
+    assert.deepEqual(
+      normalizeDesktopIntent({ command: "double-click", args: ["@s1:e2"], targetRef: "@s1:e2" }),
+      { command: "double-click", args: ["@s1:e2"] },
     );
     assert.deepEqual(
       normalizeDesktopIntent({ command: "mouse-click", x: 10, y: 20, args: ["--x", "1", "--y", "2", "--xy=3,4"] }),
@@ -703,15 +393,8 @@ describe("action-compiler remaining edge branches", () => {
 });
 
 describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
-  function mountWithClient(client: DesktopRunner, confirmHandler?: () => Promise<boolean> | boolean) {
-    const tools = new Map<string, ToolDefinition<any, any, any>>();
-    const mockPi = {
-      registerTool(def: ToolDefinition<any, any, any>) {
-        tools.set(def.name, def);
-      },
-      on() {},
-    } as unknown as ExtensionAPI;
-    const gate = new HardPermissionGate({
+  function makeGate(confirmHandler?: () => Promise<boolean> | boolean) {
+    return new HardPermissionGate({
       allowedApps: [],
       allowedWindows: ["LingxiGateTestTarget"],
       allowedTier1Actions: ["click", "type", "press", "focus-window", "mouse-click", "clipboard-set"],
@@ -719,105 +402,27 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
       auditLogPath: TEST_AUDIT_LOG,
       ...(confirmHandler ? { confirmHandler } : {}),
     });
-    createDesktopExtension({ gate, runner: client })(mockPi);
-    const invoke = (name: string, params: Record<string, unknown>, signal?: AbortSignal) => {
-      const tool = tools.get(name);
-      assert.ok(tool, `Tool ${name} not registered`);
-      return tool.execute("tid", params, signal, undefined, undefined as any) as Promise<{
-        content: Array<{ text: string }>;
-        details?: { blocked?: boolean; aborted?: boolean; results?: Array<Record<string, unknown>> };
-      }>;
-    };
-    return { gate, invoke };
   }
 
-  it("Receipt test 1: waits for delayed click completion receipt before pasting and routes event wait to runner", async () => {
-    const timeline: Array<{ command: string; args: string[]; startMs: number; endMs: number }> = [];
+  it("Receipt test 1: waits for delayed click completion receipt and reports durationMs", async () => {
     const client = new AgentDesktopClient({
-      execRawOverride: async (command, args) => {
-        const startMs = Date.now();
+      execRawOverride: async (command) => {
         if (command === "mouse-click") {
-          await new Promise((r) => setTimeout(r, 180));
+          await new Promise((r) => setTimeout(r, 120));
         }
-        const endMs = Date.now();
-        timeline.push({ command, args, startMs, endMs });
         return { ok: true, command, data: { disposition: { delivery: "delivered" } } };
       },
     });
-    const { invoke } = mountWithClient(client);
-
-    const out = JSON.parse(
-      (
-        await invoke("desktop_type_at", {
-          x: 120,
-          y: 240,
-          text: "回执测试",
-          windowId: "w-10",
-          pressEnter: true,
-        })
-      ).content[0].text,
-    ) as {
-      ok: boolean;
-      enterPressed: boolean;
-      receipts: Array<{ stage: string; receipt?: { delivered: boolean; durationMs: number; delivery?: string } }>;
-    };
-
-    assert.equal(out.ok, true);
-    assert.equal(out.enterPressed, true);
-    assert.equal(out.receipts.length, 5);
-    const clickEntry = timeline.find((e) => e.command === "mouse-click");
-    const clipEntry = timeline.find((e) => e.command === "clipboard-set");
-    assert.ok(clickEntry && clipEntry);
-    assert.ok(clipEntry.startMs >= clickEntry.endMs, "clipboard-set must wait until mouse-click finishes");
-    const clickReceipt = out.receipts.find((r) => r.stage === "mouse-click")?.receipt;
-    assert.equal(clickReceipt?.delivered, true);
-    assert.equal(clickReceipt?.delivery, "delivered");
-    assert.ok((clickReceipt?.durationMs ?? 0) >= 150, `Expected durationMs >= 150, got ${clickReceipt?.durationMs}`);
-
-    const batchOut = JSON.parse(
-      (
-        await invoke("desktop_batch", {
-          steps: [{ command: "wait", args: ["--window", "记事本", "--timeout", "1000"] }],
-        })
-      ).content[0].text,
-    ) as { ok: boolean; results: Array<{ command: string; ok: boolean; receipt?: { delivered: boolean } }> };
-    assert.equal(batchOut.ok, true);
-    assert.equal(batchOut.results[0].receipt?.delivered, true);
-    const waitCall = timeline.find((e) => e.command === "wait");
-    assert.ok(waitCall, "Condition wait must invoke runner.run('wait', ...) instead of local sleep");
-    assert.deepEqual(waitCall.args, ["--window", "记事本", "--timeout", "1000"]);
+    const res = await client.run("mouse-click", ["--headed", "--xy", "120,240"]);
+    assert.equal(res.ok, true);
+    assert.equal(res.receipt?.delivered, true);
+    assert.equal(res.receipt?.delivery, "delivered");
+    assert.ok((res.receipt?.durationMs ?? 0) >= 100);
   });
 
-  it("Receipt test 2: fails closed on focus-window error and non-delivered disposition without running trailing actions", async () => {
-    const focusFailCalls: string[] = [];
-    const focusFailClient = new AgentDesktopClient({
-      execRawOverride: async (command) => {
-        focusFailCalls.push(command);
-        if (command === "focus-window") {
-          return { ok: false, command, error: { code: "WINDOW_NOT_FOUND", message: "missing" } };
-        }
-        return { ok: true, command };
-      },
-    });
-    const focusExt = mountWithClient(focusFailClient);
-    const focusOut = JSON.parse(
-      (
-        await focusExt.invoke("desktop_type_at", {
-          x: 100,
-          y: 200,
-          text: "不应粘贴",
-          windowId: "w-missing",
-        })
-      ).content[0].text,
-    ) as { ok: boolean; stage?: string };
-    assert.equal(focusOut.ok, false);
-    assert.equal(focusOut.stage, "focus-window");
-    assert.deepEqual(focusFailCalls, ["focus-window"]);
-
-    const notDeliveredCalls: string[] = [];
+  it("Receipt test 2: fails closed on non-delivered disposition", async () => {
     const notDeliveredClient = new AgentDesktopClient({
       execRawOverride: async (command) => {
-        notDeliveredCalls.push(command);
         if (command === "mouse-click") {
           return { ok: true, command, data: { disposition: { delivery: "not_delivered" } } };
         }
@@ -828,117 +433,18 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
     assert.equal(ndDirect.ok, false);
     assert.equal(ndDirect.errorCode, "NOT_DELIVERED");
     assert.equal(ndDirect.receipt?.delivered, false);
-
-    notDeliveredCalls.length = 0;
-    const ndExt = mountWithClient(notDeliveredClient);
-    const ndTypeOut = JSON.parse(
-      (
-        await ndExt.invoke("desktop_type_at", {
-          x: 50,
-          y: 50,
-          text: "不应输入",
-          pressEnter: true,
-        })
-      ).content[0].text,
-    ) as { ok: boolean; stage?: string; error?: string };
-    assert.equal(ndTypeOut.ok, false);
-    assert.equal(ndTypeOut.stage, "mouse-click");
-    assert.equal(ndTypeOut.error, "NOT_DELIVERED");
-    assert.deepEqual(notDeliveredCalls, ["mouse-click"]);
-
-    notDeliveredCalls.length = 0;
-    const ndBatchOut = JSON.parse(
-      (
-        await ndExt.invoke("desktop_batch", {
-          steps: [
-            { command: "mouse-click", x: 50, y: 50 },
-            { command: "press", key: "return" },
-          ],
-          stopOnError: true,
-        })
-      ).content[0].text,
-    ) as { ok: boolean; completedSteps: number; results: Array<{ ok: boolean }> };
-    assert.equal(ndBatchOut.ok, false);
-    assert.equal(ndBatchOut.completedSteps, 1);
-    assert.equal(ndBatchOut.results[0].ok, false);
-    assert.deepEqual(notDeliveredCalls, ["mouse-click"]);
   });
 
-  it("Receipt test 3: abort signal stops batch/type/gate with zero trailing actions and aborts real agent-desktop wait", async () => {
-    const batchCalls: string[] = [];
-    const batchClient = new AgentDesktopClient({
-      execRawOverride: async (command) => {
-        batchCalls.push(command);
-        await new Promise((r) => setTimeout(r, 80));
-        return { ok: true, command };
-      },
-    });
-    const batchExt = mountWithClient(batchClient);
-    const batchAc = new AbortController();
-    setTimeout(() => batchAc.abort(), 20);
-    const batchOut = JSON.parse(
-      (
-        await batchExt.invoke(
-          "desktop_batch",
-          {
-            steps: [
-              { command: "mouse-click", x: 10, y: 20 },
-              { command: "clipboard-set", text: "abc" },
-              { command: "press", key: "ctrl+v" },
-              { command: "press", key: "return" },
-            ],
-            stopOnError: false,
-          },
-          batchAc.signal,
-        )
-      ).content[0].text,
-    ) as { ok: boolean; aborted: boolean; completedSteps: number };
-    assert.equal(batchOut.ok, false);
-    assert.equal(batchOut.aborted, true);
-    assert.equal(batchCalls.length, 1);
-    assert.equal(batchOut.completedSteps, 1);
-
-    const typeCalls: string[] = [];
-    const typeClient = new AgentDesktopClient({
-      execRawOverride: async (command) => {
-        typeCalls.push(command);
-        await new Promise((r) => setTimeout(r, 80));
-        return { ok: true, command };
-      },
-    });
-    const typeExt = mountWithClient(typeClient);
-    const typeAc = new AbortController();
-    setTimeout(() => typeAc.abort(), 20);
-    const typeOut = JSON.parse(
-      (
-        await typeExt.invoke(
-          "desktop_type_at",
-          { x: 10, y: 20, text: "不应发送", pressEnter: true },
-          typeAc.signal,
-        )
-      ).content[0].text,
-    ) as { ok: boolean; aborted: boolean };
-    assert.equal(typeOut.ok, false);
-    assert.equal(typeOut.aborted, true);
-    assert.deepEqual(typeCalls, ["mouse-click"]);
-
+  it("Receipt test 3: abort signal stops gate cleanly and aborts real agent-desktop wait", async () => {
     let confirmCalled = false;
     let runnerCalled = false;
-    const gateOnly = mountWithClient(
-      {
-        async run(command) {
-          runnerCalled = true;
-          return { ok: true, command };
-        },
-      },
-      async () => {
-        confirmCalled = true;
-        return true;
-      },
-    );
+    const gate = makeGate(async () => {
+      confirmCalled = true;
+      return true;
+    });
     const preAborted = new AbortController();
     preAborted.abort();
-    const gatedRes = await gateOnly.gate.execute(
+    const gatedRes = await gate.execute(
       { command: "press", key: "Delete", signal: preAborted.signal, source: "test:pre-abort" },
       {
         async run(command) {
@@ -1042,62 +548,6 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
     );
     assert.equal(abortedRes.aborted, true);
     assert.equal(abortCalls.length, 0);
-  });
-
-  it("Test 18: VisualGroundingSession aborts vision fetch immediately on AbortSignal", async () => {
-    let visionHit = false;
-    const server = http.createServer((_req, res) => {
-      visionHit = true;
-      setTimeout(() => {
-        res.writeHead(200, { "Content-Type": "application/json" });
-        res.end(JSON.stringify({ choices: [{ message: { content: '{"found":false}' } }] }));
-      }, 5000);
-    });
-    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
-    const addr = server.address() as { port: number };
-    const tinyPng = Buffer.from(
-      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
-      "base64",
-    );
-    const runner: DesktopRunner = {
-      async run(command) {
-        if (command === "screenshot") {
-          return {
-            ok: true,
-            command,
-            data: { data: tinyPng.toString("base64"), width: 1, height: 1 },
-          };
-        }
-        return { ok: true, command, data: [] };
-      },
-    };
-    const vs = new VisualGroundingSession();
-    const ac = new AbortController();
-    const startedAt = Date.now();
-    setTimeout(() => ac.abort(), 80);
-    try {
-      await assert.rejects(() =>
-        vs.locateTargetOnScreen({
-          target: "输入框",
-          runner,
-          llmConfig: {
-            provider: "openai-compatible",
-            api: "openai-completions",
-            baseUrl: `http://127.0.0.1:${addr.port}`,
-            model: "mock-vision",
-            apiKey: "local-no-key",
-            thinkingLevel: "off",
-            source: "env",
-          },
-          signal: ac.signal,
-        }),
-      );
-      const elapsed = Date.now() - startedAt;
-      assert.equal(visionHit, true);
-      assert.ok(elapsed < 1500, `Expected vision fetch abort in <1500ms, got ${elapsed}ms`);
-    } finally {
-      server.close();
-    }
   });
 
   it("Test 19: attachReceipt treats already-focused non-minimized focus-window as delivered, still failing closed otherwise", () => {

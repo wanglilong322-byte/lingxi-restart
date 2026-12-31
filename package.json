@@ -5,7 +5,7 @@
   "scripts": {
     "test:gate": "node --test tests/hard-gate.test.ts",
     "test:desktop": "node --test tests/desktop-coverage.test.ts",
-    "test:visual": "node --test tests/visual-grounding.test.ts",
+    "test:cua": "node --test tests/cua-loop.test.ts",
     "test:asr": "node --test tests/local-asr.test.ts",
     "test:slots": "node --test tests/slots.test.ts",
     "test:orchestrator": "node --test tests/orchestrator.test.ts",
