@@ -267,20 +267,14 @@ body.is-native-island.is-dragging .idle-main {
   height: 14px;
 }
 
-/* Breathing status dot */
+/* Static crisp status dot (no 60fps idle animation on transparent DWM window) */
 .idle-status-dot {
   width: 7px;
   height: 7px;
   border-radius: 50%;
   background: var(--dot-ready);
   box-shadow: 0 0 8px rgba(46, 232, 165, 0.72);
-  animation: breathe 2.6s ease-in-out infinite;
   flex-shrink: 0;
-}
-
-@keyframes breathe {
-  0%, 100% { transform: scale(1); opacity: 0.92; }
-  50% { transform: scale(1.2); opacity: 0.56; }
 }
 
 /* State 1 buttons */
@@ -349,6 +343,9 @@ body.is-native-island.is-dragging .idle-main {
   border: 1.5px solid rgba(125, 211, 252, 0.18);
   border-top-color: var(--accent-cyan);
   border-right-color: var(--accent-indigo);
+}
+
+.island[data-state="active"] .active-ring {
   animation: spin 1.25s linear infinite;
 }
 
@@ -368,6 +365,9 @@ body.is-native-island.is-dragging .idle-main {
   width: 2.5px;
   border-radius: 999px;
   background: linear-gradient(180deg, #67e8f9, #6366f1);
+}
+
+.island[data-state="active"] .waveform span {
   animation: wave 1.1s ease-in-out infinite;
 }
 

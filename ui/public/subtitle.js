@@ -1,6 +1,9 @@
 const pillEl = document.getElementById("sub-pill");
 const textEl = document.getElementById("sub-text");
 const progressEl = document.getElementById("sub-progress");
+const actionsEl = document.getElementById("sub-actions");
+const btnReject = document.getElementById("sub-btn-reject");
+const btnAccept = document.getElementById("sub-btn-accept");
 const api = window.lingxiSubtitle?.isNative ? window.lingxiSubtitle : null;
 
 function reportHitRect() {
@@ -22,6 +25,7 @@ function applyUpdate(payload) {
   if (!visible) {
     pillEl.hidden = true;
     pillEl.dataset.phase = "idle";
+    if (actionsEl) actionsEl.hidden = true;
     if (progressEl) {
       progressEl.classList.remove("is-running");
       progressEl.style.animationDuration = "";
@@ -30,8 +34,17 @@ function applyUpdate(payload) {
   }
 
   pillEl.hidden = false;
-  pillEl.dataset.phase = payload.phase || "listening";
+  const hasConfirm = Boolean(payload.confirm);
+  pillEl.dataset.phase = hasConfirm ? "confirm" : (payload.phase || "listening");
   textEl.textContent = String(payload.text).trim();
+
+  if (actionsEl) {
+    actionsEl.hidden = !hasConfirm;
+    if (hasConfirm) {
+      if (btnReject) btnReject.textContent = payload.confirm.rejectLabel || "取消";
+      if (btnAccept) btnAccept.textContent = payload.confirm.acceptLabel || "确认";
+    }
+  }
 
   if (progressEl) {
     progressEl.classList.remove("is-running");
@@ -56,6 +69,16 @@ if (api) {
     ro.observe(pillEl);
   }
 
+  btnReject?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    api.sendConfirmAction?.(false);
+  });
+
+  btnAccept?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    api.sendConfirmAction?.(true);
+  });
+
   // Smooth JS delta drag to move the floating white caption to any desktop corner
   let dragging = false;
   let lastX = 0;
@@ -63,6 +86,7 @@ if (api) {
 
   pillEl?.addEventListener("pointerdown", (e) => {
     if (e.button !== 0) return;
+    if (e.target instanceof Element && e.target.closest("button")) return;
     dragging = true;
     lastX = e.screenX;
     lastY = e.screenY;

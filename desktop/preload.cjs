@@ -64,6 +64,18 @@ contextBridge.exposeInMainWorld("lingxiDesktop", {
       ipcRenderer.removeListener("island:host-command", listener);
     };
   },
+  onSubtitleConfirmAction(callback) {
+    if (typeof callback !== "function") {
+      return () => {};
+    }
+    const listener = (_event, accepted) => {
+      callback(Boolean(accepted));
+    };
+    ipcRenderer.on("island:subtitle-confirm-action", listener);
+    return () => {
+      ipcRenderer.removeListener("island:subtitle-confirm-action", listener);
+    };
+  },
 });
 
 contextBridge.exposeInMainWorld("lingxiSubtitle", {
@@ -88,6 +100,9 @@ contextBridge.exposeInMainWorld("lingxiSubtitle", {
   },
   resetPosition() {
     ipcRenderer.send("subtitle:reset-position");
+  },
+  sendConfirmAction(accepted) {
+    ipcRenderer.send("subtitle:confirm-action", Boolean(accepted));
   },
   onUpdate(callback) {
     if (typeof callback !== "function") {

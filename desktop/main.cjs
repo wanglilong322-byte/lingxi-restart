@@ -30,8 +30,8 @@ const SUBTITLE_POS_FILE = path.join(USER_DATA_DIR, "subtitle-pos.json");
 
 const WIN_W = 560;
 const WIN_H = 600;
-const SUB_W = 660;
-const SUB_H = 116;
+const SUB_W = 680;
+const SUB_H = 148;
 const TOGGLE_HOTKEY = "CommandOrControl+Shift+L";
 const VOICE_HOTKEY = "Alt+Space";
 
@@ -91,10 +91,14 @@ function applySubIgnoreMouse(nextIgnore) {
 function evaluateCursorHit() {
   const pt = screen.getCursorScreenPoint();
   const pad = 6;
+  let nearAny = false;
+  const mainVis = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+  const subVis = Boolean(subtitleWindow && !subtitleWindow.isDestroyed() && subtitleWindow.isVisible());
 
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+  if (mainVis) {
     if (isDragging) {
       applyIgnoreMouse(false);
+      nearAny = true;
     } else {
       const [wx, wy] = mainWindow.getPosition();
       const lx = pt.x - wx;
@@ -105,12 +109,21 @@ function evaluateCursorHit() {
         ly >= hitRect.top - pad &&
         ly <= hitRect.bottom + pad;
       applyIgnoreMouse(!inside);
+      if (
+        lx >= hitRect.left - 120 &&
+        lx <= hitRect.right + 120 &&
+        ly >= hitRect.top - 120 &&
+        ly <= hitRect.bottom + 120
+      ) {
+        nearAny = true;
+      }
     }
   }
 
-  if (subtitleWindow && !subtitleWindow.isDestroyed() && subtitleWindow.isVisible()) {
+  if (subVis) {
     if (subDragging) {
       applySubIgnoreMouse(false);
+      nearAny = true;
     } else {
       const [sx, sy] = subtitleWindow.getPosition();
       const slx = pt.x - sx;
@@ -121,8 +134,26 @@ function evaluateCursorHit() {
         sly >= subHitRect.top - pad &&
         sly <= subHitRect.bottom + pad;
       applySubIgnoreMouse(!subInside);
+      if (
+        slx >= subHitRect.left - 120 &&
+        slx <= subHitRect.right + 120 &&
+        sly >= subHitRect.top - 120 &&
+        sly <= subHitRect.bottom + 120
+      ) {
+        nearAny = true;
+      }
     }
   }
+
+  return { anyVisible: mainVis || subVis, nearAny: nearAny || isDragging || subDragging };
+}
+
+function scheduleHitTracker() {
+  stopHitTracker();
+  const { anyVisible, nearAny } = evaluateCursorHit();
+  if (!anyVisible) return;
+  const delayMs = nearAny ? 33 : 120;
+  hitTimer = setTimeout(scheduleHitTracker, delayMs);
 }
 
 function wakeIslandWindow() {
@@ -130,7 +161,7 @@ function wakeIslandWindow() {
   if (!mainWindow.isVisible()) {
     mainWindow.showInactive();
   }
-  evaluateCursorHit();
+  scheduleHitTracker();
 }
 
 function getDefaultSubtitlePosition() {
@@ -177,7 +208,7 @@ function saveSubtitlePositionDebounced(x, y) {
 
 function stopHitTracker() {
   if (hitTimer) {
-    clearInterval(hitTimer);
+    clearTimeout(hitTimer);
     hitTimer = null;
   }
 }
@@ -332,7 +363,6 @@ function rebuildTrayMenu() {
     {
       label: "语音输入 (Alt+Space)",
       click: () => {
-        wakeIslandWindow();
         sendHostCommand({ type: "toggle-voice" });
       },
     },
@@ -466,7 +496,7 @@ function registerIpc() {
 
   ipcMain.on("island:set-dragging", (_event, dragging) => {
     isDragging = Boolean(dragging);
-    evaluateCursorHit();
+    scheduleHitTracker();
   });
 
   ipcMain.on("island:set-always-on-top", (_event, pinned) => {
@@ -498,10 +528,16 @@ function registerIpc() {
       if (!subtitleWindow.isVisible()) {
         subtitleWindow.showInactive();
       }
-      evaluateCursorHit();
+      scheduleHitTracker();
     } else if (subtitleWindow.isVisible()) {
       subtitleWindow.hide();
       applySubIgnoreMouse(true);
+    }
+  });
+
+  ipcMain.on("subtitle:confirm-action", (_event, accepted) => {
+    if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.webContents.isDestroyed()) {
+      mainWindow.webContents.send("island:subtitle-confirm-action", Boolean(accepted));
     }
   });
 
@@ -526,7 +562,7 @@ function registerIpc() {
 
   ipcMain.on("subtitle:set-dragging", (_event, dragging) => {
     subDragging = Boolean(dragging);
-    evaluateCursorHit();
+    scheduleHitTracker();
   });
 
   ipcMain.on("subtitle:move-by", (_event, payload) => {
@@ -632,9 +668,7 @@ function createWindow() {
   mainWindow.webContents.once("did-finish-load", () => {
     if (!mainWindow || mainWindow.isDestroyed()) return;
     mainWindow.showInactive();
-    stopHitTracker();
-    evaluateCursorHit();
-    hitTimer = setInterval(evaluateCursorHit, 33);
+    scheduleHitTracker();
 
     const envInfo = getEnvInfo();
     const readyPayload = {
@@ -761,7 +795,6 @@ if (!gotLock && smokeExitMs === null) {
 
     voiceHotkeyRegistered = globalShortcut.register(VOICE_HOTKEY, () => {
       console.log(`[Lingxi Native] VOICE_HOTKEY_TRIGGERED ${VOICE_HOTKEY}`);
-      wakeIslandWindow();
       if (mainWindow && !mainWindow.isDestroyed()) {
         sendHostCommand({ type: "toggle-voice" });
       }

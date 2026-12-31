@@ -68,6 +68,7 @@ let workMode = loadPref("lingxi.workMode", "silent") === "chat" ? "chat" : "sile
 let autoHideEnabled = loadPref("lingxi.autoHide", "false") === "true";
 let lastAdapters = [];
 let pendingConfirm = null; // { kind: "dispatch" | "approval", id: string }
+let confirmTarget = "drawer"; // "bubble" | "drawer"
 
 // Offline ASR (SenseVoice-Small + Silero VAD) & subtitle bubble state
 const AUTO_EXEC_DELAY_MS = 2000;
@@ -390,11 +391,25 @@ function renderHealthList(adapters) {
   }
 }
 
-function showConfirmCard({ kind, id, title, badge, body, acceptLabel }) {
+function showConfirmCard({ kind, id, title, badge, body, acceptLabel, briefText }) {
+  pendingConfirm = { kind, id };
+  if (workMode === "silent" && currentState !== "drawer" && nativeApi) {
+    confirmTarget = "bubble";
+    pushSubtitle({
+      visible: true,
+      phase: "confirm",
+      text: briefText || title,
+      confirm: {
+        acceptLabel: acceptLabel || "确认",
+        rejectLabel: "取消",
+      },
+    });
+    return;
+  }
   if (!confirmCard) return;
+  confirmTarget = "drawer";
   cancelAutoHide();
   nativeApi?.wakeIsland?.();
-  pendingConfirm = { kind, id };
   if (confirmTitle) confirmTitle.textContent = title;
   if (confirmBadge) confirmBadge.textContent = badge;
   if (confirmBody) confirmBody.textContent = body;
@@ -406,8 +421,13 @@ function showConfirmCard({ kind, id, title, badge, body, acceptLabel }) {
 }
 
 function hideConfirmCard() {
+  const prevTarget = confirmTarget;
   pendingConfirm = null;
+  confirmTarget = "drawer";
   if (confirmCard) confirmCard.hidden = true;
+  if (prevTarget === "bubble") {
+    pushSubtitle({ visible: false });
+  }
   scheduleAutoHideIfIdle();
   requestAnimationFrame(() => window.__lingxiReportHitRect?.());
 }
@@ -544,6 +564,7 @@ function connectSse() {
         badge: draft.mode === "live" ? "实连执行" : "预览确认",
         body: preview,
         acceptLabel: "确认派单",
+        briefText: `派单确认 → ${target}：${draft.title || "执行任务"}`,
       });
     } catch {
       // Ignore
@@ -580,6 +601,7 @@ function connectSse() {
         badge: "安全闸门",
         body: detail,
         acceptLabel: "确认放行",
+        briefText: `权限确认 · ${rec.command || "高危操作"}${rec.targetWindow ? ` (${rec.targetWindow})` : ""}${rec.reason ? ` — ${rec.reason}` : ""}`,
       });
     } catch {
       // Ignore
@@ -587,6 +609,7 @@ function connectSse() {
   });
 
   es.addEventListener("duplex_event", (ev) => {
+    if (workMode === "silent") return;
     try {
       const payload = JSON.parse(ev.data);
       const phase = payload.event?.phase || payload.stats?.phase;
@@ -605,6 +628,7 @@ function connectSse() {
   });
 
   es.addEventListener("duplex_keyframe", () => {
+    if (workMode === "silent") return;
     markActive("正在看屏幕", "已捕获关键帧变化");
     scheduleIdleShrink();
   });
@@ -697,10 +721,11 @@ async function commitVoiceTranscript() {
   const text = getCombinedTranscript();
   voiceFinalSegments = [];
   voicePartialText = "";
-  stopVoiceRecording({ keepSubtitle: Boolean(text) });
+  stopVoiceRecording({ keepSubtitle: false });
   if (!text) {
-    pushSubtitle({ visible: false });
-    setState(returnToState === "drawer" ? "drawer" : "idle");
+    if (workMode === "chat") {
+      setState(returnToState === "drawer" ? "drawer" : "idle");
+    }
     return;
   }
   await submitPrompt(text, { fromVoice: true });
@@ -716,8 +741,10 @@ function scheduleVoiceAutoExec() {
     text,
     countdownMs: AUTO_EXEC_DELAY_MS,
   });
-  if (activeStatusEl) activeStatusEl.textContent = text;
-  if (activeSubEl) activeSubEl.textContent = "停顿 2 秒后自动执行（点右侧停止取消）";
+  if (workMode === "chat") {
+    if (activeStatusEl) activeStatusEl.textContent = text;
+    if (activeSubEl) activeSubEl.textContent = "停顿 2 秒后自动执行（点右侧停止取消）";
+  }
   voiceAutoExecTimer = setTimeout(() => {
     commitVoiceTranscript();
   }, AUTO_EXEC_DELAY_MS);
@@ -725,8 +752,6 @@ function scheduleVoiceAutoExec() {
 
 async function startVoiceRecording() {
   if (voiceActive) return;
-  cancelAutoHide();
-  nativeApi?.wakeIsland?.();
   stopVoiceRecording({ keepSubtitle: false });
 
   const epoch = voiceEpoch;
@@ -736,7 +761,16 @@ async function startVoiceRecording() {
   voiceFinalSegments = [];
   voicePartialText = "";
 
-  markActive("正在聆听…", "离线语音就绪后直接说话，停顿 2 秒自动执行");
+  if (workMode === "silent") {
+    returnToState = "idle";
+    if (currentState !== "idle") {
+      setState("idle");
+    }
+  } else {
+    cancelAutoHide();
+    nativeApi?.wakeIsland?.();
+    markActive("正在聆听…", "离线语音就绪后直接说话，停顿 2 秒自动执行");
+  }
   pushSubtitle({
     visible: true,
     phase: "listening",
@@ -767,7 +801,9 @@ async function startVoiceRecording() {
           if (ws.readyState === WebSocket.OPEN) ws.send(chunk);
         }
         voicePreReadyQueue = [];
-        if (activeSubEl) activeSubEl.textContent = "本机 SenseVoice 离线语音已就绪";
+        if (workMode === "chat" && activeSubEl) {
+          activeSubEl.textContent = "本机 SenseVoice 离线语音已就绪";
+        }
       } else if (msg.type === "speech_started") {
         clearTimeout(voiceAutoExecTimer);
         const cur = getCombinedTranscript();
@@ -1085,12 +1121,16 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
   if (workMode === "chat") {
     appendChatMessage("user", cleanPrompt);
     if (fromVoice) pushSubtitle({ visible: false });
-  } else if (fromVoice) {
-    pushSubtitle({ visible: true, phase: "executing", text: `执行中：${cleanPrompt}` });
+    if (chatQuiet) chatQuiet.textContent = "思考中…";
+    if (chatInput) chatInput.value = "";
+    markActive("正在思考…", cleanPrompt);
+  } else {
+    // Silent Mode: hide subtitle immediately after speech ends; execute silently in background
+    pushSubtitle({ visible: false });
+    if (chatInput) chatInput.value = "";
+    if (chatQuiet) chatQuiet.textContent = "后台执行中…";
+    returnToState = "idle";
   }
-  if (chatQuiet) chatQuiet.textContent = "思考中…";
-  if (chatInput) chatInput.value = "";
-  markActive("正在思考…", cleanPrompt);
 
   try {
     const mode = llmConfigured ? "live" : "stub";
@@ -1105,52 +1145,36 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
       if (workMode === "chat") {
         appendChatMessage("assistant", replyText);
         if (chatReply) chatReply.hidden = true;
+        if (chatQuiet) chatQuiet.textContent = mode === "live" ? "已回复" : "已回复（离线 stub）";
+        returnToState = "drawer";
       } else {
-        if (chatReply) {
-          chatReply.textContent = replyText;
-          chatReply.hidden = false;
-        }
-        if (fromVoice) {
-          pushSubtitle({ visible: true, phase: "done", text: `✓ ${replyText}` });
-          hideSubtitleAfter(3200);
-        }
+        if (chatReply) chatReply.hidden = true;
+        if (chatQuiet) chatQuiet.textContent = "静默工作 · 随时吩咐";
       }
-      if (chatQuiet) chatQuiet.textContent = mode === "live" ? "已回复" : "已回复（离线 stub）";
-      returnToState = workMode === "chat" ? "drawer" : returnToState;
     } else {
       const errMsg = `发送失败：${data.error || res.status}`;
       if (workMode === "chat") {
         appendChatMessage("assistant", errMsg);
+        if (chatQuiet) chatQuiet.textContent = "请求未完成";
       } else {
-        if (chatReply) {
-          chatReply.textContent = errMsg;
-          chatReply.hidden = false;
-        }
-        if (fromVoice) {
-          pushSubtitle({ visible: true, phase: "error", text: errMsg });
-          hideSubtitleAfter(3000);
-        }
+        if (chatReply) chatReply.hidden = true;
+        if (chatQuiet) chatQuiet.textContent = "后台任务未完成";
       }
-      if (chatQuiet) chatQuiet.textContent = "请求未完成";
     }
   } catch (err) {
     const errMsg = `网络错误：${err instanceof Error ? err.message : String(err)}`;
     if (workMode === "chat") {
       appendChatMessage("assistant", errMsg);
+      if (chatQuiet) chatQuiet.textContent = "连接异常";
     } else {
-      if (chatReply) {
-        chatReply.textContent = errMsg;
-        chatReply.hidden = false;
-      }
-      if (fromVoice) {
-        pushSubtitle({ visible: true, phase: "error", text: errMsg });
-        hideSubtitleAfter(3000);
-      }
+      if (chatReply) chatReply.hidden = true;
+      if (chatQuiet) chatQuiet.textContent = "静默工作 · 连接异常";
     }
-    if (chatQuiet) chatQuiet.textContent = "连接异常";
   } finally {
     if (btnChatSend) btnChatSend.disabled = false;
-    scheduleIdleShrink();
+    if (workMode === "chat") {
+      scheduleIdleShrink();
+    }
   }
 }
 
@@ -1310,6 +1334,10 @@ if (nativeApi) {
       isPinned = Boolean(cmd.value);
       utilPin?.setAttribute("aria-pressed", String(isPinned));
     }
+  });
+
+  nativeApi.onSubtitleConfirmAction?.((accepted) => {
+    resolveConfirm(Boolean(accepted));
   });
 
   if (settingShellMode) {
