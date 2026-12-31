@@ -25,6 +25,12 @@ contextBridge.exposeInMainWorld("lingxiDesktop", {
   setAutoHide(enabled) {
     ipcRenderer.send("island:set-auto-hide", Boolean(enabled));
   },
+  setAiTaskState(active) {
+    ipcRenderer.send("island:ai-task-state", Boolean(active));
+  },
+  notifyAiCursorAction(payload) {
+    ipcRenderer.send("island:ai-cursor-action", payload && typeof payload === "object" ? payload : {});
+  },
   hideIsland() {
     ipcRenderer.send("island:hide");
   },

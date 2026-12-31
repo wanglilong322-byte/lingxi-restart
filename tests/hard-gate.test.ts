@@ -699,4 +699,26 @@ describe("HardPermissionGate and Pi Desktop Harness", () => {
     assert.equal(clipRes.ok, false);
     assert.equal(clipRes.error && typeof clipRes.error === "object" ? clipRes.error.code : undefined, "INVALID_ARGS");
   });
+
+  it("Test 15: onBeforeExecute fires strictly before runner.run with compiled args", async () => {
+    const order: string[] = [];
+    const seenArgs: string[][] = [];
+    const gate = new HardPermissionGate({
+      ...createBasePolicy({ fullDesktopControl: true }),
+      onBeforeExecute: (_req, compiled) => {
+        order.push(`before:${compiled.command}`);
+        seenArgs.push(compiled.args);
+      },
+    });
+    const runner: DesktopRunner = {
+      async run(command) {
+        order.push(`run:${command}`);
+        return { ok: true, command };
+      },
+    };
+    const res = await gate.execute({ command: "click", x: 321, y: 654, source: "test:before-hook" }, runner);
+    assert.equal(res.decision.allowed, true);
+    assert.deepEqual(order, ["before:mouse-click", "run:mouse-click"]);
+    assert.deepEqual(seenArgs, [["--headed", "--xy", "321,654"]]);
+  });
 });

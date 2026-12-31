@@ -16,6 +16,16 @@ const { spawn } = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const path = require("node:path");
+const {
+  TAKEOVER_DISTANCE_PX,
+  AI_ACTION_GRACE_MS,
+  createMouseTakeoverGuard,
+} = require("./takeover-guard.cjs");
+
+const takeoverGuard = createMouseTakeoverGuard({
+  thresholdPx: TAKEOVER_DISTANCE_PX,
+  aiGraceMs: AI_ACTION_GRACE_MS,
+});
 
 const PROJECT_ROOT = path.resolve(__dirname, "..");
 const PORT = Number(process.env.PORT || 18765);
@@ -94,8 +104,41 @@ function applySubIgnoreMouse(nextIgnore) {
   }
 }
 
+function postInterruptToServer(reason) {
+  try {
+    const body = JSON.stringify({ reason });
+    const req = http.request({
+      host: "127.0.0.1",
+      port: PORT,
+      path: "/api/duplex/interrupt",
+      method: "POST",
+      timeout: 1500,
+      headers: {
+        "Content-Type": "application/json",
+        "Content-Length": Buffer.byteLength(body),
+      },
+    });
+    req.on("error", () => {});
+    req.on("timeout", () => req.destroy());
+    req.write(body);
+    req.end();
+  } catch {
+    // Non-fatal
+  }
+}
+
 function evaluateCursorHit() {
   const pt = screen.getCursorScreenPoint();
+  if (takeoverGuard.isActive()) {
+    const check = takeoverGuard.sampleCursor(pt, Date.now());
+    if (check.triggered) {
+      console.log(`[Lingxi Native] USER_MOUSE_TAKEOVER dist=${check.distance}px -> yielding control silently`);
+      postInterruptToServer("user_mouse_takeover");
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        sendHostCommand({ type: "mouse-takeover", distance: check.distance });
+      }
+    }
+  }
   const pad = 6;
   let nearAny = false;
   const mainVis = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
@@ -151,7 +194,7 @@ function evaluateCursorHit() {
     }
   }
 
-  return { anyVisible: mainVis || subVis, nearAny: nearAny || isDragging || subDragging };
+  return { anyVisible: mainVis || subVis, nearAny: nearAny || isDragging || subDragging || takeoverGuard.isActive() };
 }
 
 function scheduleHitTracker() {
@@ -522,6 +565,21 @@ function registerIpc() {
     if (!autoHideEnabled) {
       wakeIslandWindow();
     }
+  });
+
+  ipcMain.on("island:ai-task-state", (_event, active) => {
+    takeoverGuard.setAiActive(Boolean(active), screen.getCursorScreenPoint(), Date.now());
+    if (active) {
+      scheduleHitTracker();
+    }
+  });
+
+  ipcMain.on("island:ai-cursor-action", (_event, payload) => {
+    const pt =
+      payload && typeof payload.x === "number" && typeof payload.y === "number"
+        ? { x: payload.x, y: payload.y }
+        : null;
+    takeoverGuard.notifyAiAction(pt, Date.now());
   });
 
   ipcMain.on("island:hide", () => {

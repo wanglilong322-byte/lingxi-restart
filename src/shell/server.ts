@@ -218,6 +218,40 @@ function isLocalhostHost(urlString: string): boolean {
   }
 }
 
+const PHYSICAL_CURSOR_COMMANDS: ReadonlySet<string> = new Set([
+  "mouse-click",
+  "mouse-move",
+  "drag",
+  "double-click",
+  "triple-click",
+  "click",
+  "focus-window",
+  "launch",
+]);
+
+function extractXyFromArgs(args: string[]): { x: number; y: number } | undefined {
+  for (let i = 0; i < args.length; i += 1) {
+    const token = String(args[i] ?? "").trim();
+    let val: string | undefined;
+    if (token === "--xy" && i + 1 < args.length) {
+      val = String(args[i + 1] ?? "").trim();
+    } else if (token.startsWith("--xy=")) {
+      val = token.slice(5).trim();
+    }
+    if (val) {
+      const parts = val.split(",");
+      if (parts.length === 2) {
+        const x = Number(parts[0].trim());
+        const y = Number(parts[1].trim());
+        if (Number.isFinite(x) && Number.isFinite(y)) {
+          return { x, y };
+        }
+      }
+    }
+  }
+  return undefined;
+}
+
 function findBoardPayloadViolation(body: Record<string, unknown>): string | null {
   const combined = [body.title, body.projectId, body.assignee, body.summary]
     .filter((v): v is string => typeof v === "string" && v.length > 0)
@@ -397,7 +431,29 @@ export async function createShellServer(
     fullDesktopControl: initialFullDesktopControl,
     auditLogPath,
     confirmHandler,
-    onAudit: (entry) => broadcast("audit_entry", entry),
+    onBeforeExecute: (_req, compiled) => {
+      if (PHYSICAL_CURSOR_COMMANDS.has(compiled.command)) {
+        const xy = extractXyFromArgs(compiled.args);
+        broadcast("ai_cursor_action", {
+          command: compiled.command,
+          ...(xy ? xy : {}),
+          phase: "before",
+          ts: Date.now(),
+        });
+      }
+    },
+    onAudit: (entry) => {
+      broadcast("audit_entry", entry);
+      if (entry.executed && PHYSICAL_CURSOR_COMMANDS.has(entry.command)) {
+        const xy = extractXyFromArgs(entry.args);
+        broadcast("ai_cursor_action", {
+          command: entry.command,
+          ...(xy ? xy : {}),
+          phase: "after",
+          ts: Date.now(),
+        });
+      }
+    },
   });
 
   const buildPolicySnapshot = () => ({
@@ -512,6 +568,8 @@ export async function createShellServer(
   let warmLiveChain: Promise<void> = Promise.resolve();
   let livePromptEpoch = 0;
   let activeLiveAbort: AbortController | null = null;
+  let lastVoicePrompt = { text: "", at: 0 };
+  let lastTakeoverAt = 0;
   const disposeWarmLiveHarness = async (): Promise<void> => {
     const old = warmLiveHarness;
     warmLiveHarness = null;
@@ -1004,10 +1062,14 @@ export async function createShellServer(
       if (req.method === "POST" && pathname === "/api/duplex/interrupt") {
         const body = await readJsonBody(req);
         const reason = typeof body.reason === "string" ? body.reason : "user_barge_in";
+        if (reason === "user_mouse_takeover") {
+          lastTakeoverAt = Date.now();
+        }
         livePromptEpoch += 1;
         activeLiveAbort?.abort();
         const result = await duplexSlot.interrupt(reason);
         duplexSlot.setPhase("idle", "interrupt_complete");
+        broadcast("ai_task_state", { active: false, reason });
         sendJson(res, 200, { ok: true, interrupt: result, stats: duplexSlot.getStats() });
         return;
       }
@@ -1308,6 +1370,37 @@ export async function createShellServer(
 
         if (mode === "live") {
           const startedAt = Date.now();
+          const fromVoice = body.fromVoice === true;
+          const normPrompt = promptText.trim().replace(/\s+/g, " ");
+          if (fromVoice) {
+            if (Date.now() - lastTakeoverAt < 4000) {
+              sendJson(res, 200, {
+                ok: false,
+                aborted: true,
+                ignored: true,
+                error: "TAKEOVER_COOLDOWN",
+                mode,
+                durationMs: Date.now() - startedAt,
+                assistantText: "",
+                toolEvents: [],
+              });
+              return;
+            }
+            if (normPrompt === lastVoicePrompt.text && Date.now() - lastVoicePrompt.at < 10_000) {
+              sendJson(res, 200, {
+                ok: false,
+                aborted: true,
+                ignored: true,
+                error: "DUPLICATE_VOICE_PROMPT",
+                mode,
+                durationMs: Date.now() - startedAt,
+                assistantText: "",
+                toolEvents: [],
+              });
+              return;
+            }
+            lastVoicePrompt = { text: normPrompt, at: Date.now() };
+          }
           const fastIntent = parseFastDesktopIntent(promptText);
           if (fastIntent?.kind === "cancel") {
             livePromptEpoch += 1;
@@ -1368,6 +1461,7 @@ export async function createShellServer(
             }
 
             activeLiveAbort = reqAbort;
+            broadcast("ai_task_state", { active: true, mode });
             if (fastIntent) {
               duplexSlot.setPhase("thinking", "fast_intent_started");
               duplexSlot.bindAbortHandler(() => reqAbort.abort());
@@ -1479,6 +1573,7 @@ export async function createShellServer(
             res.off("close", onResClose);
             if (activeLiveAbort === reqAbort) {
               activeLiveAbort = null;
+              broadcast("ai_task_state", { active: false });
             }
             duplexSlot.bindAbortHandler(undefined);
             releaseLock();

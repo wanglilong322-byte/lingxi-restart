@@ -93,6 +93,11 @@ let lastEscAt = 0;
 let isHoveringIsland = false;
 let activePromptController = null;
 let promptInFlight = false;
+let takeoverCooldownUntil = 0;
+let lastVoiceSubmittedText = "";
+let lastVoiceSubmittedAt = 0;
+const VOICE_STOP_RE = /^(?:停|停下|停止|别动|不要动|取消|算了|不要了|中止)[。！!.,\s]*$/;
+const VOICE_DEDUP_WINDOW_MS = 10_000;
 
 function getCombinedTranscript() {
   return [...voiceFinalSegments, voicePartialText].filter(Boolean).join("").trim();
@@ -666,6 +671,24 @@ function connectSse() {
     }
   });
 
+  es.addEventListener("ai_task_state", (ev) => {
+    try {
+      const payload = JSON.parse(ev.data);
+      nativeApi?.setAiTaskState?.(Boolean(payload.active));
+    } catch {
+      // Ignore
+    }
+  });
+
+  es.addEventListener("ai_cursor_action", (ev) => {
+    try {
+      const payload = JSON.parse(ev.data);
+      nativeApi?.notifyAiCursorAction?.(payload);
+    } catch {
+      // Ignore
+    }
+  });
+
   es.addEventListener("orchestrator_updated", (ev) => {
     try {
       const payload = JSON.parse(ev.data);
@@ -864,7 +887,26 @@ async function commitVoiceTranscript({ stopMic = false } = {}) {
     }
     return;
   }
-  // Keep mic armed in 7x24 silent standby across commands (MiniSkydive-style)
+  if (VOICE_STOP_RE.test(text)) {
+    await emergencyStop();
+    return;
+  }
+  const now = Date.now();
+  // Yield silently right after user moved the mouse to take over control
+  if (now < takeoverCooldownUntil) {
+    return;
+  }
+  // Do NOT let ambient speech abort or restart an already-running desktop task
+  if (promptInFlight) {
+    return;
+  }
+  // Deduplicate identical repeated voice transcripts within 10s
+  if (text === lastVoiceSubmittedText && now - lastVoiceSubmittedAt < VOICE_DEDUP_WINDOW_MS) {
+    return;
+  }
+  lastVoiceSubmittedText = text;
+  lastVoiceSubmittedAt = now;
+  // Keep mic armed in 7x24 silent standby across commands
   await submitPrompt(text, { fromVoice: true });
 }
 
@@ -1483,6 +1525,7 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
   const controller = new AbortController();
   activePromptController = controller;
   promptInFlight = true;
+  nativeApi?.setAiTaskState?.(true);
 
   if (btnChatSend) btnChatSend.disabled = true;
   if (workMode === "chat") {
@@ -1504,10 +1547,13 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
     const res = await fetch("/api/session/prompt", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ prompt: cleanPrompt, mode }),
+      body: JSON.stringify({ prompt: cleanPrompt, mode, fromVoice: Boolean(fromVoice) }),
       signal: controller.signal,
     });
     const data = await res.json();
+    if (data.ignored) {
+      return;
+    }
     if (data.aborted) {
       if (chatQuiet) chatQuiet.textContent = "已停止";
       return;
@@ -1550,6 +1596,7 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
     if (activePromptController === controller) {
       activePromptController = null;
       promptInFlight = false;
+      nativeApi?.setAiTaskState?.(false);
     }
     if (btnChatSend) btnChatSend.disabled = false;
     if (workMode === "chat") {
@@ -1712,6 +1759,27 @@ if (nativeApi) {
       toggleVoiceRecording();
     } else if (cmd.type === "emergency-stop") {
       emergencyStop();
+    } else if (cmd.type === "mouse-takeover") {
+      // Silent yield: user moved the physical mouse; abort in-flight task and stay silent for 5s.
+      clearTimeout(voiceAutoExecTimer);
+      voiceAutoExecTimer = null;
+      voiceFinalSegments = [];
+      voicePartialText = "";
+      takeoverCooldownUntil = Date.now() + 5000;
+      if (activePromptController) {
+        try {
+          activePromptController.abort();
+        } catch {
+          // Ignore
+        }
+        activePromptController = null;
+      }
+      promptInFlight = false;
+      nativeApi?.setAiTaskState?.(false);
+      pushSubtitle({ visible: false });
+      if (workMode === "silent" && currentState !== "idle") {
+        setState("idle");
+      }
     } else if (cmd.type === "pin-changed") {
       isPinned = Boolean(cmd.value);
       utilPin?.setAttribute("aria-pressed", String(isPinned));

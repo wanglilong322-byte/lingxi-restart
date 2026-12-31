@@ -70,6 +70,10 @@ export interface GatePolicy {
   fullDesktopControl?: boolean;
   auditLogPath?: string;
   onAudit?: (entry: AuditLogEntry) => void;
+  onBeforeExecute?: (
+    req: DesktopActionRequest,
+    compiled: { command: string; args: string[] },
+  ) => void;
   confirmHandler?: (
     req: DesktopActionRequest,
     reason: string,

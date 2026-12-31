@@ -683,6 +683,14 @@ export class HardPermissionGate {
     if (req.signal) runOpts.signal = req.signal;
     const runStart = Date.now();
     try {
+      this.policy.onBeforeExecute?.(req, {
+        command: compiled.command,
+        args: [...compiled.args],
+      });
+    } catch {
+      // Non-fatal observer hook
+    }
+    try {
       const rawResult = await runner.run(
         compiled.command,
         compiled.args,

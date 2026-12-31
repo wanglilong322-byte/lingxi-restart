@@ -44,6 +44,16 @@ const { createDebounceGuard, HOTKEY_DEBOUNCE_MS } = require("../desktop/hotkey-g
   HOTKEY_DEBOUNCE_MS: number;
   createDebounceGuard: (windowMs?: number) => (now: number) => boolean;
 };
+const { createMouseTakeoverGuard, TAKEOVER_DISTANCE_PX, AI_ACTION_GRACE_MS } = require("../desktop/takeover-guard.cjs") as {
+  TAKEOVER_DISTANCE_PX: number;
+  AI_ACTION_GRACE_MS: number;
+  createMouseTakeoverGuard: (opts?: { thresholdPx?: number; aiGraceMs?: number }) => {
+    isActive: () => boolean;
+    setAiActive: (active: boolean, pt: { x: number; y: number } | null, now?: number) => void;
+    notifyAiAction: (pt: { x: number; y: number } | null, now?: number) => void;
+    sampleCursor: (pt: { x: number; y: number }, now?: number) => { triggered: boolean; distance: number };
+  };
+};
 
 const SEED = Number(process.env.LINGXI_PBT_SEED ?? 20270101) >>> 0;
 const TEST_AUDIT_LOG = "F:\\新灵犀-新起跑\\logs\\test-properties-audit.jsonl";
@@ -892,6 +902,49 @@ describe(`Stage A Property-Based Tests (seed=${SEED})`, () => {
         assert.equal(cache.size(), 0);
       },
       1501,
+    );
+  });
+
+  it("P16: mouse takeover guard ignores AI grace moves and small jitter, triggers once on human move >= 48px", () => {
+    forAll(
+      "P16-mouse-takeover",
+      400,
+      (rng) => ({
+        startX: randInt(rng, 100, 1500),
+        startY: randInt(rng, 100, 900),
+        aiJumpX: randInt(rng, 100, 1500),
+        aiJumpY: randInt(rng, 100, 900),
+        jitterDx: randInt(rng, -20, 20),
+        jitterDy: randInt(rng, -20, 20),
+        humanDx: randInt(rng, TAKEOVER_DISTANCE_PX, 300) * (rng() < 0.5 ? -1 : 1),
+        humanDy: randInt(rng, 0, 150) * (rng() < 0.5 ? -1 : 1),
+      }),
+      ({ startX, startY, aiJumpX, aiJumpY, jitterDx, jitterDy, humanDx, humanDy }) => {
+        const guard = createMouseTakeoverGuard({
+          thresholdPx: TAKEOVER_DISTANCE_PX,
+          aiGraceMs: AI_ACTION_GRACE_MS,
+        });
+        let t = 1000;
+        guard.setAiActive(true, { x: startX, y: startY }, t);
+        assert.equal(guard.isActive(), true);
+
+        // AI-initiated jump inside grace window must NEVER trigger takeover
+        guard.notifyAiAction({ x: aiJumpX, y: aiJumpY }, t);
+        const insideGrace = guard.sampleCursor({ x: aiJumpX, y: aiJumpY }, t + 100);
+        assert.equal(insideGrace.triggered, false);
+
+        // Small jitter after grace window must NOT trigger
+        t += AI_ACTION_GRACE_MS + 50;
+        const jitter = guard.sampleCursor({ x: aiJumpX + jitterDx, y: aiJumpY + jitterDy }, t);
+        assert.equal(jitter.triggered, false);
+
+        // Deliberate human move >= thresholdPx MUST trigger once and disarm
+        const human = guard.sampleCursor({ x: aiJumpX + humanDx, y: aiJumpY + humanDy }, t + 50);
+        assert.equal(human.triggered, true);
+        assert.equal(guard.isActive(), false);
+        assert.equal(guard.sampleCursor({ x: aiJumpX + humanDx + 500, y: aiJumpY + humanDy + 500 }, t + 100).triggered, false);
+      },
+      1601,
     );
   });
 });
