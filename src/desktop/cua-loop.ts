@@ -60,6 +60,7 @@ export interface CuaLoopOptions {
   signal?: AbortSignal;
   maxSteps?: number;
   maxRunMs?: number;
+  vlmTimeoutMs?: number;
   compressJpeg?: boolean;
   tmpDir?: string;
 }
@@ -295,10 +296,64 @@ function formatRecentSteps(steps: CuaStepRecord[]): string {
     .join("\n");
 }
 
-function isAbortError(err: unknown, signal?: AbortSignal): boolean {
-  if (signal?.aborted) return true;
+function isUserAbort(signal?: AbortSignal): boolean {
+  return Boolean(signal?.aborted);
+}
+
+function isTimeoutError(err: unknown): boolean {
   if (!(err instanceof Error)) return false;
-  return err.name === "AbortError" || (err as { code?: unknown }).code === "ABORT_ERR";
+  return (
+    err.name === "TimeoutError" ||
+    (err.name === "AbortError" && /timeout/i.test(err.message))
+  );
+}
+
+function detectMentionedAppAliases(
+  prompt: string,
+): { appName: string; aliases: string[] } | null {
+  const lower = String(prompt ?? "").toLowerCase();
+  if (!lower) return null;
+  // Skip pre-focus if the user is only asking to close/quit the app without other actions.
+  if (/(?:关闭|关掉|退出|叉掉)/.test(prompt) && !/(?:打开|启动|拉起|输入|发送|聊天|找|点)/.test(prompt)) {
+    return null;
+  }
+  for (const [key, list] of Object.entries(APP_NAME_ALIASES)) {
+    const candidates = [key, ...list];
+    if (candidates.some((item) => item && lower.includes(item.toLowerCase()))) {
+      return { appName: list[0] ?? key, aliases: [...new Set([key, ...list])] };
+    }
+  }
+  return null;
+}
+
+function findMatchingWindowDetailed(
+  data: unknown,
+  aliases: string[],
+): { id: string; title: string; isFocused: boolean; minimized: boolean } | null {
+  const list = Array.isArray(data)
+    ? data
+    : data && typeof data === "object" && Array.isArray((data as { windows?: unknown }).windows)
+      ? (data as { windows: unknown[] }).windows
+      : [];
+  const needles = aliases.map((a) => a.toLowerCase()).filter(Boolean);
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const rec = item as Record<string, unknown>;
+    const id = typeof rec.id === "string" ? rec.id.trim() : "";
+    if (!id) continue;
+    const title = String(rec.title ?? "");
+    const app = String(rec.app ?? rec.app_name ?? "").replace(/\.exe$/i, "");
+    const hay = `${title} ${app}`.toLowerCase();
+    if (needles.some((n) => hay.includes(n))) {
+      return {
+        id,
+        title: title || app,
+        isFocused: rec.is_focused === true,
+        minimized: rec.minimized === true,
+      };
+    }
+  }
+  return null;
 }
 
 function formatGateFailure(
@@ -330,11 +385,12 @@ async function callCuaVisionModel(
   base64Img: string,
   vlmPrompt: string,
   signal?: AbortSignal,
+  vlmTimeoutMs = 25_000,
 ): Promise<{ content: string; input: number; output: number; total: number }> {
   const base = (llmConfig.baseUrl ?? "").replace(/\/$/, "");
   const model = llmConfig.visionModel || llmConfig.model;
   const apiKey = llmConfig.apiKey || "local-no-key";
-  const timeoutSig = AbortSignal.timeout(20_000);
+  const timeoutSig = AbortSignal.timeout(vlmTimeoutMs);
   const fetchSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
 
   let res: Response;
@@ -530,6 +586,44 @@ export async function runCuaDesktopLoop(
     };
   }
 
+  // Generic pre-loop auto-focus: if the mentioned app is already running in the background or minimized,
+  // bring it to the foreground once via HardPermissionGate before screenshot #1 (saves 2-3 VLM steps).
+  const mentionedApp = detectMentionedAppAliases(prompt);
+  if (mentionedApp) {
+    try {
+      const listRes = await runner.run("list-windows", [], signal ? { signal } : {});
+      if (signal?.aborted || listRes.aborted) return abortResult();
+      if (listRes.ok) {
+        const win = findMatchingWindowDetailed(listRes.data, mentionedApp.aliases);
+        if (win && (!win.isFocused || win.minimized)) {
+          const focusOut = await gate.execute(
+            {
+              source: "cua:prefocus",
+              command: "focus-window",
+              windowId: win.id,
+              targetWindow: win.title,
+              targetApp: mentionedApp.appName,
+              signal,
+            },
+            runner,
+          );
+          if (focusOut.result?.aborted || signal?.aborted) return abortResult();
+          toolEvents.push({
+            toolName: "focus-window",
+            args: { windowId: win.id, app: mentionedApp.appName, prefocus: true },
+            isError: !(focusOut.decision.allowed && focusOut.result?.ok),
+          });
+          if (focusOut.decision.allowed && focusOut.result?.ok) {
+            const slept = await abortableSleep(250, signal);
+            if (!slept) return abortResult();
+          }
+        }
+      }
+    } catch {
+      // Non-fatal: continue to normal screenshot loop
+    }
+  }
+
   for (let stepIdx = 1; stepIdx <= maxSteps; stepIdx += 1) {
     if (signal?.aborted) return abortResult();
     if (Date.now() - startedAt >= maxRunMs) {
@@ -617,7 +711,7 @@ export async function runCuaDesktopLoop(
       '{"action":"key","key":"ctrl+a","reason":"..."}',
       '{"action":"wait","ms":800,"reason":"..."}',
       '{"action":"done","summary":"..."}',
-      "提醒：QQ/微信等严禁把顶部搜索框误当底部聊天输入框；任务在画面上确实完成后再输出 done。",
+      "提醒：若目标软件不在画面上，优先用 launch 唤起，不要反复点击桌面或任务栏图标；QQ/微信等严禁把顶部搜索框误当底部聊天输入框；任务在画面上确实完成后再输出 done。",
     ].join("\n");
 
     const vlmT0 = Date.now();
@@ -629,14 +723,16 @@ export async function runCuaDesktopLoop(
         imgBuf.toString("base64"),
         vlmPrompt,
         signal,
+        options.vlmTimeoutMs ?? 25_000,
       );
       rawContent = vlmOut.content;
       if (Number.isFinite(vlmOut.input)) usage.input += vlmOut.input;
       if (Number.isFinite(vlmOut.output)) usage.output += vlmOut.output;
       if (Number.isFinite(vlmOut.total)) usage.total += vlmOut.total;
     } catch (err) {
-      if (isAbortError(err, signal)) return abortResult();
-      const msg = err instanceof Error ? err.message : String(err);
+      if (isUserAbort(signal)) return abortResult();
+      const timedOut = isTimeoutError(err);
+      const msg = timedOut ? "VLM_TIMEOUT" : (err instanceof Error ? err.message : String(err));
       steps.push({ step: stepIdx, action: "vlm", ok: false, error: msg, vlmMs: Date.now() - vlmT0, actionMs: 0 });
       consecutiveErrors += 1;
       if (consecutiveErrors >= 2) {

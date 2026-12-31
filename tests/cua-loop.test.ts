@@ -447,4 +447,106 @@ describe("Single-hop CUA desktop loop", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("retries on single VLM timeout without treating it as user abort", async () => {
+    let calls = 0;
+    const server = http.createServer((_req, res) => {
+      calls += 1;
+      if (calls === 1) {
+        // Delay past vlmTimeoutMs (120ms) to simulate an upstream timeout
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.writeHead(200, { "Content-Type": "application/json" });
+            res.end(JSON.stringify({ choices: [{ message: { content: '{"action":"done","summary":"late"}' } }] }));
+          }
+        }, 400);
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: '{"action":"done","summary":"recovered after timeout"}' } }] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const tinyPngB64 = makeTinyPng(64, 64).toString("base64");
+    const runner: DesktopRunner = {
+      async run(command) {
+        if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64 } };
+        if (command === "list-displays") return { ok: true, command, data: [] };
+        return { ok: true, command };
+      },
+    };
+    try {
+      const res = await runCuaDesktopLoop("截图看看当前屏幕有什么", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-cua",
+          apiKey: "local-no-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        vlmTimeoutMs: 120,
+        compressJpeg: false,
+      });
+      assert.equal(res.ok, true);
+      assert.equal(res.aborted, undefined);
+      assert.equal(res.assistantText, "recovered after timeout");
+      assert.equal(res.steps[0]?.error, "VLM_TIMEOUT");
+      assert.equal(calls, 2);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("auto-focuses an already-running minimized mentioned app before screenshot #1", async () => {
+    const order: string[] = [];
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { content: '{"action":"done","summary":"focused qq"}' } }] }));
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const tinyPngB64 = makeTinyPng(64, 64).toString("base64");
+    const runner: DesktopRunner = {
+      async run(command) {
+        order.push(command);
+        if (command === "list-windows") {
+          return {
+            ok: true,
+            command,
+            data: [{ id: "w-qq-9", title: "QQ", app_name: "QQ.exe", is_focused: false, minimized: true }],
+          };
+        }
+        if (command === "focus-window") {
+          return { ok: true, command, receipt: { command, delivered: true, durationMs: 10, completedAt: new Date().toISOString() } };
+        }
+        if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64 } };
+        if (command === "list-displays") return { ok: true, command, data: [] };
+        return { ok: true, command };
+      },
+    };
+    try {
+      const res = await runCuaDesktopLoop("打开QQ找我的手机", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-cua",
+          apiKey: "local-no-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        compressJpeg: false,
+      });
+      assert.equal(res.ok, true);
+      assert.deepEqual(order.slice(0, 3), ["list-windows", "focus-window", "screenshot"]);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });
