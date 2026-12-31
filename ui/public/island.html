@@ -57,7 +57,7 @@
             <span class="idle-status-dot" id="idle-status-dot" aria-label="系统在线"></span>
             <span class="idle-label">灵犀</span>
           </button>
-          <button type="button" class="idle-mic-dot" id="btn-idle-mic" title="开启语音活动态" aria-label="语音">
+          <button type="button" class="idle-mic-dot" id="btn-idle-mic" title="开启看屏/语音活动态 (Alt+Space)" aria-label="语音">
             <span class="mic-dot-core"></span>
           </button>
         </div>
@@ -84,9 +84,9 @@
           </button>
         </div>
 
-        <!-- State 3: Quick Drawer Card (340px wide) -->
+        <!-- State 3: Redesigned Quick Drawer Card (356px wide) -->
         <div class="view view-drawer" id="view-drawer">
-          <!-- Serene header row -->
+          <!-- Serene header: logo + 灵犀 / v0.1 | right: Codex/AGY/DSH + collapse -->
           <header class="drawer-header">
             <div class="header-brand">
               <span class="dolphin-badge drawer-badge" aria-hidden="true">
@@ -95,9 +95,23 @@
                 </svg>
               </span>
               <span class="idle-status-dot" id="drawer-status-dot"></span>
-              <span class="drawer-title">灵犀</span>
+              <span class="brand-text">
+                <span class="drawer-title">灵犀</span>
+                <span class="drawer-version">v0.1</span>
+              </span>
             </div>
-            <div class="header-actions">
+            <div class="header-right">
+              <div class="adapter-dots header-adapters" id="adapter-dots" aria-label="通道状态">
+                <span class="ad-item" id="ad-codex" data-health="standby" title="Codex：检测中">
+                  <i class="ad-dot"></i><span>Codex</span>
+                </span>
+                <span class="ad-item" id="ad-antigravity" data-health="standby" title="AGY：检测中">
+                  <i class="ad-dot"></i><span>AGY</span>
+                </span>
+                <span class="ad-item" id="ad-dsh" data-health="standby" title="DSH：检测中">
+                  <i class="ad-dot"></i><span>DSH</span>
+                </span>
+              </div>
               <button type="button" class="hdr-collapse-btn" id="btn-collapse" title="收起为胶囊" aria-label="收起为胶囊">
                 <svg class="icon-svg" viewBox="0 0 24 24" aria-hidden="true">
                   <line x1="6" y1="12" x2="18" y2="12" />
@@ -106,7 +120,7 @@
             </div>
           </header>
 
-          <!-- Top utility row: 5 circular minimalist icon buttons -->
+          <!-- Top utility row: 皮肤 | 设置 | 体检 | 指挥台 | 置顶 -->
           <nav class="util-row" aria-label="快捷工具">
             <button type="button" class="util-btn" id="util-theme" title="切换皮肤主题" aria-expanded="false">
               <span class="util-circle">
@@ -120,17 +134,17 @@
               </span>
               <span class="util-label">设置</span>
             </button>
-            <button type="button" class="util-btn" id="util-probe" title="刷新适配器健康体检">
+            <button type="button" class="util-btn" id="util-probe" title="通道体检与配对" aria-expanded="false">
               <span class="util-circle">
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12 2.5-6H21"/></svg>
               </span>
               <span class="util-label">体检</span>
             </button>
-            <button type="button" class="util-btn" id="util-voice" title="切换语音/活动态">
+            <button type="button" class="util-btn" id="btn-enter-console" title="进入指挥台" aria-label="进入指挥台">
               <span class="util-circle">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="4" width="7.5" height="7" rx="1.6"/><rect x="13" y="4" width="7.5" height="7" rx="1.6"/><rect x="3.5" y="13" width="7.5" height="7" rx="1.6"/><rect x="13" y="13" width="7.5" height="7" rx="1.6"/></svg>
               </span>
-              <span class="util-label">语音</span>
+              <span class="util-label">指挥台</span>
             </button>
             <button type="button" class="util-btn" id="util-pin" title="置顶窗口" aria-pressed="true">
               <span class="util-circle">
@@ -140,7 +154,7 @@
             </button>
           </nav>
 
-          <!-- Floating 4-theme selector bubble (does not expand drawer height) -->
+          <!-- Floating 4-theme selector bubble (overlay, does not expand drawer height) -->
           <div class="theme-bubble" id="popover-theme" hidden>
             <span class="theme-bubble-caret" aria-hidden="true"></span>
             <div class="theme-grid" role="group" aria-label="选择皮肤主题">
@@ -151,74 +165,115 @@
             </div>
           </div>
 
-          <!-- Inline compact settings popover (toggled by 设置) -->
-          <div class="inline-popover" id="popover-settings" hidden>
-            <div class="setting-row">
-              <span>桌面总控制授权</span>
-              <button type="button" class="toggle-pill" id="btn-toggle-desktop-control" aria-pressed="true">已开启</button>
-            </div>
-            <div class="setting-row muted">
-              <span>模型通道</span>
-              <span id="setting-model">检测中…</span>
-            </div>
-            <div class="setting-row muted">
-              <span>桌面壳模式</span>
-              <span id="setting-shell-mode">Web / App</span>
-            </div>
-          </div>
-
           <!-- Subtle toast feedback -->
           <div class="island-toast" id="island-toast" hidden></div>
 
-          <!-- Middle section: collapsible minimal chat box -->
-          <section class="chat-card" id="chat-card" aria-label="快捷对话">
-            <div class="chat-top">
-              <span class="chat-quiet" id="chat-quiet">已就绪，随时吩咐</span>
-              <button type="button" class="chat-chevron" id="btn-chat-toggle" title="折叠/展开对话" aria-expanded="true" aria-label="折叠或展开对话">
-                <svg class="icon-svg icon-chevron" viewBox="0 0 24 24" aria-hidden="true">
-                  <path d="M6.5 9.5L12 15l5.5-5.5" />
-                </svg>
-              </button>
-            </div>
-            <div class="chat-body" id="chat-body">
-              <div class="chat-reply" id="chat-reply" hidden></div>
-              <form class="chat-form" id="chat-form">
-                <input
-                  type="text"
-                  id="chat-input"
-                  class="chat-input"
-                  placeholder="说点什么…"
-                  autocomplete="off"
-                  aria-label="发送指令"
-                />
-                <button type="submit" class="chat-send" id="btn-chat-send" title="发送" aria-label="发送">
-                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+          <!-- MAIN VIEW (hidden when Settings or Health sub-panel is open) -->
+          <div class="drawer-pane" id="drawer-main-view">
+            <!-- In-island dispatch / high-risk approval confirmation card -->
+            <section class="confirm-card" id="island-confirm-card" hidden aria-live="assertive">
+              <div class="confirm-head">
+                <span class="confirm-title" id="confirm-title">派单确认</span>
+                <span class="confirm-badge" id="confirm-badge">预览</span>
+              </div>
+              <pre class="confirm-body" id="confirm-body"></pre>
+              <div class="confirm-actions">
+                <button type="button" class="confirm-btn cancel" id="btn-confirm-reject">取消</button>
+                <button type="button" class="confirm-btn primary" id="btn-confirm-accept">确认派单</button>
+              </div>
+            </section>
+
+            <!-- Collapsible minimal chat / silent work card -->
+            <section class="chat-card" id="chat-card" data-mode="silent" aria-label="快捷对话">
+              <div class="chat-top">
+                <span class="chat-quiet" id="chat-quiet">已就绪，随时吩咐</span>
+                <button type="button" class="chat-chevron" id="btn-chat-toggle" title="折叠/展开对话" aria-expanded="true" aria-label="折叠或展开对话">
+                  <svg class="icon-svg icon-chevron" viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M6.5 9.5L12 15l5.5-5.5" />
+                  </svg>
                 </button>
-              </form>
+              </div>
+              <div class="chat-body" id="chat-body">
+                <div class="chat-messages" id="chat-messages" hidden></div>
+                <div class="chat-reply" id="chat-reply" hidden></div>
+                <form class="chat-form" id="chat-form">
+                  <input
+                    type="text"
+                    id="chat-input"
+                    class="chat-input"
+                    placeholder="说点什么…"
+                    autocomplete="off"
+                    aria-label="发送指令"
+                  />
+                  <button type="submit" class="chat-send" id="btn-chat-send" title="发送" aria-label="发送">
+                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M13 6l6 6-6 6"/></svg>
+                  </button>
+                </form>
+              </div>
+            </section>
+
+            <!-- Balanced bottom bar: Silent / Chat switch | Voice button -->
+            <footer class="bottom-pill" aria-label="模式切换与语音入口">
+              <div class="mode-switch" role="tablist" aria-label="交互模式">
+                <button type="button" class="mode-btn is-active" id="btn-mode-silent" data-mode="silent" role="tab" aria-selected="true">静默</button>
+                <button type="button" class="mode-btn" id="btn-mode-chat" data-mode="chat" role="tab" aria-selected="false">Chat</button>
+              </div>
+              <button type="button" class="voice-pill-btn" id="btn-bottom-voice" title="语音输入 (Alt+Space / 展开时 Space)" aria-label="语音输入">
+                <svg class="icon-svg voice-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3M8.5 21h7"/></svg>
+                <span>语音</span>
+              </button>
+            </footer>
+          </div>
+
+          <!-- SETTINGS SUB-PANEL (mutually exclusive with main view) -->
+          <section class="sub-panel" id="panel-settings" hidden aria-label="灵犀设置">
+            <div class="sub-panel-head">
+              <span class="sub-panel-title">设置</span>
+              <button type="button" class="sub-back-btn" id="btn-settings-back">返回</button>
+            </div>
+            <div class="setting-list">
+              <label class="setting-row stacked">
+                <span class="setting-label">大模型通道</span>
+                <select id="setting-model-select" class="setting-select" aria-label="选择大模型">
+                  <option value="">加载中…</option>
+                </select>
+              </label>
+              <div class="setting-row">
+                <span>交互模式</span>
+                <button type="button" class="toggle-pill" id="btn-setting-mode">静默工作</button>
+              </div>
+              <div class="setting-row">
+                <span>桌面总控制授权</span>
+                <button type="button" class="toggle-pill" id="btn-toggle-desktop-control" aria-pressed="true">已开启</button>
+              </div>
+              <div class="setting-row">
+                <span>空闲自动隐藏</span>
+                <button type="button" class="toggle-pill" id="btn-toggle-autohide" aria-pressed="false">关闭</button>
+              </div>
+              <div class="setting-row muted">
+                <span>快捷键</span>
+                <span>Ctrl+Shift+L · Alt+Space</span>
+              </div>
+              <div class="setting-row muted">
+                <span>桌面壳</span>
+                <span id="setting-shell-mode">检测中…</span>
+              </div>
             </div>
           </section>
 
-          <!-- Bottom unified pill bar -->
-          <footer class="bottom-pill" aria-label="适配器状态与指挥台入口">
-            <div class="adapter-dots" id="adapter-dots">
-              <span class="ad-item" id="ad-codex" data-health="standby" title="Codex：检测中">
-                <i class="ad-dot"></i><span>Codex</span>
-              </span>
-              <span class="ad-item" id="ad-antigravity" data-health="standby" title="AGY：检测中">
-                <i class="ad-dot"></i><span>AGY</span>
-              </span>
-              <span class="ad-item" id="ad-dsh" data-health="standby" title="DSH：检测中">
-                <i class="ad-dot"></i><span>DSH</span>
-              </span>
+          <!-- HEALTH & PAIRING SUB-PANEL (mutually exclusive with main view) -->
+          <section class="sub-panel" id="panel-health" hidden aria-label="通道体检与配对">
+            <div class="sub-panel-head">
+              <span class="sub-panel-title">通道体检与配对</span>
+              <div class="sub-head-actions">
+                <button type="button" class="sub-back-btn accent" id="btn-health-refresh">重检</button>
+                <button type="button" class="sub-back-btn" id="btn-health-back">返回</button>
+              </div>
             </div>
-            <span class="bottom-divider" aria-hidden="true"></span>
-            <a class="enter-console" id="btn-enter-console" href="/" target="_blank" rel="noopener">
-              <span>进入指挥台</span>
-              <svg class="icon-svg icon-arrow" viewBox="0 0 24 24" aria-hidden="true">
-                <path d="M9.5 6.5L15 12l-5.5 5.5" />
-              </svg>
-            </a>
-          </footer>
+            <div class="health-list" id="health-list">
+              <div class="health-empty">正在检测本机通道状态…</div>
+            </div>
+          </section>
         </div>
       </section>
     </main>

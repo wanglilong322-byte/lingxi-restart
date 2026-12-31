@@ -26,7 +26,7 @@ const ICON_PATH = fs.existsSync(ICO_PATH) ? ICO_PATH : PNG_ICON_PATH;
 const USER_DATA_DIR = path.join(PROJECT_ROOT, "data", "electron-user-data");
 
 const WIN_W = 560;
-const WIN_H = 580;
+const WIN_H = 600;
 const TOGGLE_HOTKEY = "CommandOrControl+Shift+L";
 
 // Keep Electron cache isolated inside gitignored data/
@@ -43,6 +43,7 @@ for (const arg of process.argv.slice(1)) {
 }
 
 let mainWindow = null;
+let consoleWindow = null;
 let tray = null;
 let serverChild = null;
 let isPinned = true;
@@ -176,6 +177,56 @@ function sendHostCommand(payload) {
   }
 }
 
+function openConsoleWindow() {
+  if (consoleWindow && !consoleWindow.isDestroyed()) {
+    if (consoleWindow.isMinimized()) {
+      consoleWindow.restore();
+    }
+    consoleWindow.show();
+    consoleWindow.focus();
+    return;
+  }
+
+  consoleWindow = new BrowserWindow({
+    width: 1280,
+    height: 820,
+    minWidth: 960,
+    minHeight: 640,
+    center: true,
+    show: false,
+    backgroundColor: "#060a14",
+    autoHideMenuBar: true,
+    title: "灵犀 · 指挥台",
+    icon: fs.existsSync(ICON_PATH) ? ICON_PATH : undefined,
+    webPreferences: {
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  consoleWindow.once("ready-to-show", () => {
+    if (consoleWindow && !consoleWindow.isDestroyed()) {
+      consoleWindow.show();
+      consoleWindow.focus();
+    }
+  });
+
+  consoleWindow.webContents.setWindowOpenHandler(({ url }) => {
+    if (isAllowedOrigin(url)) {
+      return { action: "allow" };
+    }
+    shell.openExternal(url);
+    return { action: "deny" };
+  });
+
+  consoleWindow.on("closed", () => {
+    consoleWindow = null;
+  });
+
+  consoleWindow.loadURL(CONSOLE_URL);
+}
+
 function rebuildTrayMenu() {
   if (!tray) return;
   const menu = Menu.buildFromTemplate([
@@ -212,7 +263,7 @@ function rebuildTrayMenu() {
     {
       label: "进入指挥台",
       click: () => {
-        shell.openExternal(CONSOLE_URL);
+        openConsoleWindow();
       },
     },
     {
@@ -318,7 +369,7 @@ function registerIpc() {
   });
 
   ipcMain.on("island:open-console", () => {
-    shell.openExternal(CONSOLE_URL);
+    openConsoleWindow();
   });
 
   ipcMain.handle("island:get-env", () => getEnvInfo());
@@ -368,13 +419,15 @@ function createWindow() {
     if (!targetUrl.startsWith(ISLAND_URL)) {
       event.preventDefault();
       if (isAllowedOrigin(targetUrl)) {
-        shell.openExternal(targetUrl);
+        openConsoleWindow();
       }
     }
   });
 
   mainWindow.webContents.setWindowOpenHandler(({ url }) => {
     if (isAllowedOrigin(url)) {
+      openConsoleWindow();
+    } else {
       shell.openExternal(url);
     }
     return { action: "deny" };
@@ -409,6 +462,9 @@ function createWindow() {
 
   mainWindow.on("closed", () => {
     stopHitTracker();
+    if (consoleWindow && !consoleWindow.isDestroyed()) {
+      consoleWindow.close();
+    }
     mainWindow = null;
   });
 

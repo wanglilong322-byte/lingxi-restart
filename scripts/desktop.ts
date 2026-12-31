@@ -67,7 +67,7 @@ async function main(): Promise<void> {
           frameless: true,
           clickThrough: true,
           alwaysOnTop: true,
-          windowSize: "560x580",
+          windowSize: "560x600",
         },
         null,
         2,

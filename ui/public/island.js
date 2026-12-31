@@ -7,7 +7,6 @@ const bodyEl = document.body;
 const btnExpand = document.getElementById("btn-expand");
 const btnIdleMic = document.getElementById("btn-idle-mic");
 const btnActiveStop = document.getElementById("btn-active-stop");
-const btnHdrMic = document.getElementById("btn-hdr-mic");
 const btnCollapse = document.getElementById("btn-collapse");
 
 const activeStatusEl = document.getElementById("active-status");
@@ -16,33 +15,75 @@ const activeSubEl = document.getElementById("active-sub");
 const utilTheme = document.getElementById("util-theme");
 const utilSettings = document.getElementById("util-settings");
 const utilProbe = document.getElementById("util-probe");
-const utilVoice = document.getElementById("util-voice");
+const btnEnterConsole = document.getElementById("btn-enter-console");
 const utilPin = document.getElementById("util-pin");
 
 const popoverTheme = document.getElementById("popover-theme");
-const popoverSettings = document.getElementById("popover-settings");
 const themeChips = Array.from(document.querySelectorAll(".theme-chip"));
 
+const drawerMainView = document.getElementById("drawer-main-view");
+const panelSettings = document.getElementById("panel-settings");
+const panelHealth = document.getElementById("panel-health");
+const btnSettingsBack = document.getElementById("btn-settings-back");
+const btnHealthBack = document.getElementById("btn-health-back");
+const btnHealthRefresh = document.getElementById("btn-health-refresh");
+const healthListEl = document.getElementById("health-list");
+
+const settingModelSelect = document.getElementById("setting-model-select");
+const btnSettingMode = document.getElementById("btn-setting-mode");
 const btnToggleDesktopControl = document.getElementById("btn-toggle-desktop-control");
-const settingModel = document.getElementById("setting-model");
+const btnToggleAutohide = document.getElementById("btn-toggle-autohide");
 const settingShellMode = document.getElementById("setting-shell-mode");
 
 const toastEl = document.getElementById("island-toast");
 
+const confirmCard = document.getElementById("island-confirm-card");
+const confirmTitle = document.getElementById("confirm-title");
+const confirmBadge = document.getElementById("confirm-badge");
+const confirmBody = document.getElementById("confirm-body");
+const btnConfirmReject = document.getElementById("btn-confirm-reject");
+const btnConfirmAccept = document.getElementById("btn-confirm-accept");
+
 const chatCard = document.getElementById("chat-card");
 const chatQuiet = document.getElementById("chat-quiet");
+const chatMessages = document.getElementById("chat-messages");
 const chatReply = document.getElementById("chat-reply");
 const btnChatToggle = document.getElementById("btn-chat-toggle");
 const chatForm = document.getElementById("chat-form");
 const chatInput = document.getElementById("chat-input");
 const btnChatSend = document.getElementById("btn-chat-send");
 
+const btnModeSilent = document.getElementById("btn-mode-silent");
+const btnModeChat = document.getElementById("btn-mode-chat");
+const btnBottomVoice = document.getElementById("btn-bottom-voice");
+
 let currentState = "idle";
+let currentDrawerView = "main"; // "main" | "settings" | "health"
 let returnToState = "idle";
 let idleShrinkTimer = null;
 let toastTimer = null;
 let llmConfigured = false;
 let isPinned = true;
+let workMode = loadPref("lingxi.workMode", "silent") === "chat" ? "chat" : "silent";
+let autoHideEnabled = loadPref("lingxi.autoHide", "false") === "true";
+let lastAdapters = [];
+let pendingConfirm = null; // { kind: "dispatch" | "approval", id: string }
+
+function loadPref(key, fallback) {
+  try {
+    return localStorage.getItem(key) ?? fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function savePref(key, value) {
+  try {
+    localStorage.setItem(key, String(value));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
 
 function showToast(text, durationMs = 2400) {
   if (!toastEl) return;
@@ -54,12 +95,45 @@ function showToast(text, durationMs = 2400) {
   }, durationMs);
 }
 
+function closeThemePopover() {
+  if (!popoverTheme) return;
+  popoverTheme.hidden = true;
+  utilTheme?.setAttribute("aria-expanded", "false");
+  utilTheme?.classList.remove("is-active");
+}
+
+function setDrawerView(nextView) {
+  currentDrawerView = nextView;
+  closeThemePopover();
+
+  if (drawerMainView) drawerMainView.hidden = nextView !== "main";
+  if (panelSettings) panelSettings.hidden = nextView !== "settings";
+  if (panelHealth) panelHealth.hidden = nextView !== "health";
+
+  utilSettings?.setAttribute("aria-expanded", String(nextView === "settings"));
+  utilSettings?.classList.toggle("is-active", nextView === "settings");
+  utilProbe?.setAttribute("aria-expanded", String(nextView === "health"));
+  utilProbe?.classList.toggle("is-active", nextView === "health");
+
+  if (nextView === "settings") {
+    fetchModels();
+  } else if (nextView === "health") {
+    fetchAdapters(true);
+  }
+
+  requestAnimationFrame(() => window.__lingxiReportHitRect?.());
+}
+
 function setState(nextState, opts = {}) {
   const { statusText, subText, autoReturn = false } = opts;
   clearTimeout(idleShrinkTimer);
   currentState = nextState;
   islandEl.dataset.state = nextState;
   bodyEl.dataset.state = nextState;
+
+  if (nextState === "idle") {
+    closeThemePopover();
+  }
 
   if (statusText && activeStatusEl) activeStatusEl.textContent = statusText;
   if (subText && activeSubEl) activeSubEl.textContent = subText;
@@ -90,16 +164,56 @@ function scheduleIdleShrink() {
   }, 2000);
 }
 
-function togglePopover(targetBtn, targetPopover, otherBtn, otherPopover) {
-  const willOpen = targetPopover.hidden;
-  targetPopover.hidden = !willOpen;
-  targetBtn.setAttribute("aria-expanded", String(willOpen));
-  targetBtn.classList.toggle("is-active", willOpen);
-  if (willOpen && otherPopover && otherBtn) {
-    otherPopover.hidden = true;
-    otherBtn.setAttribute("aria-expanded", "false");
-    otherBtn.classList.remove("is-active");
+function applyWorkMode(nextMode) {
+  workMode = nextMode === "chat" ? "chat" : "silent";
+  savePref("lingxi.workMode", workMode);
+  if (chatCard) chatCard.dataset.mode = workMode;
+
+  const isChat = workMode === "chat";
+  btnModeSilent?.classList.toggle("is-active", !isChat);
+  btnModeSilent?.setAttribute("aria-selected", String(!isChat));
+  btnModeChat?.classList.toggle("is-active", isChat);
+  btnModeChat?.setAttribute("aria-selected", String(isChat));
+
+  if (btnSettingMode) {
+    btnSettingMode.textContent = isChat ? "Chat 聊天" : "静默工作";
+    btnSettingMode.setAttribute("aria-pressed", String(isChat));
   }
+
+  if (chatMessages) {
+    chatMessages.hidden = !isChat || chatMessages.children.length === 0;
+  }
+  if (chatReply && isChat) {
+    chatReply.hidden = true;
+  }
+  if (chatQuiet) {
+    chatQuiet.textContent = isChat ? "Chat 模式 · 记录同步指挥台" : "静默工作 · 随时吩咐";
+  }
+  requestAnimationFrame(() => window.__lingxiReportHitRect?.());
+}
+
+function applyAutoHide(enabled) {
+  autoHideEnabled = Boolean(enabled);
+  savePref("lingxi.autoHide", autoHideEnabled);
+  if (btnToggleAutohide) {
+    btnToggleAutohide.setAttribute("aria-pressed", String(autoHideEnabled));
+    btnToggleAutohide.textContent = autoHideEnabled ? "已开启" : "关闭";
+  }
+}
+
+function appendChatMessage(role, text) {
+  if (!chatMessages) return;
+  const item = document.createElement("div");
+  item.className = `chat-msg ${role === "user" ? "user" : "assistant"}`;
+  item.textContent = String(text ?? "").trim();
+  chatMessages.appendChild(item);
+  while (chatMessages.children.length > 40) {
+    chatMessages.removeChild(chatMessages.firstChild);
+  }
+  if (workMode === "chat") {
+    chatMessages.hidden = false;
+  }
+  chatMessages.scrollTop = chatMessages.scrollHeight;
 }
 
 function applyThemeHighlight(themeId) {
@@ -111,6 +225,7 @@ function applyThemeHighlight(themeId) {
 
 function updateAdapterDots(adapters) {
   if (!Array.isArray(adapters)) return;
+  lastAdapters = adapters;
   const map = {
     codex: { id: "ad-codex", label: "Codex" },
     antigravity: { id: "ad-antigravity", label: "AGY" },
@@ -125,6 +240,111 @@ function updateAdapterDots(adapters) {
     el.dataset.health = health;
     el.title = `${meta.label}：${item.summary || health}`;
   }
+  if (currentDrawerView === "health") {
+    renderHealthList(adapters);
+  }
+}
+
+function getPairingGuide(adapter) {
+  const id = adapter.id;
+  const health = adapter.health || "standby";
+  const channel = adapter.channelStatus || "";
+  if (id === "antigravity") {
+    if (channel === "live-authorized") {
+      return "已实连本机 agy.exe：支持预览确认后在独立 worktree 分支执行。";
+    }
+    return "配对引导：确认 agy.exe 已加入 PATH，或设置环境变量 ANTIGRAVITY_CLI 后点「重检」。";
+  }
+  if (id === "codex") {
+    if (channel === "live-authorized") {
+      return "已实连本机 codex CLI：支持预览确认后自动派单执行。";
+    }
+    return "配对引导：安装 Codex CLI 加入 PATH 或设置 CODEX_BIN 后点「重检」；当前仅作只读演练。";
+  }
+  if (id === "dsh") {
+    if (health === "ready") {
+      return "本地 DSH 通道在线，可正常协同探测。";
+    }
+    return "配对引导：启动本地 DSH 服务或设置环境变量 DSH_ENDPOINT 后点「重检」。";
+  }
+  return "保持只读探测；安装对应 CLI 后点「重检」即可自动识别。";
+}
+
+function renderHealthList(adapters) {
+  if (!healthListEl) return;
+  healthListEl.innerHTML = "";
+  if (!Array.isArray(adapters) || adapters.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "health-empty";
+    empty.textContent = "暂未获取到适配器信息";
+    healthListEl.appendChild(empty);
+    return;
+  }
+
+  const labelMap = {
+    codex: "Codex",
+    antigravity: "Antigravity (AGY)",
+    dsh: "DSH",
+  };
+  const badgeTextMap = {
+    ready: "已就绪",
+    busy: "运行中",
+    error: "异常",
+    standby: "待配对",
+  };
+
+  for (const item of adapters) {
+    const card = document.createElement("div");
+    card.className = "health-card";
+
+    const top = document.createElement("div");
+    top.className = "health-card-top";
+
+    const name = document.createElement("span");
+    name.className = "health-name";
+    name.textContent = labelMap[item.id] || item.name || item.id;
+
+    const health = item.health || "standby";
+    const badge = document.createElement("span");
+    badge.className = "health-badge";
+    badge.dataset.health = health;
+    badge.textContent = item.channelStatus === "live-authorized" ? "实连就绪" : (badgeTextMap[health] || health);
+
+    top.appendChild(name);
+    top.appendChild(badge);
+
+    const summary = document.createElement("div");
+    summary.className = "health-summary";
+    summary.textContent = item.summary || "等待探测结果";
+
+    const guide = document.createElement("div");
+    guide.className = "health-guide";
+    guide.textContent = getPairingGuide(item);
+
+    card.appendChild(top);
+    card.appendChild(summary);
+    card.appendChild(guide);
+    healthListEl.appendChild(card);
+  }
+}
+
+function showConfirmCard({ kind, id, title, badge, body, acceptLabel }) {
+  if (!confirmCard) return;
+  pendingConfirm = { kind, id };
+  if (confirmTitle) confirmTitle.textContent = title;
+  if (confirmBadge) confirmBadge.textContent = badge;
+  if (confirmBody) confirmBody.textContent = body;
+  if (btnConfirmAccept) btnConfirmAccept.textContent = acceptLabel;
+  confirmCard.hidden = false;
+  setState("drawer");
+  setDrawerView("main");
+  requestAnimationFrame(() => window.__lingxiReportHitRect?.());
+}
+
+function hideConfirmCard() {
+  pendingConfirm = null;
+  if (confirmCard) confirmCard.hidden = true;
+  requestAnimationFrame(() => window.__lingxiReportHitRect?.());
 }
 
 async function fetchStatus() {
@@ -133,14 +353,37 @@ async function fetchStatus() {
     if (!res.ok) return;
     const data = await res.json();
     llmConfigured = Boolean(data.llm?.configured);
-    if (settingModel) {
-      settingModel.textContent = llmConfigured
-        ? (data.llm?.model || "已连接")
-        : "离线 stub";
-    }
     if (data.theme) applyThemeHighlight(data.theme);
   } catch {
-    // Ignore transient fetch errors on startup
+    // Ignore transient fetch errors
+  }
+}
+
+async function fetchModels() {
+  if (!settingModelSelect) return;
+  try {
+    const res = await fetch("/api/llm/models");
+    if (!res.ok) return;
+    const data = await res.json();
+    const models = Array.isArray(data.models) ? data.models : [];
+    const current = data.currentModel || "";
+    settingModelSelect.innerHTML = "";
+    if (models.length === 0) {
+      const opt = document.createElement("option");
+      opt.value = "";
+      opt.textContent = "未配置模型（离线 stub）";
+      settingModelSelect.appendChild(opt);
+      return;
+    }
+    for (const m of models) {
+      const opt = document.createElement("option");
+      opt.value = m.id;
+      opt.textContent = m.free ? `${m.name || m.id} (免费)` : (m.name || m.id);
+      if (m.id === current) opt.selected = true;
+      settingModelSelect.appendChild(opt);
+    }
+  } catch {
+    // Ignore
   }
 }
 
@@ -199,10 +442,80 @@ function connectSse() {
     }
   });
 
+  es.addEventListener("llm_updated", (ev) => {
+    try {
+      const payload = JSON.parse(ev.data);
+      if (payload.model && settingModelSelect) {
+        settingModelSelect.value = payload.model;
+      }
+    } catch {
+      // Ignore
+    }
+  });
+
   es.addEventListener("orchestrator_updated", (ev) => {
     try {
       const payload = JSON.parse(ev.data);
       if (Array.isArray(payload.adapters)) updateAdapterDots(payload.adapters);
+    } catch {
+      // Ignore
+    }
+  });
+
+  es.addEventListener("orchestrator_dispatch_draft", (ev) => {
+    try {
+      const draft = JSON.parse(ev.data);
+      if (!draft?.draftId) return;
+      const target = draft.adapterId || draft.assignee || "助手";
+      const preview = [
+        `目标通道：${target} (${draft.mode || "dry-run"})`,
+        draft.title ? `任务：${draft.title}` : "",
+        draft.payloadText ? `\n${draft.payloadText}` : "",
+      ].filter(Boolean).join("\n");
+      showConfirmCard({
+        kind: "dispatch",
+        id: draft.draftId,
+        title: `派单确认 → ${target}`,
+        badge: draft.mode === "live" ? "实连执行" : "预览确认",
+        body: preview,
+        acceptLabel: "确认派单",
+      });
+    } catch {
+      // Ignore
+    }
+  });
+
+  es.addEventListener("orchestrator_dispatch_result", (ev) => {
+    try {
+      const res = JSON.parse(ev.data);
+      if (pendingConfirm?.kind === "dispatch" && (!res.draftId || res.draftId === pendingConfirm.id)) {
+        hideConfirmCard();
+      }
+      if (res.confirmed) {
+        showToast("已派发到后台通道执行");
+      }
+    } catch {
+      // Ignore
+    }
+  });
+
+  es.addEventListener("approval_required", (ev) => {
+    try {
+      const rec = JSON.parse(ev.data);
+      if (!rec?.id) return;
+      const detail = [
+        `命令：${rec.command || ""}`,
+        rec.targetWindow ? `窗口：${rec.targetWindow}` : "",
+        rec.reason ? `原因：${rec.reason}` : "",
+      ].filter(Boolean).join("\n");
+      showConfirmCard({
+        kind: "approval",
+        id: rec.id,
+        title: "高危操作确认",
+        badge: "安全闸门",
+        body: detail,
+        acceptLabel: "确认放行",
+      });
     } catch {
       // Ignore
     }
@@ -260,7 +573,6 @@ btnCollapse?.addEventListener("click", () => setState("idle"));
 
 function triggerVoicePreview() {
   markActive("正在看屏幕", "语音与实时状态已开启，点击右侧停止");
-  utilVoice?.classList.add("is-active");
   scheduleIdleShrink();
 }
 
@@ -268,11 +580,9 @@ btnIdleMic?.addEventListener("click", (e) => {
   e.stopPropagation();
   triggerVoicePreview();
 });
-btnHdrMic?.addEventListener("click", triggerVoicePreview);
-utilVoice?.addEventListener("click", triggerVoicePreview);
+btnBottomVoice?.addEventListener("click", triggerVoicePreview);
 
 btnActiveStop?.addEventListener("click", async () => {
-  utilVoice?.classList.remove("is-active");
   try {
     await fetch("/api/duplex/interrupt", { method: "POST" });
   } catch {
@@ -282,11 +592,33 @@ btnActiveStop?.addEventListener("click", async () => {
 });
 
 utilTheme?.addEventListener("click", () => {
-  togglePopover(utilTheme, popoverTheme, utilSettings, popoverSettings);
+  const willOpen = popoverTheme.hidden;
+  if (willOpen && currentDrawerView !== "main") {
+    setDrawerView("main");
+  }
+  popoverTheme.hidden = !willOpen;
+  utilTheme.setAttribute("aria-expanded", String(willOpen));
+  utilTheme.classList.toggle("is-active", willOpen);
 });
 
 utilSettings?.addEventListener("click", () => {
-  togglePopover(utilSettings, popoverSettings, utilTheme, popoverTheme);
+  setDrawerView(currentDrawerView === "settings" ? "main" : "settings");
+});
+
+utilProbe?.addEventListener("click", () => {
+  setDrawerView(currentDrawerView === "health" ? "main" : "health");
+});
+
+btnSettingsBack?.addEventListener("click", () => setDrawerView("main"));
+btnHealthBack?.addEventListener("click", () => setDrawerView("main"));
+btnHealthRefresh?.addEventListener("click", () => fetchAdapters(true));
+
+btnEnterConsole?.addEventListener("click", () => {
+  if (nativeApi?.openConsole) {
+    nativeApi.openConsole();
+  } else {
+    window.open("/", "_blank", "noopener");
+  }
 });
 
 for (const chip of themeChips) {
@@ -302,12 +634,40 @@ for (const chip of themeChips) {
       if (res.ok) {
         applyThemeHighlight(themeId);
         showToast(`已切换皮肤：${chip.textContent}`);
+        closeThemePopover();
       }
     } catch {
       showToast("切换皮肤失败");
     }
   });
 }
+
+settingModelSelect?.addEventListener("change", async () => {
+  const nextModel = settingModelSelect.value;
+  if (!nextModel) return;
+  try {
+    const res = await fetch("/api/llm/model", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: nextModel }),
+    });
+    if (res.ok) {
+      showToast(`已切换模型：${nextModel}`);
+    } else {
+      showToast("切换模型失败");
+    }
+  } catch {
+    showToast("切换模型失败");
+  }
+});
+
+btnSettingMode?.addEventListener("click", () => {
+  applyWorkMode(workMode === "chat" ? "silent" : "chat");
+  showToast(workMode === "chat" ? "已切换至 Chat 聊天模式" : "已切换至静默工作模式");
+});
+
+btnModeSilent?.addEventListener("click", () => applyWorkMode("silent"));
+btnModeChat?.addEventListener("click", () => applyWorkMode("chat"));
 
 btnToggleDesktopControl?.addEventListener("click", async () => {
   const currentlyOn = btnToggleDesktopControl.getAttribute("aria-pressed") === "true";
@@ -328,56 +688,91 @@ btnToggleDesktopControl?.addEventListener("click", async () => {
   }
 });
 
-utilProbe?.addEventListener("click", async () => {
-  utilProbe.classList.add("is-active");
-  await fetchAdapters(true);
-  setTimeout(() => utilProbe.classList.remove("is-active"), 550);
+btnToggleAutohide?.addEventListener("click", () => {
+  applyAutoHide(!autoHideEnabled);
+  showToast(autoHideEnabled ? "已开启空闲自动隐藏偏好（下一步接入）" : "已关闭空闲自动隐藏");
 });
 
 utilPin?.addEventListener("click", () => {
   isPinned = !isPinned;
   utilPin.setAttribute("aria-pressed", String(isPinned));
-  if (window.lingxiDesktop?.setAlwaysOnTop) {
-    window.lingxiDesktop.setAlwaysOnTop(isPinned);
+  if (nativeApi?.setAlwaysOnTop) {
+    nativeApi.setAlwaysOnTop(isPinned);
     showToast(isPinned ? "已开启窗口置顶" : "已取消窗口置顶");
   } else {
     showToast(isPinned ? "置顶偏好已开启（桌面壳启动时生效）" : "已取消置顶偏好");
   }
 });
 
-// Close floating theme/settings popovers on outside click or Escape
+async function resolveConfirm(accepted) {
+  if (!pendingConfirm) return;
+  const { kind, id } = pendingConfirm;
+  try {
+    if (kind === "dispatch") {
+      const res = await fetch("/api/orchestrator/dispatch/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ draftId: id, confirmed: accepted }),
+      });
+      if (res.ok) {
+        showToast(accepted ? "已确认派单，后台开始执行" : "已取消本次派单");
+      } else {
+        showToast("派单确认未生效或已过期");
+      }
+    } else if (kind === "approval") {
+      const res = await fetch(`/api/approvals/${encodeURIComponent(id)}/resolve`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ approved: accepted }),
+      });
+      if (res.ok) {
+        showToast(accepted ? "已放行高危操作" : "已拒绝高危操作");
+      }
+    }
+  } catch {
+    showToast("确认请求发送失败");
+  } finally {
+    hideConfirmCard();
+  }
+}
+
+btnConfirmAccept?.addEventListener("click", () => resolveConfirm(true));
+btnConfirmReject?.addEventListener("click", () => resolveConfirm(false));
+
+// Close floating theme popover on outside click; Escape returns to main view
 document.addEventListener("click", (e) => {
   const target = e.target;
   if (!(target instanceof Element)) return;
   if (popoverTheme && !popoverTheme.hidden && !target.closest("#popover-theme, #util-theme")) {
-    popoverTheme.hidden = true;
-    utilTheme?.setAttribute("aria-expanded", "false");
-    utilTheme?.classList.remove("is-active");
-  }
-  if (popoverSettings && !popoverSettings.hidden && !target.closest("#popover-settings, #util-settings")) {
-    popoverSettings.hidden = true;
-    utilSettings?.setAttribute("aria-expanded", "false");
-    utilSettings?.classList.remove("is-active");
+    closeThemePopover();
   }
 });
 
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape") return;
-  if (popoverTheme && !popoverTheme.hidden) {
-    popoverTheme.hidden = true;
-    utilTheme?.setAttribute("aria-expanded", "false");
-    utilTheme?.classList.remove("is-active");
+  if (e.key === "Escape") {
+    if (popoverTheme && !popoverTheme.hidden) {
+      closeThemePopover();
+      return;
+    }
+    if (currentDrawerView !== "main") {
+      setDrawerView("main");
+      return;
+    }
   }
-  if (popoverSettings && !popoverSettings.hidden) {
-    popoverSettings.hidden = true;
-    utilSettings?.setAttribute("aria-expanded", "false");
-    utilSettings?.classList.remove("is-active");
+  // Allow bare Space to trigger voice only when drawer is open and NOT typing in an input
+  if (e.code === "Space" && currentState === "drawer" && currentDrawerView === "main") {
+    const tag = document.activeElement?.tagName;
+    if (tag !== "INPUT" && tag !== "TEXTAREA" && tag !== "SELECT" && tag !== "BUTTON") {
+      e.preventDefault();
+      triggerVoicePreview();
+    }
   }
 });
 
 btnChatToggle?.addEventListener("click", () => {
   const collapsed = chatCard.classList.toggle("is-collapsed");
   btnChatToggle.setAttribute("aria-expanded", String(!collapsed));
+  requestAnimationFrame(() => window.__lingxiReportHitRect?.());
 });
 
 chatForm?.addEventListener("submit", async (e) => {
@@ -386,7 +781,11 @@ chatForm?.addEventListener("submit", async (e) => {
   if (!prompt) return;
 
   btnChatSend.disabled = true;
+  if (workMode === "chat") {
+    appendChatMessage("user", prompt);
+  }
   chatQuiet.textContent = "思考中…";
+  chatInput.value = "";
   markActive("正在思考…", prompt);
 
   try {
@@ -399,19 +798,33 @@ chatForm?.addEventListener("submit", async (e) => {
     const data = await res.json();
     if (res.ok && data.ok) {
       const replyText = String(data.assistantText || "已执行完成。").trim();
-      chatReply.textContent = replyText;
-      chatReply.hidden = false;
+      if (workMode === "chat") {
+        appendChatMessage("assistant", replyText);
+        if (chatReply) chatReply.hidden = true;
+      } else if (chatReply) {
+        chatReply.textContent = replyText;
+        chatReply.hidden = false;
+      }
       chatQuiet.textContent = mode === "live" ? "已回复" : "已回复（离线 stub）";
-      chatInput.value = "";
       returnToState = "drawer";
     } else {
-      chatReply.textContent = `发送失败：${data.error || res.status}`;
-      chatReply.hidden = false;
+      const errMsg = `发送失败：${data.error || res.status}`;
+      if (workMode === "chat") {
+        appendChatMessage("assistant", errMsg);
+      } else if (chatReply) {
+        chatReply.textContent = errMsg;
+        chatReply.hidden = false;
+      }
       chatQuiet.textContent = "请求未完成";
     }
   } catch (err) {
-    chatReply.textContent = `网络错误：${err instanceof Error ? err.message : String(err)}`;
-    chatReply.hidden = false;
+    const errMsg = `网络错误：${err instanceof Error ? err.message : String(err)}`;
+    if (workMode === "chat") {
+      appendChatMessage("assistant", errMsg);
+    } else if (chatReply) {
+      chatReply.textContent = errMsg;
+      chatReply.hidden = false;
+    }
     chatQuiet.textContent = "连接异常";
   } finally {
     btnChatSend.disabled = false;
@@ -451,8 +864,8 @@ if (nativeApi) {
       });
     }
   };
+  window.__lingxiReportHitRect = reportHitRect;
 
-  // Start click-through outside the capsule immediately and sync exact DIP hit-rect
   nativeApi.setIgnoreMouseEvents(true);
   reportHitRect();
   requestAnimationFrame(reportHitRect);
@@ -494,7 +907,7 @@ if (nativeApi) {
     if (!(target instanceof Element)) return;
     const inHeader = Boolean(target.closest(".drawer-header"));
     const inIdleMain = Boolean(target.closest(".idle-main"));
-    const onButton = inHeader && Boolean(target.closest("button, a, input"));
+    const onButton = inHeader && Boolean(target.closest("button, a, input, select"));
     if ((!inHeader && !inIdleMain) || onButton) return;
 
     pointerActive = true;
@@ -544,14 +957,6 @@ if (nativeApi) {
   window.addEventListener("pointerup", endDrag);
   window.addEventListener("pointercancel", endDrag);
 
-  // Open console in default browser
-  const btnEnterConsole = document.getElementById("btn-enter-console");
-  btnEnterConsole?.addEventListener("click", (e) => {
-    e.preventDefault();
-    nativeApi.openConsole();
-  });
-
-  // Tray & host command listener
   nativeApi.onHostCommand?.((cmd) => {
     if (!cmd || typeof cmd !== "object") return;
     if (cmd.type === "set-state" && (cmd.value === "idle" || cmd.value === "drawer")) {
@@ -582,8 +987,11 @@ if (nativeApi) {
 }
 
 // Initial hydration
+applyWorkMode(workMode);
+applyAutoHide(autoHideEnabled);
 fetchStatus();
 fetchTheme();
 fetchPermissions();
+fetchModels();
 fetchAdapters(false);
 connectSse();
