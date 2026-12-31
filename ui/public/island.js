@@ -32,6 +32,7 @@ const healthListEl = document.getElementById("health-list");
 const settingModelSelect = document.getElementById("setting-model-select");
 const btnSettingMode = document.getElementById("btn-setting-mode");
 const btnToggleDesktopControl = document.getElementById("btn-toggle-desktop-control");
+const btnToggleAlwaysListen = document.getElementById("btn-toggle-always-listen");
 const btnToggleAutohide = document.getElementById("btn-toggle-autohide");
 const settingShellMode = document.getElementById("setting-shell-mode");
 
@@ -65,14 +66,16 @@ let toastTimer = null;
 let llmConfigured = false;
 let isPinned = true;
 let workMode = loadPref("lingxi.workMode", "silent") === "chat" ? "chat" : "silent";
+let alwaysListenEnabled = loadPref("lingxi.alwaysListen", "true") === "true";
 let autoHideEnabled = loadPref("lingxi.autoHide", "false") === "true";
 let lastAdapters = [];
 let pendingConfirm = null; // { kind: "dispatch" | "approval", id: string }
 let confirmTarget = "drawer"; // "bubble" | "drawer"
 
-// Offline ASR (SenseVoice-Small + Silero VAD) & subtitle bubble state
-const AUTO_EXEC_DELAY_MS = 2000;
+// Offline ASR (SenseVoice-Small + Silero VAD) & 7x24 continuous silent standby state
+const AUTO_EXEC_DELAY_MS = 2500;
 let voiceActive = false;
+let userSpeaking = false;
 let voiceEpoch = 0;
 let voiceReady = false;
 let voiceWs = null;
@@ -248,6 +251,26 @@ function applyWorkMode(nextMode) {
     chatQuiet.textContent = isChat ? "Chat 模式 · 记录同步指挥台" : "静默工作 · 随时吩咐";
   }
   requestAnimationFrame(() => window.__lingxiReportHitRect?.());
+}
+
+function setMicVisualActive(active) {
+  btnIdleMic?.classList.toggle("is-listening", Boolean(active));
+  btnBottomVoice?.classList.toggle("is-listening", Boolean(active));
+}
+
+function applyAlwaysListen(enabled, { startNow = false } = {}) {
+  alwaysListenEnabled = Boolean(enabled);
+  savePref("lingxi.alwaysListen", alwaysListenEnabled);
+  if (btnToggleAlwaysListen) {
+    btnToggleAlwaysListen.setAttribute("aria-pressed", String(alwaysListenEnabled));
+    btnToggleAlwaysListen.textContent = alwaysListenEnabled ? "已开启" : "关闭";
+  }
+  if (!startNow) return;
+  if (alwaysListenEnabled && !voiceActive && workMode === "silent") {
+    startVoiceRecording({ silentStart: true });
+  } else if (!alwaysListenEnabled && voiceActive) {
+    stopVoiceRecording({ keepSubtitle: false });
+  }
 }
 
 function applyAutoHide(enabled) {
@@ -441,6 +464,9 @@ async function fetchStatus() {
     const data = await res.json();
     llmConfigured = Boolean(data.llm?.configured);
     if (data.theme) applyThemeHighlight(data.theme);
+    if (nativeApi && data.localAsr?.available && alwaysListenEnabled && !voiceActive && workMode === "silent") {
+      startVoiceRecording({ silentStart: true });
+    }
   } catch {
     // Ignore transient fetch errors
   }
@@ -665,10 +691,12 @@ btnCollapse?.addEventListener("click", () => setState("idle"));
 function stopVoiceRecording({ keepSubtitle = false } = {}) {
   voiceEpoch += 1;
   voiceActive = false;
+  userSpeaking = false;
   voiceReady = false;
   voicePreReadyQueue = [];
   clearTimeout(voiceAutoExecTimer);
   voiceAutoExecTimer = null;
+  setMicVisualActive(false);
 
   if (voiceMicNode) {
     try {
@@ -719,24 +747,35 @@ function stopVoiceRecording({ keepSubtitle = false } = {}) {
   }
 }
 
-async function commitVoiceTranscript() {
+async function commitVoiceTranscript({ stopMic = false } = {}) {
+  clearTimeout(voiceAutoExecTimer);
+  voiceAutoExecTimer = null;
   const text = getCombinedTranscript();
   voiceFinalSegments = [];
   voicePartialText = "";
-  stopVoiceRecording({ keepSubtitle: false });
+  userSpeaking = false;
+  pushSubtitle({ visible: false });
+  if (stopMic) {
+    stopVoiceRecording({ keepSubtitle: false });
+  }
   if (!text) {
     if (workMode === "chat") {
       setState(returnToState === "drawer" ? "drawer" : "idle");
     }
     return;
   }
+  // Keep mic armed in 7x24 silent standby across commands (MiniSkydive-style)
   await submitPrompt(text, { fromVoice: true });
 }
 
 function scheduleVoiceAutoExec() {
   clearTimeout(voiceAutoExecTimer);
+  if (userSpeaking) return;
   const text = getCombinedTranscript();
-  if (!text) return;
+  if (!text) {
+    pushSubtitle({ visible: false });
+    return;
+  }
   pushSubtitle({
     visible: true,
     phase: "transcript",
@@ -745,39 +784,49 @@ function scheduleVoiceAutoExec() {
   });
   if (workMode === "chat") {
     if (activeStatusEl) activeStatusEl.textContent = text;
-    if (activeSubEl) activeSubEl.textContent = "停顿 2 秒后自动执行（点右侧停止取消）";
+    if (activeSubEl) activeSubEl.textContent = "停顿 2.5 秒后自动执行（继续说话自动续听）";
   }
   voiceAutoExecTimer = setTimeout(() => {
-    commitVoiceTranscript();
+    commitVoiceTranscript({ stopMic: false });
   }, AUTO_EXEC_DELAY_MS);
 }
 
-async function startVoiceRecording() {
+async function startVoiceRecording({ silentStart = false } = {}) {
   if (voiceActive) return;
   stopVoiceRecording({ keepSubtitle: false });
 
   const epoch = voiceEpoch;
   voiceActive = true;
+  userSpeaking = false;
   voiceReady = false;
   voicePreReadyQueue = [];
   voiceFinalSegments = [];
   voicePartialText = "";
+  setMicVisualActive(true);
 
   if (workMode === "silent") {
     returnToState = "idle";
     if (currentState !== "idle") {
       setState("idle");
     }
+    if (!silentStart) {
+      pushSubtitle({
+        visible: true,
+        phase: "listening",
+        text: "静默收音已开启，直接说话",
+      });
+      hideSubtitleAfter(1200);
+    }
   } else {
     cancelAutoHide();
     nativeApi?.wakeIsland?.();
-    markActive("正在聆听…", "离线语音就绪后直接说话，停顿 2 秒自动执行");
+    markActive("正在聆听…", "离线语音就绪后直接说话，停顿 2.5 秒自动执行");
+    pushSubtitle({
+      visible: true,
+      phase: "listening",
+      text: "正在聆听…",
+    });
   }
-  pushSubtitle({
-    visible: true,
-    phase: "listening",
-    text: "正在聆听…",
-  });
 
   try {
     const AudioCtx = window.AudioContext || window.webkitAudioContext;
@@ -807,11 +856,14 @@ async function startVoiceRecording() {
           activeSubEl.textContent = "本机 SenseVoice 离线语音已就绪";
         }
       } else if (msg.type === "speech_started") {
+        userSpeaking = true;
         clearTimeout(voiceAutoExecTimer);
+        voiceAutoExecTimer = null;
+        clearTimeout(subtitleHideTimer);
         const cur = getCombinedTranscript();
         pushSubtitle({
           visible: true,
-          phase: "listening",
+          phase: cur ? "transcript" : "listening",
           text: cur || "正在聆听…",
         });
       } else if (msg.type === "user_transcript" && msg.text) {
@@ -821,7 +873,25 @@ async function startVoiceRecording() {
         } else {
           voicePartialText = String(msg.text);
         }
-        scheduleVoiceAutoExec();
+        const combined = getCombinedTranscript();
+        if (combined) {
+          clearTimeout(subtitleHideTimer);
+          pushSubtitle({
+            visible: true,
+            phase: "transcript",
+            text: combined,
+          });
+          if (!userSpeaking) {
+            scheduleVoiceAutoExec();
+          }
+        }
+      } else if (msg.type === "speech_stopped") {
+        userSpeaking = false;
+        if (getCombinedTranscript()) {
+          scheduleVoiceAutoExec();
+        } else {
+          pushSubtitle({ visible: false });
+        }
       } else if (msg.type === "error") {
         const errText = msg.message || msg.code || "本机离线语音异常";
         pushSubtitle({ visible: true, phase: "error", text: errText });
@@ -883,11 +953,15 @@ async function startVoiceRecording() {
       : /NotAllowed|Permission/i.test(detail)
         ? "麦克风权限被拒绝，请在系统设置中允许"
         : `语音启动失败：${detail}`;
-    pushSubtitle({ visible: true, phase: "error", text: friendly });
-    hideSubtitleAfter(2800);
-    showToast(friendly, 2800);
-    stopVoiceRecording({ keepSubtitle: true });
-    setState(returnToState === "drawer" ? "drawer" : "idle");
+    if (!silentStart) {
+      pushSubtitle({ visible: true, phase: "error", text: friendly });
+      hideSubtitleAfter(2800);
+      showToast(friendly, 2800);
+    }
+    stopVoiceRecording({ keepSubtitle: !silentStart });
+    if (workMode === "chat") {
+      setState(returnToState === "drawer" ? "drawer" : "idle");
+    }
   }
 }
 
@@ -895,13 +969,18 @@ function toggleVoiceRecording() {
   if (voiceActive) {
     const text = getCombinedTranscript();
     if (text) {
-      commitVoiceTranscript();
+      commitVoiceTranscript({ stopMic: true });
     } else {
       stopVoiceRecording({ keepSubtitle: false });
-      setState(returnToState === "drawer" ? "drawer" : "idle");
+      if (workMode === "silent") {
+        pushSubtitle({ visible: true, phase: "idle", text: "已关闭静默收音" });
+        hideSubtitleAfter(1000);
+      } else {
+        setState(returnToState === "drawer" ? "drawer" : "idle");
+      }
     }
   } else {
-    startVoiceRecording();
+    startVoiceRecording({ silentStart: false });
   }
 }
 
@@ -1043,6 +1122,15 @@ btnToggleDesktopControl?.addEventListener("click", async () => {
   } catch {
     showToast("更新权限开关失败");
   }
+});
+
+btnToggleAlwaysListen?.addEventListener("click", () => {
+  applyAlwaysListen(!alwaysListenEnabled, { startNow: true });
+  showToast(
+    alwaysListenEnabled
+      ? "已开启常驻静默收音（开口即说，停顿 2.5s 自动执行）"
+      : "已关闭常驻静默收音（按 Alt+Space 手动开关）",
+  );
 });
 
 btnToggleAutohide?.addEventListener("click", () => {
@@ -1411,6 +1499,7 @@ if (nativeApi) {
 
 // Initial hydration
 applyWorkMode(workMode);
+applyAlwaysListen(alwaysListenEnabled);
 applyAutoHide(autoHideEnabled);
 fetchStatus();
 fetchTheme();

@@ -317,6 +317,12 @@ body.is-native-island.is-dragging .idle-main {
   border-color: rgba(34, 211, 238, 0.48);
 }
 
+.idle-mic-dot.is-listening {
+  background: rgba(34, 211, 238, 0.24);
+  border-color: rgba(103, 232, 249, 0.72);
+  box-shadow: 0 0 8px rgba(34, 211, 238, 0.42);
+}
+
 .mic-dot-core {
   width: 6px;
   height: 6px;
@@ -1016,6 +1022,13 @@ body.is-native-island.is-dragging .idle-main {
   background: rgba(34, 211, 238, 0.22);
   border-color: rgba(34, 211, 238, 0.56);
   color: #ecfeff;
+}
+
+.voice-pill-btn.is-listening {
+  background: rgba(34, 211, 238, 0.28);
+  border-color: rgba(103, 232, 249, 0.76);
+  color: #ffffff;
+  box-shadow: 0 0 10px rgba(34, 211, 238, 0.35);
 }
 
 /* Mutually exclusive sub-panels: Settings & Health/Pairing */

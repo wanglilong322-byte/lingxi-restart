@@ -140,4 +140,160 @@ describe("Local offline SenseVoice-Small + Silero VAD ASR", () => {
       }
     }
   });
+
+  it("Test 4: persistent WS handles multi-clause speech with 1.2s pause without disconnecting", async () => {
+    const tmpWav1 = path.join(PROJECT_ROOT, "logs", "test-asr-c1.wav");
+    const tmpWav2 = path.join(PROJECT_ROOT, "logs", "test-asr-c2.wav");
+    const tmpAudit = path.join(PROJECT_ROOT, "logs", "test-asr-c-audit.jsonl");
+    const tmpBoard = path.join(PROJECT_ROOT, "logs", "test-asr-c-board.json");
+    fs.mkdirSync(path.dirname(tmpWav1), { recursive: true });
+    synthesizeChineseWav(tmpWav1, "帮我打开记事本");
+    synthesizeChineseWav(tmpWav2, "然后等一下");
+
+    const toPcm = (wavPath: string): Buffer => {
+      const { samples } = parseWavPcm16(fs.readFileSync(wavPath));
+      const buf = Buffer.alloc(samples.length * 2);
+      for (let i = 0; i < samples.length; i += 1) {
+        buf.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32767))), i * 2);
+      }
+      return buf;
+    };
+
+    const server = await createShellServer({
+      port: 0,
+      projectRoot: PROJECT_ROOT,
+      auditLogPath: tmpAudit,
+      boardStorePath: tmpBoard,
+      allowedWindows: ["LingxiGateTestTarget"],
+      allowedTier1Actions: ["click"],
+    });
+
+    let ws: WebSocket | undefined;
+    try {
+      ws = new WebSocket(`${server.url.replace("http://", "ws://")}/api/asr/ws`);
+      const events: Array<Record<string, any>> = [];
+      ws.on("message", (raw) => {
+        events.push(JSON.parse(raw.toString()) as Record<string, any>);
+      });
+
+      const waitCount = (pred: (ev: Record<string, any>) => boolean, count: number, timeoutMs = 8000) =>
+        new Promise<Array<Record<string, any>>>((resolve, reject) => {
+          const started = Date.now();
+          const tick = () => {
+            const hits = events.filter(pred);
+            if (hits.length >= count) {
+              resolve(hits);
+              return;
+            }
+            if (Date.now() - started > timeoutMs) {
+              reject(new Error(`Timeout waiting for ${count} events; seen=${JSON.stringify(events)}`));
+              return;
+            }
+            setTimeout(tick, 20);
+          };
+          tick();
+        });
+
+      await waitCount((e) => e.type === "ready", 1);
+
+      const sendPcm = (buf: Buffer) => {
+        const chunkBytes = 640 * 2;
+        for (let off = 0; off < buf.length; off += chunkBytes) {
+          ws!.send(buf.subarray(off, Math.min(buf.length, off + chunkBytes)));
+        }
+      };
+
+      const pcm1 = toPcm(tmpWav1);
+      const pcm2 = toPcm(tmpWav2);
+      const pause1200 = Buffer.alloc(Math.round(16000 * 1.2) * 2);
+
+      sendPcm(pcm1);
+      sendPcm(pause1200);
+      sendPcm(pcm2);
+      sendPcm(pause1200);
+
+      const finals = await waitCount((e) => e.type === "user_transcript" && e.isFinal === true, 2);
+      const stops = await waitCount((e) => e.type === "speech_stopped", 2);
+      assert.equal(finals.length, 2);
+      assert.ok(stops.length >= 2);
+      assert.ok(String(finals[0].text).length > 0);
+      assert.ok(String(finals[1].text).length > 0);
+    } finally {
+      ws?.terminate();
+      await server.close();
+      for (const f of [tmpWav1, tmpWav2, tmpAudit, tmpBoard]) {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      }
+    }
+  });
+
+  it("Test 5: long uninterrupted speech (>15s) keeps decoding cleanly without 12s cutoff", async () => {
+    const tmpWav = path.join(PROJECT_ROOT, "logs", "test-asr-long.wav");
+    const tmpAudit = path.join(PROJECT_ROOT, "logs", "test-asr-long-audit.jsonl");
+    const tmpBoard = path.join(PROJECT_ROOT, "logs", "test-asr-long-board.json");
+    fs.mkdirSync(path.dirname(tmpWav), { recursive: true });
+    synthesizeChineseWav(tmpWav, "请帮我打开桌面记事本并记录今天的工作计划");
+    const { samples } = parseWavPcm16(fs.readFileSync(tmpWav));
+    const singlePcm = Buffer.alloc(samples.length * 2);
+    for (let i = 0; i < samples.length; i += 1) {
+      singlePcm.writeInt16LE(Math.max(-32768, Math.min(32767, Math.round(samples[i] * 32767))), i * 2);
+    }
+    // Repeat to exceed 15 seconds (~16s continuous speech with no silence gap)
+    const repeats = Math.ceil((16000 * 16) / samples.length);
+    const longPcm = Buffer.concat(Array.from({ length: repeats }, () => singlePcm));
+    assert.ok(longPcm.length / 2 / 16000 >= 15);
+
+    const server = await createShellServer({
+      port: 0,
+      projectRoot: PROJECT_ROOT,
+      auditLogPath: tmpAudit,
+      boardStorePath: tmpBoard,
+      allowedWindows: ["LingxiGateTestTarget"],
+      allowedTier1Actions: ["click"],
+    });
+
+    let ws: WebSocket | undefined;
+    try {
+      ws = new WebSocket(`${server.url.replace("http://", "ws://")}/api/asr/ws`);
+      const events: Array<Record<string, any>> = [];
+      ws.on("message", (raw) => {
+        events.push(JSON.parse(raw.toString()) as Record<string, any>);
+      });
+
+      const waitFor = (pred: (ev: Record<string, any>) => boolean, timeoutMs = 15000) =>
+        new Promise<Record<string, any>>((resolve, reject) => {
+          const started = Date.now();
+          const tick = () => {
+            const hit = events.find(pred);
+            if (hit) {
+              resolve(hit);
+              return;
+            }
+            if (Date.now() - started > timeoutMs) {
+              reject(new Error(`Timeout waiting for long-speech final; seen=${events.length}`));
+              return;
+            }
+            setTimeout(tick, 30);
+          };
+          tick();
+        });
+
+      await waitFor((e) => e.type === "ready");
+      const chunkBytes = 640 * 2;
+      for (let off = 0; off < longPcm.length; off += chunkBytes) {
+        ws.send(longPcm.subarray(off, Math.min(longPcm.length, off + chunkBytes)));
+      }
+      ws.send(Buffer.alloc(Math.round(16000 * 1.1) * 2));
+      ws.send(JSON.stringify({ type: "commit" }));
+
+      const finalEvt = await waitFor((e) => e.type === "user_transcript" && e.isFinal === true);
+      assert.ok(String(finalEvt.text).length >= 12, `expected long transcript, got '${finalEvt.text}'`);
+    } finally {
+      ws?.terminate();
+      await server.close();
+      for (const f of [tmpWav, tmpAudit, tmpBoard]) {
+        if (fs.existsSync(f)) fs.unlinkSync(f);
+      }
+    }
+  });
 });

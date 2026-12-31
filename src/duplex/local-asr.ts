@@ -7,10 +7,21 @@ const require = createRequire(import.meta.url);
 export const DEFAULT_LOCAL_MODELS_DIR = "F:\\新灵犀-新起跑\\models";
 const SAMPLE_RATE = 16000;
 const VAD_WINDOW_SIZE = 512;
-const PARTIAL_INTERVAL_MS = 650;
+const PARTIAL_INTERVAL_MS = 700;
 const PARTIAL_MIN_SAMPLES = Math.round(SAMPLE_RATE * 0.45);
-const PARTIAL_MAX_SAMPLES = SAMPLE_RATE * 12;
+const PARTIAL_WINDOW_SAMPLES = SAMPLE_RATE * 15;
+const UTTERANCE_MAX_SAMPLES = SAMPLE_RATE * 120;
 const FLUSH_MIN_SAMPLES = Math.round(SAMPLE_RATE * 0.25);
+const SPEECH_START_RMS_FLOOR = 0.0035;
+
+function rmsOfSamples(samples: Float32Array): number {
+  if (!samples || samples.length === 0) return 0;
+  let sumSq = 0;
+  for (let i = 0; i < samples.length; i += 1) {
+    sumSq += samples[i] * samples[i];
+  }
+  return Math.sqrt(sumSq / samples.length);
+}
 
 export interface LocalAsrStatus {
   available: boolean;
@@ -205,14 +216,14 @@ export class LocalSenseVoiceEngine {
           threshold: 0.45,
           minSilenceDuration: 0.7,
           minSpeechDuration: 0.25,
-          maxSpeechDuration: 20,
+          maxSpeechDuration: 120,
           windowSize: VAD_WINDOW_SIZE,
         },
         sampleRate: SAMPLE_RATE,
         debug: 0,
         numThreads: 1,
       },
-      30,
+      130,
     );
 
     let residual = new Float32Array(0);
@@ -259,12 +270,12 @@ export class LocalSenseVoiceEngine {
     const processWindow = (win: Float32Array): void => {
       vad.acceptWaveform(win);
       const detected = Boolean(vad.isDetected());
-      if (detected && !inSpeech) {
+      if (detected && !inSpeech && rmsOfSamples(win) >= SPEECH_START_RMS_FLOOR) {
         inSpeech = true;
         resetPartial();
         onEvent({ type: "speech_started" });
       }
-      if (inSpeech && partialSampleCount < PARTIAL_MAX_SAMPLES) {
+      if (inSpeech && partialSampleCount < UTTERANCE_MAX_SAMPLES) {
         partialChunks.push(win);
         partialSampleCount += win.length;
         const now = Date.now();
@@ -273,7 +284,12 @@ export class LocalSenseVoiceEngine {
           now - lastPartialAt >= PARTIAL_INTERVAL_MS
         ) {
           lastPartialAt = now;
-          const preview = this.transcribeSamples(concatFloat32Chunks(partialChunks), SAMPLE_RATE);
+          const allSamples = concatFloat32Chunks(partialChunks);
+          const previewSlice =
+            allSamples.length > PARTIAL_WINDOW_SAMPLES
+              ? allSamples.subarray(allSamples.length - PARTIAL_WINDOW_SAMPLES)
+              : allSamples;
+          const preview = this.transcribeSamples(previewSlice, SAMPLE_RATE);
           if (preview.text && preview.text !== lastPartialText) {
             lastPartialText = preview.text;
             onEvent({ type: "user_transcript", text: preview.text, isFinal: false });
@@ -284,6 +300,8 @@ export class LocalSenseVoiceEngine {
         inSpeech = Boolean(vad.isDetected());
       } else if (!detected && inSpeech) {
         inSpeech = false;
+        resetPartial();
+        onEvent({ type: "speech_stopped" });
       }
     };
 
