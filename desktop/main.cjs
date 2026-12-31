@@ -25,8 +25,8 @@ const PNG_ICON_PATH = path.join(PROJECT_ROOT, "ui", "public", "favicon.png");
 const ICON_PATH = fs.existsSync(ICO_PATH) ? ICO_PATH : PNG_ICON_PATH;
 const USER_DATA_DIR = path.join(PROJECT_ROOT, "data", "electron-user-data");
 
-const WIN_W = 500;
-const WIN_H = 560;
+const WIN_W = 560;
+const WIN_H = 580;
 const TOGGLE_HOTKEY = "CommandOrControl+Shift+L";
 
 // Keep Electron cache isolated inside gitignored data/
@@ -46,7 +46,7 @@ let mainWindow = null;
 let tray = null;
 let serverChild = null;
 let isPinned = true;
-let hitRect = { left: 140, top: 12, right: 360, bottom: 56 };
+let hitRect = { left: 170, top: 18, right: 390, bottom: 62 };
 let isDragging = false;
 let lastIgnoreMouse = true;
 let hitTimer = null;

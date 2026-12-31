@@ -259,7 +259,7 @@ btnExpand?.addEventListener("click", () => {
 btnCollapse?.addEventListener("click", () => setState("idle"));
 
 function triggerVoicePreview() {
-  markActive("正在看屏幕", "语音与实时状态已开启（点击 ■ 停止）");
+  markActive("正在看屏幕", "语音与实时状态已开启，点击右侧停止");
   utilVoice?.classList.add("is-active");
   scheduleIdleShrink();
 }
@@ -337,7 +337,6 @@ utilProbe?.addEventListener("click", async () => {
 utilPin?.addEventListener("click", () => {
   isPinned = !isPinned;
   utilPin.setAttribute("aria-pressed", String(isPinned));
-  utilPin.classList.toggle("is-active", isPinned);
   if (window.lingxiDesktop?.setAlwaysOnTop) {
     window.lingxiDesktop.setAlwaysOnTop(isPinned);
     showToast(isPinned ? "已开启窗口置顶" : "已取消窗口置顶");
@@ -345,12 +344,40 @@ utilPin?.addEventListener("click", () => {
     showToast(isPinned ? "置顶偏好已开启（桌面壳启动时生效）" : "已取消置顶偏好");
   }
 });
-utilPin?.classList.add("is-active");
+
+// Close floating theme/settings popovers on outside click or Escape
+document.addEventListener("click", (e) => {
+  const target = e.target;
+  if (!(target instanceof Element)) return;
+  if (popoverTheme && !popoverTheme.hidden && !target.closest("#popover-theme, #util-theme")) {
+    popoverTheme.hidden = true;
+    utilTheme?.setAttribute("aria-expanded", "false");
+    utilTheme?.classList.remove("is-active");
+  }
+  if (popoverSettings && !popoverSettings.hidden && !target.closest("#popover-settings, #util-settings")) {
+    popoverSettings.hidden = true;
+    utilSettings?.setAttribute("aria-expanded", "false");
+    utilSettings?.classList.remove("is-active");
+  }
+});
+
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape") return;
+  if (popoverTheme && !popoverTheme.hidden) {
+    popoverTheme.hidden = true;
+    utilTheme?.setAttribute("aria-expanded", "false");
+    utilTheme?.classList.remove("is-active");
+  }
+  if (popoverSettings && !popoverSettings.hidden) {
+    popoverSettings.hidden = true;
+    utilSettings?.setAttribute("aria-expanded", "false");
+    utilSettings?.classList.remove("is-active");
+  }
+});
 
 btnChatToggle?.addEventListener("click", () => {
   const collapsed = chatCard.classList.toggle("is-collapsed");
   btnChatToggle.setAttribute("aria-expanded", String(!collapsed));
-  btnChatToggle.textContent = collapsed ? "⌃" : "⌄";
 });
 
 chatForm?.addEventListener("submit", async (e) => {
@@ -534,7 +561,6 @@ if (nativeApi) {
     } else if (cmd.type === "pin-changed") {
       isPinned = Boolean(cmd.value);
       utilPin?.setAttribute("aria-pressed", String(isPinned));
-      utilPin?.classList.toggle("is-active", isPinned);
     }
   });
 
