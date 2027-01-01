@@ -24,3 +24,6 @@
 {"commit":"cold-rerun","case":"A1_zh2en","e2e_s":15.98,"steps":5,"step_avg_s":3.2,"target":"我的手机","verified":true,"change":"cold-start QQ + foregroundOnly verify_stage + remove 800 520 anchor","verdict":"SENT_TRUE_NOTEPAD_OPEN_NO_MISSEND"}
 {"commit":"cold-rerun","case":"A2_en2zh_unsaved","e2e_s":6.25,"steps":2,"step_avg_s":3.13,"target":"我的手机","verified":true,"change":"cold-start QQ + foregroundOnly verify_stage + remove 800 520 anchor","verdict":"FALSE_GREEN_CLICK_HISTORY_NO_BUBBLE"}
 {"commit":"cold-rerun","case":"A3_moved_self_correct","e2e_s":17.39,"steps":6,"step_avg_s":2.9,"target":"我的手机","verified":true,"change":"cold-start QQ + moved QQ + foregroundOnly verify_stage","verdict":"MAX_STEPS_CLICK_HISTORY_NO_BUBBLE"}
+{"commit":"a-final-pass","case":"A1_zh2en","e2e_s":7.65,"steps":2,"step_avg_s":3.83,"anchor":"uia_send_anchor","change":"tray_restore+uia_send_invoke+sentinel_seq","verdict":"TRUE_PASS_SLA_E2E_STEPS"}
+{"commit":"a-final-pass","case":"A2_en2zh_unsaved","e2e_s":15.43,"steps":2,"step_avg_s":7.71,"anchor":"uia_send_anchor","change":"tray_restore+uia_send_invoke+sentinel_seq","verdict":"TRUE_PASS_VLM_RTT_10S"}
+{"commit":"a-final-pass","case":"A3_moved_self_correct","e2e_s":5.30,"steps":2,"step_avg_s":2.65,"change":"tray_restore+uia_send_invoke+sentinel_seq","verdict":"BLOCKED_PREMATURE_DONE_NO_SEND"}

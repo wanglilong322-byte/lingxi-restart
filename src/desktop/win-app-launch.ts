@@ -301,15 +301,25 @@ export async function resolveWindowsAppTarget(
   return { ok: false, reason: `Could not resolve Windows app '${trimmed}'` };
 }
 
+export function getLaunchArgsForWindowsTarget(targetPath: string): string[] {
+  const norm = String(targetPath ?? "").trim().toLowerCase();
+  const base = path.win32.basename(norm);
+  if (base === "qq.exe" || base === "qq.lnk" || /\\qqnt\\qq\.exe$/i.test(norm)) {
+    return ["--force-renderer-accessibility"];
+  }
+  return [];
+}
+
 export async function launchResolvedWindowsTarget(target: ResolvedAppTarget): Promise<void> {
   const blocked = isBlockedTargetPath(target.path);
   if (blocked) {
     throw new Error(blocked);
   }
+  const extraArgs = getLaunchArgsForWindowsTarget(target.path);
   const lower = target.path.toLowerCase();
   if (lower.endsWith(".exe")) {
     await new Promise<void>((resolve, reject) => {
-      const child = spawn(target.path, [], {
+      const child = spawn(target.path, extraArgs, {
         detached: true,
         stdio: "ignore",
         windowsHide: false,
@@ -324,13 +334,21 @@ export async function launchResolvedWindowsTarget(target: ResolvedAppTarget): Pr
   }
 
   await new Promise<void>((resolve, reject) => {
+    const psCmd =
+      extraArgs.length > 0
+        ? "Start-Process -FilePath $env:LX_LAUNCH_TARGET -ArgumentList $env:LX_LAUNCH_ARGS"
+        : "Start-Process -FilePath $env:LX_LAUNCH_TARGET";
     execFile(
       "powershell.exe",
-      ["-NoProfile", "-Command", "Start-Process -FilePath $env:LX_LAUNCH_TARGET"],
+      ["-NoProfile", "-Command", psCmd],
       {
         windowsHide: true,
         timeout: 8_000,
-        env: { ...process.env, LX_LAUNCH_TARGET: target.path },
+        env: {
+          ...process.env,
+          LX_LAUNCH_TARGET: target.path,
+          ...(extraArgs.length > 0 ? { LX_LAUNCH_ARGS: extraArgs.join(" ") } : {}),
+        },
       },
       (err) => {
         if (err) reject(err);

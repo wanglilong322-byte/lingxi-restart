@@ -129,8 +129,9 @@ export const HTTP_PIXEL_SYSTEM_PROMPT = [
   '  done "brief factual result"',
   "Batching & speed rules:",
   "1. Batch deterministic sequential actions in ONE turn! NEVER insert wait after open_app/click/type/press or at the end of a batch — the engine auto-waits for UI settle.",
-  '   - open_app "Notepad"\\ntype "hello"\\npress alt+f4   (stop there so you can see the Save dialog!)',
+  '   - open_app "Notepad"\\ntype "hello"\\npress alt+f4   (STOP right here — NEVER call done in the same turn! Turn 2 sees the real Save dialog.)',
   '   - When a dialog closes and you need to send to QQ/chat: click <不保存 X Y>\\nfocus_window "QQ"\\nsend_chat "<translation>"\\ndone "sent"',
+  '   - If focus_window "QQ" already restores QQ (including from tray), NEVER call open_app "QQ".',
   '   - For an already-active chat target: send_chat "<message>"\\ndone "sent"',
   '   - write_file "C:\\path\\note.md" "..."\\ndone "saved"',
   "   Stop a batch BEFORE any popup/dialog/window whose button coordinates are not yet visible.",
@@ -1461,6 +1462,7 @@ export async function runFastGridCuaLoop(
   let prematureSendDoneRejects = 0;
   let hasTypedInTargetChat = false;
   let hasDispatchedSend = false;
+  let lastSentChatText: string | null = null;
   let anchorNeedsVlmCalibration = false;
   let vlmCalibratedAnchor: { rx: number; ry: number } | null = null;
   let lastKnownChatRect: WindowRect | null = null;
@@ -1564,8 +1566,8 @@ export async function runFastGridCuaLoop(
     const capT0 = Date.now();
     const cap = await worker.capture({
       maxWidth: 1280,
-      quality: 70,
-      maxBytes: 100_000,
+      quality: 68,
+      maxBytes: 85_000,
       grid: true,
       gridSpace: "pixel",
       crosshair: lastClickPx,
@@ -1627,7 +1629,7 @@ export async function runFastGridCuaLoop(
         cap.jpegBase64,
         signal,
         budgetMs,
-        isWriteFileTask ? 4096 : 320,
+        isWriteFileTask ? 4096 : 280,
       );
       reply = out.content;
       finishReason = out.finishReason;
@@ -2067,6 +2069,9 @@ export async function runFastGridCuaLoop(
         if (!msg.trim()) {
           execOk = false;
           execErr = "EMPTY_MESSAGE";
+        } else if (hasDispatchedSend && targetVerification?.verified && lastSentChatText === msg.trim()) {
+          execOk = true;
+          feedbackLine = "Message was ALREADY sent atomically in this run — do NOT resend. Call done NOW.";
         } else if (typeof worker.atomicPasteSendChat !== "function") {
           execOk = false;
           execErr = "ATOMIC_SEND_UNSUPPORTED";
@@ -2111,7 +2116,7 @@ export async function runFastGridCuaLoop(
           if (r.ok) {
             anchorNeedsVlmCalibration = false;
             const saveSource =
-              r.anchorSource === "uia"
+              r.anchorSource === "uia" || r.anchorSource === "uia_send_anchor"
                 ? "uia"
                 : vlmCalibratedAnchor
                   ? "vlm_calibrated"
@@ -2125,6 +2130,7 @@ export async function runFastGridCuaLoop(
             hasTypedInTargetChat = true;
             typedInThisTurn = true;
             hasDispatchedSend = true;
+            lastSentChatText = msg.trim();
             pressedEnterInThisTurn = true;
             if (targetVerification) {
               targetVerification = {
@@ -2162,6 +2168,7 @@ export async function runFastGridCuaLoop(
               r.error === "TARGET_WINDOW_NOT_FOREGROUND" ||
               r.error === "TARGET_FOCUS_LOST_BEFORE_PASTE" ||
               r.error === "TARGET_FOCUS_LOST_BEFORE_ENTER" ||
+              r.error === "TARGET_FOCUS_LOST_AFTER_SEND" ||
               r.error === "TARGET_TITLE_MISMATCH" ||
               r.error === "CHAT_APP_LOGIN_REQUIRED" ||
               r.error === "SEND_INPUT_NOT_CLEARED"
@@ -2179,7 +2186,7 @@ export async function runFastGridCuaLoop(
                   error: "CHAT_APP_LOGIN_REQUIRED",
                 };
               }
-              if (targetMismatchCount >= 2 || r.error === "SEND_INPUT_NOT_CLEARED") {
+              if (targetMismatchCount >= 2 || r.error === "SEND_INPUT_NOT_CLEARED" || r.error === "TARGET_FOCUS_LOST_AFTER_SEND") {
                 return {
                   ok: false,
                   circuitBroken: true,

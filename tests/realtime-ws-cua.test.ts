@@ -34,6 +34,7 @@ import {
   normalizeSpokenIntent,
   SPOKEN_INTENT_RULES_PROMPT,
 } from "../src/desktop/spoken-intent.ts";
+import { getLaunchArgsForWindowsTarget } from "../src/desktop/win-app-launch.ts";
 import { computeGrayDiff, type PersistentWinNativeWorker } from "../src/desktop/win-native-worker.ts";
 import type { LlmConfig } from "../src/harness/llm-config.ts";
 
@@ -1645,6 +1646,103 @@ describe("realtime-ws-cua", () => {
       assert.equal(pasteCalls, 0);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("getLaunchArgsForWindowsTarget enables accessibility flag for QQ only, send_chat prevents duplicate send, and fails closed on focus lost after send", async () => {
+    assert.deepEqual(getLaunchArgsForWindowsTarget("C:\\Program Files\\Tencent\\QQNT\\QQ.exe"), [
+      "--force-renderer-accessibility",
+    ]);
+    assert.deepEqual(getLaunchArgsForWindowsTarget("C:\\Users\\Public\\Desktop\\QQ.lnk"), [
+      "--force-renderer-accessibility",
+    ]);
+    assert.deepEqual(getLaunchArgsForWindowsTarget("C:\\Windows\\System32\\notepad.exe"), []);
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-dedup-send-"));
+    const anchorPath = path.join(tmpDir, "input-anchors.json");
+    let sendCalls = 0;
+    const replies = ['send_chat "Unique line"', 'send_chat "Unique line"', 'done "sent"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const cfg: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-dedup-send",
+      apiKey: "test-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    try {
+      // 1) Second identical send_chat is skipped (重发=0) and uia_send_anchor is cached
+      const r1 = await runFastGridCuaLoop('发给QQ里的“我的手机”', {
+        anchorStorePath: anchorPath,
+        targetCandidatesOverride: ["我的手机"],
+        worker: makeFakeWorker({
+          async getActiveChatContext() {
+            return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", processName: "QQ", hwnd: 123, candidates: ["我的手机"] };
+          },
+          async atomicPasteSendChat() {
+            sendCalls += 1;
+            return {
+              ok: true,
+              hwnd: 123,
+              processName: "QQ",
+              activeChatTitle: "我的手机",
+              anchorSource: "uia_send_anchor",
+              usedRx: 0.62,
+              usedRy: 0.85,
+              inputNonEmpty: true,
+              inputCleared: true,
+            };
+          },
+        }),
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(r1.ok, true);
+      assert.equal(sendCalls, 1);
+      assert.equal(getRelativeInputAnchor("QQ", anchorPath).source, "uia");
+
+      // 2) TARGET_FOCUS_LOST_AFTER_SEND fails closed immediately without retrying/stealing focus
+      turn = 0;
+      const r2 = await runFastGridCuaLoop('发给QQ里的“我的手机”', {
+        anchorStorePath: anchorPath,
+        targetCandidatesOverride: ["我的手机"],
+        worker: makeFakeWorker({
+          async getActiveChatContext() {
+            return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", processName: "QQ", hwnd: 123, candidates: ["我的手机"] };
+          },
+          async atomicPasteSendChat() {
+            return {
+              ok: false,
+              error: "TARGET_FOCUS_LOST_AFTER_SEND",
+              hwnd: 999,
+              processName: "chrome",
+              inputNonEmpty: true,
+              inputCleared: false,
+            };
+          },
+        }),
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(r2.ok, false);
+      assert.equal(r2.error, "TARGET_FOCUS_LOST_AFTER_SEND");
+      assert.equal(r2.targetVerification?.verified, false);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
