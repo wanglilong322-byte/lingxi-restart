@@ -111,8 +111,8 @@ export const HTTP_PIXEL_SYSTEM_PROMPT = [
   '   - click 800 520\\ntype "hello"\\npress enter          (for visible chat input boxes)',
   '   - write_file "C:\\path\\note.md" "..."\\ndone "saved"',
   "   Stop a batch BEFORE any popup/dialog/window whose button coordinates are not yet visible.",
-  "2. Whenever you need the exact URL of a browser video or webpage, call copy_active_url ONCE first (focus the browser first if needed) instead of transcribing digits from pixels.",
-  "3. When saving a webpage to a markdown file: call copy_active_url once, then call write_file directly with that exact URL and done IMMEDIATELY (never rewrite the same file).",
+  "2. If 'Visible browser tab' in the prompt already gives you the EXACT url, copy it VERBATIM character-for-character and DO NOT call copy_active_url. Only call copy_active_url if no exact URL was provided.",
+  "3. When saving a webpage to a markdown file: use the exact URL from 'Visible browser tab' (or call copy_active_url once), then call write_file directly and done IMMEDIATELY (never rewrite the same file).",
   "4. In chat apps (QQ, MUSE, etc.), ALWAYS click inside the bottom message input box (e.g. '+ 消息' or blank editor above '发送'), type your NEW message, and send it (Enter or Send button). NEVER treat old chat history bubbles as already sent.",
   "5. Once your NEW message visibly appears in the chat or the recipient acknowledges it, call done IMMEDIATELY (do NOT keep calling wait).",
   "6. If a target window is occluded or in the background, call focus_window \"keyword\" directly.",
@@ -1348,6 +1348,9 @@ export async function runFastGridCuaLoop(
   const remainingMs = () => Math.max(0, maxRunMs - (Date.now() - startedAt));
   const history: HttpHistoryTurn[] = [];
   const isSendMessageTask = /发给|发送到|分享给|发到|发消息/i.test(prompt);
+  const needsBrowserUrlSensor = /网页|链接|视频|抖音|github|标签页|知识库|浏览器/i.test(prompt);
+  let visibleBrowserHint = "";
+  let shouldRefreshBrowserHint = needsBrowserUrlSensor;
   let lastClickPx: { nx: number; ny: number } | null = null;
   let lastClickFgTitle = "";
   let sameClickStreak = 0;
@@ -1382,6 +1385,13 @@ export async function runFastGridCuaLoop(
       crosshair: lastClickPx,
       signal,
     });
+    if (shouldRefreshBrowserHint && typeof worker.getVisibleBrowserUrl === "function") {
+      shouldRefreshBrowserHint = false;
+      const bInfo = await worker.getVisibleBrowserUrl(signal).catch(() => ({ ok: false as const }));
+      if (bInfo.ok && bInfo.url) {
+        visibleBrowserHint = `Visible browser tab: url="${bInfo.url}" title="${bInfo.title ?? ""}" (100% exact — copy verbatim, do NOT call copy_active_url)`;
+      }
+    }
     const captureMs = Date.now() - capT0;
     const capW = Math.max(1, Number(cap.width ?? 1280));
     const capH = Math.max(1, Number(cap.height ?? 720));
@@ -1407,6 +1417,9 @@ export async function runFastGridCuaLoop(
       stepIdx === 1
         ? `User request: ${prompt}\nActive window: "${fgTitle}"`
         : `User request: ${prompt}\nPrevious action: ${lastActionDesc}\nActive window: "${fgTitle}" (screen_diff=${fdiff.toFixed(4)})`;
+    if (visibleBrowserHint) {
+      promptText += `\n${visibleBrowserHint}`;
+    }
     if (feedbackLine) {
       promptText += `\n[Feedback] ${feedbackLine}`;
       feedbackLine = "";
@@ -1708,6 +1721,9 @@ export async function runFastGridCuaLoop(
         sameClickStreak = 0;
         if (execOk && /qq|muse|声潮|wechat|微信/i.test(q)) {
           hasTypedOrPastedAfterLeaveSource = false;
+        }
+        if (execOk && needsBrowserUrlSensor && /chrome|edge|抖音|douyin|浏览器/i.test(q)) {
+          shouldRefreshBrowserHint = true;
         }
         lastActionDesc = r.ok ? `focus_window "${q}" -> "${r.title}"` : `focus_window "${q}" failed (${r.error})`;
         toolEvents.push({ toolName: "focus_window", args: { query: q }, isError: !execOk });

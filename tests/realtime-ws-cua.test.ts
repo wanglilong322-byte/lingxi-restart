@@ -794,4 +794,61 @@ describe("realtime-ws-cua", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("runFastGridCuaLoop injects passive visible browser URL hint only on browser-related prompts", async () => {
+    const seenPrompts: string[] = [];
+    let sensorCalls = 0;
+    const worker = makeFakeWorker({
+      async getVisibleBrowserUrl() {
+        sensorCalls += 1;
+        return {
+          ok: true,
+          url: "https://www.douyin.com/jingxuan?modal_id=7715382041252007187",
+          title: "抖音 - Google Chrome",
+        };
+      },
+    });
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          messages?: Array<{ role: string; content: unknown }>;
+        };
+        const last = body.messages?.[body.messages.length - 1];
+        if (last && Array.isArray(last.content)) {
+          const tp = (last.content as Array<{ type?: string; text?: string }>).find((p) => p.type === "text");
+          seenPrompts.push(String(tp?.text ?? ""));
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: 'done "ok"' } }],
+            usage: { prompt_tokens: 40, completion_tokens: 5, total_tokens: 45 },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const cfg: LlmConfig = {
+        provider: "openai-compatible",
+        api: "openai-completions",
+        baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+        model: "mock-uia",
+        apiKey: "test-key",
+        thinkingLevel: "off",
+        source: "env",
+      };
+      await runFastGridCuaLoop("看看这条抖音视频不要点击", { worker, llmConfig: cfg, maxSteps: 2 });
+      assert.equal(sensorCalls, 1);
+      assert.ok(seenPrompts[0]?.includes("7715382041252007187"));
+
+      await runFastGridCuaLoop("只用 say 回复不要点击", { worker, llmConfig: cfg, maxSteps: 2 });
+      assert.equal(sensorCalls, 1);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

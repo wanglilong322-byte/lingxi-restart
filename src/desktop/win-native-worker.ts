@@ -56,6 +56,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
+using System.Windows.Automation;
 
 public static class LingxiWinNative {
   [StructLayout(LayoutKind.Sequential)]
@@ -388,7 +389,62 @@ public static class LingxiWinNative {
     return t.Contains("chrome") || t.Contains("edge") || t.Contains("firefox") || t.Contains("brave") || t.Contains("opera") || t.Contains("arc");
   }
 
+  private static string NormalizeBrowserUrl(string raw) {
+    string u = (raw ?? "").Trim();
+    if (u.Length == 0) return "";
+    string low = u.ToLowerInvariant();
+    if (low.Contains("juapi") || low.Contains("api_key") || low.Contains("apikey") || low.Contains("token=")) return "";
+    if (!low.StartsWith("http://") && !low.StartsWith("https://") && u.Contains(".")) {
+      u = "https://" + u;
+    }
+    return u;
+  }
+
+  public static string[] GetVisibleBrowserInfo() {
+    string foundTitle = "";
+    string foundUrl = "";
+    try {
+      EnumWindows(delegate(IntPtr h, IntPtr l) {
+        if (!IsWindowVisible(h) || IsIconic(h)) return true;
+        string t = GetTitle(h);
+        if (t.Length == 0) return true;
+        string tl = t.ToLowerInvariant();
+        if (!IsBrowserTitle(t)) return true;
+        if (tl.Contains("antigravity") || tl.Contains("令牌管理") || tl.Contains("juapi")) return true;
+        try {
+          AutomationElement win = AutomationElement.FromHandle(h);
+          if (win == null) return true;
+          PropertyCondition editCond = new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit);
+          AutomationElementCollection edits = win.FindAll(TreeScope.Descendants, editCond);
+          for (int i = 0; i < edits.Count; i++) {
+            AutomationElement e = edits[i];
+            string en = "";
+            try { en = e.Current.Name ?? ""; } catch { }
+            if (en.Contains("地址") || en.IndexOf("Address", StringComparison.OrdinalIgnoreCase) >= 0) {
+              object patObj;
+              if (e.TryGetCurrentPattern(ValuePattern.Pattern, out patObj)) {
+                ValuePattern vp = patObj as ValuePattern;
+                if (vp != null) {
+                  string norm = NormalizeBrowserUrl(vp.Current.Value);
+                  if (norm.Length > 0) {
+                    foundTitle = t;
+                    foundUrl = norm;
+                    return false;
+                  }
+                }
+              }
+            }
+          }
+        } catch { }
+        return true;
+      }, IntPtr.Zero);
+    } catch { }
+    return new string[] { foundTitle, foundUrl };
+  }
+
   public static string CopyActiveBrowserUrl() {
+    string[] uia = GetVisibleBrowserInfo();
+    if (uia[1].Length > 0) return uia[1];
     string saved = ReadClipboardText();
     try {
       string fg = GetForegroundTitle();
@@ -412,10 +468,7 @@ public static class LingxiWinNative {
       }
       PressCombo("esc");
       Thread.Sleep(40);
-      if (copied.Length > 0 && !copied.StartsWith("http://") && !copied.StartsWith("https://") && copied.Contains(".")) {
-        copied = "https://" + copied;
-      }
-      return copied;
+      return NormalizeBrowserUrl(copied);
     } finally {
       WriteClipboardText(saved);
     }
@@ -633,7 +686,7 @@ const PS_HOST_SCRIPT = [
   "[Console]::InputEncoding = [System.Text.Encoding]::UTF8",
   "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
   "try {",
-  `  Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms -ErrorAction Stop`,
+  `  Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes -ErrorAction Stop`,
   "} catch {",
   "  $msg = ($_.Exception.Message -replace '[\\r\\n]+', ' ')",
   "  [Console]::Out.WriteLine((@{ ok = $false; fatal = $true; error = $msg } | ConvertTo-Json -Compress))",
@@ -689,6 +742,9 @@ const PS_HOST_SCRIPT = [
   "      $u = [LingxiWinNative]::CopyActiveBrowserUrl()",
   "      $ft = [LingxiWinNative]::GetForegroundTitle()",
   "      if ($u.Length -gt 0) { $out = @{ ok = $true; url = $u; title = $ft } } else { $out = @{ ok = $false; error = 'NO_URL_CAPTURED'; title = $ft } }",
+  "    } elseif ($op -eq 'visible_browser_url') {",
+  "      $info = [LingxiWinNative]::GetVisibleBrowserInfo()",
+  "      if ($info[1].Length -gt 0) { $out = @{ ok = $true; title = $info[0]; url = $info[1] } } else { $out = @{ ok = $false; error = 'NO_VISIBLE_BROWSER' } }",
   "    } elseif ($op -eq 'unlock_dpapi') {",
   "      $k = [LingxiWinNative]::UnlockDpapiFile([string]$req.path)",
   "      if ($k.Length -gt 0) { $out = @{ ok = $true; key = $k } } else { $out = @{ ok = $false; error = 'DPAPI_UNLOCK_FAILED' } }",
@@ -946,6 +1002,10 @@ export class PersistentWinNativeWorker {
 
   async copyActiveUrl(signal?: AbortSignal): Promise<WinOpResult> {
     return (await this.sendOp({ op: "copy_active_url" }, 6_000, signal)) as unknown as WinOpResult;
+  }
+
+  async getVisibleBrowserUrl(signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "visible_browser_url" }, 4_000, signal)) as unknown as WinOpResult;
   }
 
   async unlockDpapiFile(dpapiPath: string): Promise<string> {
