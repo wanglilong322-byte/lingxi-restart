@@ -11,7 +11,7 @@ import {
   type CuaMacroEntry,
   type CuaMacroStep,
 } from "./macro-cache.ts";
-import { isRealtimeWsLlmConfig, runRealtimeWsCuaLoop } from "./realtime-ws-cua.ts";
+import { isRealtimeWsLlmConfig, runFastGridCuaLoop } from "./realtime-ws-cua.ts";
 import { APP_NAME_ALIASES } from "./win-app-launch.ts";
 
 export interface ScreenBounds {
@@ -98,6 +98,7 @@ export interface CuaLoopOptions {
   speculativeStep1?: SpeculativeStep1Plan;
   prewarmedWindows?: { data: unknown; at: number };
   allowWindowsDpapiFallback?: boolean;
+  useFastGridEngine?: boolean;
   tmpDir?: string;
 }
 
@@ -932,11 +933,11 @@ export async function runCuaDesktopLoop(
   prompt: string,
   options: CuaLoopOptions,
 ): Promise<CuaLoopResult> {
-  if (isRealtimeWsLlmConfig(options.llmConfig)) {
-    return runRealtimeWsCuaLoop(prompt, {
+  if (isRealtimeWsLlmConfig(options.llmConfig) || options.useFastGridEngine) {
+    return runFastGridCuaLoop(prompt, {
       llmConfig: options.llmConfig,
       ...(options.signal ? { signal: options.signal } : {}),
-      maxSteps: options.maxSteps ?? 16,
+      maxSteps: options.maxSteps ?? 14,
       maxRunMs: options.maxRunMs ?? 75_000,
       ...(options.allowWindowsDpapiFallback !== undefined
         ? { allowWindowsDpapiFallback: options.allowWindowsDpapiFallback }

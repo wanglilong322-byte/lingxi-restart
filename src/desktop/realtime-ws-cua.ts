@@ -154,6 +154,16 @@ export function parseRealtimeCommand(reply: string): {
   if (text.startsWith("```")) {
     text = text.replace(/^```[a-zA-Z0-9_-]*\s*/, "").replace(/\s*```$/, "").trim();
   }
+  const targetMatch = /<target>([\s\S]*?)<\/target>/i.exec(text);
+  if (targetMatch?.[1]) {
+    text = targetMatch[1].trim();
+  } else {
+    const invokeMatch = /<[^>]*invoke\s+name="([a-zA-Z_][a-zA-Z0-9_]*)"[^>]*>([\s\S]*?)<\/[^>]*>/i.exec(text);
+    if (invokeMatch?.[1]) {
+      const argsClean = (invokeMatch[2] ?? "").replace(/<\/?[^>]+>/g, " ").trim();
+      text = `${invokeMatch[1]} ${argsClean}`.trim();
+    }
+  }
   if (!text) return { action: null, says: [] };
 
   const says: string[] = [];
@@ -944,4 +954,613 @@ export async function runRealtimeWsCuaLoop(
       // ignore
     }
   }
+}
+
+interface HttpHistoryTurn {
+  user: string;
+  assistant: string;
+}
+
+function isTruncatedGridFinishReason(reason?: string): boolean {
+  if (!reason) return false;
+  const norm = reason.trim().toLowerCase();
+  return norm === "length" || norm === "max_tokens";
+}
+
+async function callHttpGridModel(
+  llmConfig: LlmConfig,
+  history: HttpHistoryTurn[],
+  currentUserText: string,
+  jpegBase64: string,
+  signal?: AbortSignal,
+  timeoutMs = 25_000,
+): Promise<{
+  content: string;
+  input: number;
+  output: number;
+  total: number;
+  finishReason?: string;
+}> {
+  const base = (llmConfig.baseUrl ?? "").replace(/\/+$/, "");
+  const model = llmConfig.visionModel || llmConfig.model;
+  const apiKey = llmConfig.apiKey || "local-no-key";
+  const timeoutSig = AbortSignal.timeout(Math.max(1000, timeoutMs));
+  const fetchSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
+  const trimmedHistory = history.slice(-10);
+
+  let res: Response;
+  if (llmConfig.api === "anthropic-messages") {
+    const apiBase = /\/v1$/i.test(base) ? base : `${base}/v1`;
+    const messages: Array<Record<string, unknown>> = [];
+    for (const h of trimmedHistory) {
+      messages.push({ role: "user", content: [{ type: "text", text: h.user }] });
+      messages.push({ role: "assistant", content: [{ type: "text", text: h.assistant }] });
+    }
+    messages.push({
+      role: "user",
+      content: [
+        { type: "image", source: { type: "base64", media_type: "image/jpeg", data: jpegBase64 } },
+        { type: "text", text: currentUserText },
+      ],
+    });
+    res = await fetch(`${apiBase}/messages`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-api-key": apiKey,
+        "anthropic-version": "2023-06-01",
+      },
+      signal: fetchSig,
+      body: JSON.stringify({
+        model,
+        system: REALTIME_SYSTEM_PROMPT,
+        max_tokens: 4096,
+        temperature: 0.1,
+        messages,
+      }),
+    });
+  } else if (llmConfig.api === "google-generative-ai") {
+    const contents: Array<Record<string, unknown>> = [];
+    for (const h of trimmedHistory) {
+      contents.push({ role: "user", parts: [{ text: h.user }] });
+      contents.push({ role: "model", parts: [{ text: h.assistant }] });
+    }
+    contents.push({
+      role: "user",
+      parts: [
+        { text: currentUserText },
+        { inlineData: { mimeType: "image/jpeg", data: jpegBase64 } },
+      ],
+    });
+    res = await fetch(`${base}/models/${encodeURIComponent(model)}:generateContent`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "x-goog-api-key": apiKey,
+      },
+      signal: fetchSig,
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: REALTIME_SYSTEM_PROMPT }] },
+        contents,
+        generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },
+      }),
+    });
+  } else {
+    const messages: Array<Record<string, unknown>> = [
+      { role: "system", content: REALTIME_SYSTEM_PROMPT },
+    ];
+    for (const h of trimmedHistory) {
+      messages.push({ role: "user", content: h.user });
+      messages.push({ role: "assistant", content: h.assistant });
+    }
+    messages.push({
+      role: "user",
+      content: [
+        { type: "text", text: currentUserText },
+        { type: "image_url", image_url: { url: `data:image/jpeg;base64,${jpegBase64}` } },
+      ],
+    });
+    res = await fetch(`${base}/chat/completions`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${apiKey}`,
+      },
+      signal: fetchSig,
+      body: JSON.stringify({
+        model,
+        temperature: 0.1,
+        max_tokens: 4096,
+        messages,
+      }),
+    });
+  }
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`HTTP_GRID_${res.status}:${errText.slice(0, 140)}`);
+  }
+
+  if (llmConfig.api === "anthropic-messages") {
+    const data = (await res.json()) as {
+      content?: Array<{ type?: string; text?: string }>;
+      stop_reason?: string | null;
+      usage?: { input_tokens?: number; output_tokens?: number };
+    };
+    const content = (data.content ?? [])
+      .filter((b) => b && typeof b === "object" && (b.type === "text" || typeof b.text === "string"))
+      .map((b) => String(b.text ?? ""))
+      .join("");
+    const finishReason = typeof data.stop_reason === "string" ? data.stop_reason : undefined;
+    const input = Number(data.usage?.input_tokens ?? 0);
+    const output = Number(data.usage?.output_tokens ?? 0);
+    return { content, input, output, total: input + output, ...(finishReason ? { finishReason } : {}) };
+  }
+
+  if (llmConfig.api === "google-generative-ai") {
+    const data = (await res.json()) as {
+      candidates?: Array<{
+        finishReason?: string | null;
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
+      usageMetadata?: {
+        promptTokenCount?: number;
+        candidatesTokenCount?: number;
+        totalTokenCount?: number;
+      };
+    };
+    const cand = data.candidates?.[0];
+    const content = (cand?.content?.parts ?? []).map((p) => String(p?.text ?? "")).join("");
+    const finishReason = typeof cand?.finishReason === "string" ? cand.finishReason : undefined;
+    const input = Number(data.usageMetadata?.promptTokenCount ?? 0);
+    const output = Number(data.usageMetadata?.candidatesTokenCount ?? 0);
+    const total = Number(data.usageMetadata?.totalTokenCount ?? input + output);
+    return { content, input, output, total, ...(finishReason ? { finishReason } : {}) };
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ finish_reason?: string | null; message?: { content?: string | null } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; total_tokens?: number };
+  };
+  const choice = data.choices?.[0];
+  const content = String(choice?.message?.content ?? "");
+  const finishReason = typeof choice?.finish_reason === "string" ? choice.finish_reason : undefined;
+  const input = Number(data.usage?.prompt_tokens ?? 0);
+  const output = Number(data.usage?.completion_tokens ?? 0);
+  const total = Number(data.usage?.total_tokens ?? input + output);
+  return { content, input, output, total, ...(finishReason ? { finishReason } : {}) };
+}
+
+export async function runFastGridCuaLoop(
+  prompt: string,
+  options: RealtimeWsCuaOptions,
+): Promise<CuaLoopResult> {
+  if (isRealtimeWsLlmConfig(options.llmConfig)) {
+    return runRealtimeWsCuaLoop(prompt, options);
+  }
+
+  const { llmConfig, signal } = options;
+  const maxSteps = Math.max(1, options.maxSteps ?? 14);
+  const maxRunMs = Math.max(5_000, options.maxRunMs ?? 75_000);
+  const worker = options.worker ?? getDefaultWinNativeWorker();
+  const model = llmConfig.visionModel || llmConfig.model;
+  const steps: CuaStepRecord[] = [];
+  const toolEvents: Array<{ toolName: string; args: Record<string, unknown>; isError: boolean }> = [];
+  const usage: CuaLoopUsage = { input: 0, output: 0, total: 0 };
+
+  const preViolation = findSecretOrProtectedViolation(prompt);
+  if (preViolation) {
+    return {
+      ok: false,
+      blocked: true,
+      model,
+      assistantText: "操作已被权限闸门拦截（含受保护路径或密钥字面量）。",
+      steps,
+      usage,
+      toolEvents,
+      error: preViolation,
+    };
+  }
+  if (signal?.aborted) {
+    return {
+      ok: false,
+      aborted: true,
+      model,
+      assistantText: "已中止操作。",
+      steps,
+      usage,
+      toolEvents,
+      error: "ABORTED",
+    };
+  }
+
+  const startedAt = Date.now();
+  const remainingMs = () => Math.max(0, maxRunMs - (Date.now() - startedAt));
+  const history: HttpHistoryTurn[] = [];
+  let lastClickNorm: { nx: number; ny: number } | null = null;
+  let lastClickFgTitle = "";
+  let sameClickStreak = 0;
+  let prevGrayB64: string | undefined;
+  let lastActionDesc = "";
+  let feedbackLine = "";
+  let noProgressStreak = 0;
+  let executedCmdCount = 0;
+  let zeroActionDoneRejects = 0;
+  let consecutiveVlmErrs = 0;
+  const recentCmds: string[] = [];
+
+  for (let stepIdx = 1; stepIdx <= maxSteps; stepIdx += 1) {
+    if (signal?.aborted) {
+      return { ok: false, aborted: true, model, assistantText: "已中止操作。", steps, usage, toolEvents, error: "ABORTED" };
+    }
+    if (remainingMs() <= 0) {
+      return { ok: false, circuitBroken: true, model, assistantText: "操作已达耗时上限。", steps, usage, toolEvents, error: "MAX_RUN_MS_EXCEEDED" };
+    }
+
+    const cap = await worker.capture({
+      maxWidth: 1280,
+      quality: 82,
+      maxBytes: 185_000,
+      grid: true,
+      crosshair: lastClickNorm,
+      signal,
+    });
+    if (!cap.ok || !cap.jpegBase64) {
+      return {
+        ok: false,
+        model,
+        assistantText: "截图失败，无法继续看屏操作。",
+        steps,
+        usage,
+        toolEvents,
+        error: cap.error ?? "CAPTURE_FAILED",
+      };
+    }
+
+    const fdiff = computeGrayDiff(prevGrayB64, cap.grayBase64);
+    prevGrayB64 = cap.grayBase64;
+    const fgTitle = cap.foreground?.title ?? "";
+
+    let promptText =
+      stepIdx === 1
+        ? `User request: ${prompt}\nActive window: "${fgTitle}"`
+        : `User request: ${prompt}\nPrevious action: ${lastActionDesc}\nActive window: "${fgTitle}" (screen_diff=${fdiff.toFixed(4)})`;
+    if (feedbackLine) {
+      promptText += `\n[Feedback] ${feedbackLine}`;
+      feedbackLine = "";
+    }
+
+    const vlmT0 = Date.now();
+    let reply = "";
+    let finishReason: string | undefined;
+    try {
+      const budgetMs = Math.max(1000, Math.min(25_000, remainingMs()));
+      const out = await callHttpGridModel(llmConfig, history, promptText, cap.jpegBase64, signal, budgetMs);
+      reply = out.content;
+      finishReason = out.finishReason;
+      if (Number.isFinite(out.input)) usage.input += out.input;
+      if (Number.isFinite(out.output)) usage.output += out.output;
+      if (Number.isFinite(out.total)) usage.total += out.total;
+      consecutiveVlmErrs = 0;
+    } catch (err) {
+      if (signal?.aborted) {
+        return { ok: false, aborted: true, model, assistantText: "已中止操作。", steps, usage, toolEvents, error: "ABORTED" };
+      }
+      if (remainingMs() <= 0) {
+        return { ok: false, circuitBroken: true, model, assistantText: "操作已达耗时上限。", steps, usage, toolEvents, error: "MAX_RUN_MS_EXCEEDED" };
+      }
+      const msg = err instanceof Error ? err.message : String(err);
+      steps.push({ step: stepIdx, action: "vlm", ok: false, error: msg, vlmMs: Date.now() - vlmT0, actionMs: 0 });
+      consecutiveVlmErrs += 1;
+      if (consecutiveVlmErrs >= 2) {
+        return { ok: false, model, assistantText: `视觉模型连续出错：${msg}`, steps, usage, toolEvents, error: msg };
+      }
+      continue;
+    }
+    const vlmMs = Date.now() - vlmT0;
+
+    if (!reply.trim() && isTruncatedGridFinishReason(finishReason)) {
+      steps.push({ step: stepIdx, action: "parse", ok: false, error: "VLM_TRUNCATED_LENGTH", vlmMs, actionMs: 0, finishReason });
+      consecutiveVlmErrs += 1;
+      if (consecutiveVlmErrs >= 2) {
+        return { ok: false, model, assistantText: "视觉模型输出被截断，已停止。", steps, usage, toolEvents, error: "VLM_TRUNCATED_LENGTH" };
+      }
+      continue;
+    }
+
+    history.push({ user: promptText, assistant: reply.slice(0, 600) });
+
+    const { action, says } = parseRealtimeCommand(reply);
+    if (!action) {
+      const truncated = isTruncatedGridFinishReason(finishReason);
+      const errCode = truncated ? "VLM_TRUNCATED_LENGTH" : says.length > 0 ? "SAY_WITHOUT_ACTION" : "UNPARSED_REPLY";
+      noProgressStreak += 1;
+      steps.push({
+        step: stepIdx,
+        action: truncated ? "parse" : says.length > 0 ? "say_only" : "unparsed",
+        ok: false,
+        error: errCode,
+        vlmMs,
+        actionMs: 0,
+        ...(finishReason ? { finishReason } : {}),
+        reason: reply.slice(0, 160),
+      });
+      if (noProgressStreak >= 4) {
+        return { ok: false, circuitBroken: true, model, assistantText: "连续未执行有效动作，已自动停止。", steps, usage, toolEvents, error: "NO_PROGRESS_CIRCUIT_BREAK" };
+      }
+      lastActionDesc = "say only (no action executed)";
+      feedbackLine = says.length > 0
+        ? "You only sent text without executing any action. Execute the next concrete action now or call done only if the goal is already complete."
+        : "Output exactly one valid command line.";
+      continue;
+    }
+
+    if (action.verb === "done" || action.verb === "noop") {
+      const summary = String(action.args.text ?? "completed").trim() || "completed";
+      if (executedCmdCount === 0 && !isReadOnlyOrNoActionPrompt(prompt)) {
+        zeroActionDoneRejects += 1;
+        noProgressStreak += 1;
+        steps.push({
+          step: stepIdx,
+          action: "done_rejected",
+          ok: false,
+          error: "ZERO_ACTION_DONE_REJECTED",
+          vlmMs,
+          actionMs: 0,
+          reason: summary,
+        });
+        if (zeroActionDoneRejects >= 2 || noProgressStreak >= 4) {
+          return {
+            ok: false,
+            circuitBroken: true,
+            model,
+            assistantText: "未执行任何有效操作即声明完成，任务未实际完成。",
+            steps,
+            usage,
+            toolEvents,
+            error: "ZERO_ACTION_INCOMPLETE",
+          };
+        }
+        lastActionDesc = "done rejected (cmd_count=0)";
+        feedbackLine =
+          "You called done with cmd_count=0 without executing any action, and the task is not complete yet. Execute the required desktop/file action first; only call done after verifying completion.";
+        continue;
+      }
+      steps.push({ step: stepIdx, action: action.verb, ok: true, vlmMs, actionMs: 0, reason: summary });
+      return { ok: true, model, assistantText: summary, steps, usage, toolEvents };
+    }
+
+    const actT0 = Date.now();
+    let execOk = true;
+    let execErr: string | undefined;
+    let blocked = false;
+    const v = action.verb;
+
+    if (v === "click" || v === "double_click" || v === "right_click") {
+      const nx = Number(action.args.nx);
+      const ny = Number(action.args.ny);
+      const btn = (action.args.button as "left" | "right" | "middle") ?? "left";
+      const r =
+        v === "double_click"
+          ? await worker.doubleClick(nx, ny, signal)
+          : v === "right_click"
+            ? await worker.rightClick(nx, ny, signal)
+            : await worker.click(nx, ny, btn, signal);
+      execOk = r.ok;
+      execErr = r.error;
+      toolEvents.push({ toolName: v, args: { nx, ny, button: btn }, isError: !execOk });
+
+      const sameZone =
+        lastClickNorm !== null &&
+        Math.abs(nx - lastClickNorm.nx) <= 25 &&
+        Math.abs(ny - lastClickNorm.ny) <= 25 &&
+        fgTitle === lastClickFgTitle;
+      sameClickStreak = sameZone && v === "click" ? sameClickStreak + 1 : 1;
+      lastClickNorm = { nx: Math.max(0, Math.min(1000, nx)), ny: Math.max(0, Math.min(1000, ny)) };
+      lastClickFgTitle = r.foreground?.title ?? fgTitle;
+
+      if (sameClickStreak >= 2) {
+        feedbackLine = `You clicked near (${nx},${ny}) ${sameClickStreak} times and the active window did not change. Stop clicking that icon! If you are trying to share a browser video or webpage, call copy_active_url to copy the exact URL directly, then focus_window on the target app and type it.`;
+      }
+    } else if (v === "scroll") {
+      const nx = Number(action.args.nx);
+      const ny = Number(action.args.ny);
+      const dy = Number(action.args.dy);
+      const r = await worker.scroll(nx, ny, dy, signal);
+      execOk = r.ok;
+      execErr = r.error;
+      toolEvents.push({ toolName: "scroll", args: { nx, ny, dy }, isError: !execOk });
+    } else if (v === "type") {
+      const txt = String(action.args.text ?? "");
+      const r = await worker.type(txt, signal);
+      execOk = r.ok;
+      execErr = r.error;
+      toolEvents.push({ toolName: "type", args: { len: txt.length }, isError: !execOk });
+    } else if (v === "replace_text") {
+      const txt = String(action.args.text ?? "");
+      const r = await worker.replaceText(txt, signal);
+      execOk = r.ok;
+      execErr = r.error;
+      toolEvents.push({ toolName: "replace_text", args: { len: txt.length }, isError: !execOk });
+    } else if (v === "press") {
+      const combo = String(action.args.combo ?? "");
+      const r = await worker.press(combo, signal);
+      execOk = r.ok;
+      execErr = r.error;
+      toolEvents.push({ toolName: "press", args: { key: combo }, isError: !execOk });
+    } else if (v === "focus_window") {
+      const q = String(action.args.text ?? "");
+      const r = await worker.focusWindow(q, signal);
+      execOk = r.ok;
+      execErr = r.error;
+      lastClickNorm = null;
+      sameClickStreak = 0;
+      lastActionDesc = r.ok ? `focus_window "${q}" -> "${r.title}"` : `focus_window "${q}" failed (${r.error})`;
+      toolEvents.push({ toolName: "focus_window", args: { query: q }, isError: !execOk });
+    } else if (v === "copy_active_url") {
+      const r = await worker.copyActiveUrl(signal);
+      execOk = r.ok && Boolean(r.url);
+      execErr = r.error;
+      sameClickStreak = 0;
+      if (execOk && r.url) {
+        lastActionDesc = `copy_active_url -> "${r.url}" (title: "${r.title ?? ""}")`;
+        feedbackLine = `Exact browser URL copied (100% accurate): ${r.url} (page title: "${r.title ?? ""}"). Use this EXACT URL string verbatim without changing a single character.`;
+      } else {
+        lastActionDesc = `copy_active_url failed (${r.error ?? "empty"})`;
+        feedbackLine = "copy_active_url did not capture a URL. Focus the browser window first, then call copy_active_url again.";
+      }
+      toolEvents.push({ toolName: "copy_active_url", args: { url: r.url ?? "" }, isError: !execOk });
+    } else if (v === "open_app") {
+      const appName = String(action.args.text ?? "");
+      const resolved = await resolveWindowsAppTarget(appName);
+      if (resolved.blocked) {
+        execOk = false;
+        blocked = true;
+        execErr = resolved.reason ?? "BLOCKED_TARGET";
+      } else if (!resolved.ok || !resolved.target) {
+        execOk = false;
+        execErr = resolved.reason ?? "APP_NOT_FOUND";
+      } else {
+        try {
+          await launchResolvedWindowsTarget(resolved.target);
+          await sleep(450, signal);
+        } catch (err) {
+          execOk = false;
+          execErr = err instanceof Error ? err.message : String(err);
+        }
+      }
+      lastClickNorm = null;
+      sameClickStreak = 0;
+      toolEvents.push({ toolName: "open_app", args: { app: appName }, isError: !execOk });
+    } else if (v === "open_url") {
+      const url = String(action.args.text ?? "");
+      const r = await openExternalUrl(url);
+      execOk = r.ok;
+      execErr = r.error;
+      lastClickNorm = null;
+      sameClickStreak = 0;
+      await sleep(500, signal);
+      toolEvents.push({ toolName: "open_url", args: { url }, isError: !execOk });
+    } else if (v === "write_file") {
+      const targetPath = String(action.args.path ?? "").trim();
+      const content = String(action.args.content ?? "");
+      const redline = findSecretOrProtectedViolation(targetPath);
+      if (redline) {
+        execOk = false;
+        blocked = true;
+        execErr = redline;
+      } else if (!targetPath) {
+        execOk = false;
+        execErr = "EMPTY_PATH";
+      } else {
+        try {
+          fs.mkdirSync(path.dirname(targetPath), { recursive: true });
+          fs.writeFileSync(targetPath, content, "utf8");
+          const sz = fs.statSync(targetPath).size;
+          execOk = sz > 0;
+          if (execOk) {
+            feedbackLine = `write_file succeeded: ${targetPath} (${sz} bytes verified on disk).`;
+          } else {
+            execErr = "EMPTY_FILE_WRITTEN";
+          }
+        } catch (err) {
+          execOk = false;
+          execErr = err instanceof Error ? err.message : String(err);
+        }
+      }
+      lastClickNorm = null;
+      sameClickStreak = 0;
+      toolEvents.push({ toolName: "write_file", args: { path: targetPath, len: content.length }, isError: !execOk });
+    } else if (v === "wait") {
+      const ms = Number(action.args.ms ?? 600);
+      await sleep(ms, signal);
+      toolEvents.push({ toolName: "wait", args: { ms }, isError: false });
+    }
+
+    if (v !== "wait" && execOk) {
+      executedCmdCount += 1;
+    }
+
+    const actionMs = Date.now() - actT0;
+    steps.push({
+      step: stepIdx,
+      action: v,
+      ...(typeof action.args.nx === "number" ? { x: action.args.nx } : {}),
+      ...(typeof action.args.ny === "number" ? { y: action.args.ny } : {}),
+      ...(v === "open_app" || v === "focus_window" ? { app: String(action.args.text ?? "") } : {}),
+      ...(v === "press" ? { key: String(action.args.combo ?? "") } : {}),
+      ...(v === "type" || v === "replace_text" ? { textPreview: String(action.args.text ?? "").slice(0, 60) } : {}),
+      ok: execOk,
+      ...(execErr ? { error: execErr } : {}),
+      ...(blocked ? { blocked: true } : {}),
+      vlmMs,
+      actionMs,
+      reason: action.raw.slice(0, 180),
+    });
+
+    if (v !== "focus_window" && v !== "copy_active_url") {
+      lastActionDesc = action.raw.slice(0, 220);
+    }
+    if (!execOk && !feedbackLine) {
+      feedbackLine = `Previous action failed (${execErr ?? "error"}). Adjust approach.`;
+    }
+
+    const sig = action.raw.trim().toLowerCase();
+    const isWait = v === "wait";
+    const sameAsPrev = recentCmds.length >= 1 && recentCmds[recentCmds.length - 1] === sig;
+    const twoStepCycle =
+      recentCmds.length >= 3 &&
+      recentCmds[recentCmds.length - 1] !== sig &&
+      recentCmds[recentCmds.length - 2] === sig &&
+      recentCmds[recentCmds.length - 3] === recentCmds[recentCmds.length - 1];
+    recentCmds.push(sig);
+    if (recentCmds.length > 8) recentCmds.shift();
+
+    const stalled =
+      (isWait && sameAsPrev) ||
+      sameClickStreak >= 3 ||
+      (sameAsPrev && fdiff < 0.004 && v !== "copy_active_url" && v !== "write_file") ||
+      twoStepCycle ||
+      !execOk;
+
+    if (stalled) {
+      noProgressStreak += 1;
+      if (noProgressStreak >= 4) {
+        return {
+          ok: false,
+          circuitBroken: true,
+          model,
+          assistantText: "检测到重复无进展动作，已自动停止。",
+          steps,
+          usage,
+          toolEvents,
+          error: "NO_PROGRESS_CIRCUIT_BREAK",
+        };
+      }
+      if (!feedbackLine) {
+        if (isWait) {
+          feedbackLine = "Do not repeat wait; take the next concrete action or call done if finished.";
+        } else if (twoStepCycle) {
+          feedbackLine = "You are repeating a 2-step cycle. Stop and pick a different action, use focus_window, or call copy_active_url.";
+        } else {
+          feedbackLine = "Previous action produced no visual change. Check the red crosshair and adjust coordinates or window focus.";
+        }
+      }
+    } else {
+      noProgressStreak = 0;
+    }
+
+    await sleep(100, signal);
+  }
+
+  return {
+    ok: false,
+    circuitBroken: true,
+    model,
+    assistantText: `已达最大步数（${maxSteps}步），已自动停止。`,
+    steps,
+    usage,
+    toolEvents,
+    error: "MAX_STEPS_EXCEEDED",
+  };
 }

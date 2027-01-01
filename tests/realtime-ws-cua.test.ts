@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { describe, it } from "node:test";
@@ -7,6 +8,7 @@ import { WebSocketServer } from "ws";
 import {
   isRealtimeWsLlmConfig,
   parseRealtimeCommand,
+  runFastGridCuaLoop,
   runRealtimeWsCuaLoop,
 } from "../src/desktop/realtime-ws-cua.ts";
 import { computeGrayDiff, type PersistentWinNativeWorker } from "../src/desktop/win-native-worker.ts";
@@ -99,6 +101,18 @@ describe("realtime-ws-cua", () => {
     const sayOnly = parseRealtimeCommand('say "正在为您处理"');
     assert.equal(sayOnly.action, null);
     assert.deepEqual(sayOnly.says, ["正在为您处理"]);
+  });
+
+  it("parseRealtimeCommand unwraps DeepSeek <target> and DSML invoke XML wrappers", () => {
+    const t = parseRealtimeCommand('\n\n<target>type "今天天气真不错"</target>');
+    assert.equal(t.action?.verb, "type");
+    assert.equal(t.action?.args.text, "今天天气真不错");
+    const d1 = parseRealtimeCommand('\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="click">750 420</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>');
+    assert.equal(d1.action?.verb, "click");
+    assert.deepEqual(d1.action?.args, { nx: 750, ny: 420, button: "left" });
+    const d2 = parseRealtimeCommand('<｜｜DSML｜｜ invoke name="focus_window">"无标题 - 记事本"</｜｜DSML｜｜ parameter>');
+    assert.equal(d2.action?.verb, "focus_window");
+    assert.equal(d2.action?.args.text, "无标题 - 记事本");
   });
 
   it("computeGrayDiff detects identical vs changed frames", () => {
@@ -441,6 +455,114 @@ describe("realtime-ws-cua", () => {
       assert.equal(res.assistantText, "连接正常");
     } finally {
       wss.close();
+    }
+  });
+
+  it("runFastGridCuaLoop runs HTTP relay: say-only -> copy_active_url -> write_file -> done with 1 image/turn", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lx-grid-http-"));
+    const outPath = path.join(tmpDir, "note.md");
+    const replies = [
+      'say "checking"',
+      "copy_active_url",
+      `write_file "${outPath}" "# Note\\n\\nhttps://github.com/MiG-NJU/MiniSkydive"`,
+      'done "saved"',
+    ];
+    let turn = 0;
+    const seenImageCounts: number[] = [];
+    const seenPrompts: string[] = [];
+
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          messages?: Array<{ role: string; content: unknown }>;
+        };
+        let imgCount = 0;
+        let lastUserText = "";
+        for (const m of body.messages ?? []) {
+          if (Array.isArray(m.content)) {
+            for (const part of m.content as Array<{ type?: string; text?: string }>) {
+              if (part.type === "image_url") imgCount += 1;
+              if (part.type === "text" && m.role === "user") lastUserText = String(part.text ?? "");
+            }
+          }
+        }
+        seenImageCounts.push(imgCount);
+        seenPrompts.push(lastUserText);
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+            usage: { prompt_tokens: 120, completion_tokens: 12, total_tokens: 132 },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop("保存当前网页到知识库", {
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-relay",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        worker: makeFakeWorker(),
+        maxSteps: 8,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.steps.length, 4);
+      assert.equal(res.usage.total, 528);
+      assert.deepEqual(seenImageCounts, [1, 1, 1, 1]);
+      assert.ok(seenPrompts[1]?.includes("without executing any action"));
+      assert.ok(seenPrompts[2]?.includes("https://github.com/MiG-NJU/MiniSkydive"));
+      assert.ok(fs.readFileSync(outPath, "utf8").includes("https://github.com/MiG-NJU/MiniSkydive"));
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runFastGridCuaLoop rejects repeated premature done when cmd_count===0", async () => {
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: 'done "already done"' } }],
+          usage: { prompt_tokens: 80, completion_tokens: 8, total_tokens: 88 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop("把网页记录到知识库", {
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-relay",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        worker: makeFakeWorker(),
+        maxSteps: 6,
+      });
+
+      assert.equal(res.ok, false);
+      assert.equal(res.circuitBroken, true);
+      assert.equal(res.error, "ZERO_ACTION_INCOMPLETE");
+      assert.equal(res.steps.length, 2);
+      assert.equal(res.steps[0]?.error, "ZERO_ACTION_DONE_REJECTED");
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
     }
   });
 });
