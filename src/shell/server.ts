@@ -71,6 +71,7 @@ export interface ShellServerOptions {
   modelsDir?: string;
   enableAiCursorOverlay?: boolean;
   fullDesktopControl?: boolean;
+  useFastGridEngine?: boolean;
   approvalTimeoutMs?: number;
   runner?: DesktopRunner;
   fallbackRunner?: DesktopRunner;
@@ -620,6 +621,15 @@ export async function createShellServer(
       stubServer = await startOfflineStubServer();
     }
     return stubServer;
+  };
+
+  const appendAuditEntry = (entry: Record<string, unknown>): void => {
+    try {
+      fs.mkdirSync(path.dirname(auditLogPath), { recursive: true });
+      fs.appendFileSync(auditLogPath, `${JSON.stringify(entry)}\n`, "utf8");
+    } catch {
+      // Non-fatal audit write error
+    }
   };
 
   const server = http.createServer(async (req, res) => {
@@ -1462,6 +1472,26 @@ export async function createShellServer(
             autoLearnCorrections: true,
           });
           const effectivePrompt = spokenIntent.normalizedPrompt;
+          const rawPreview = findSecretOrProtectedViolation(promptText)
+            ? "[REDACTED_PROTECTED]"
+            : promptText.slice(0, 160);
+          const normPreview = findSecretOrProtectedViolation(effectivePrompt)
+            ? "[REDACTED_PROTECTED]"
+            : effectivePrompt.slice(0, 160);
+          appendAuditEntry({
+            timestamp: new Date().toISOString(),
+            source: "prompt:received",
+            command: "session-prompt",
+            args: [] as string[],
+            tier: "tier0_readonly",
+            allowed: true,
+            executed: true,
+            ok: true,
+            mode,
+            fromVoice,
+            promptPreview: rawPreview,
+            normalizedPreview: normPreview,
+          });
           if (spokenIntent.isPureCorrection && spokenIntent.learnedAlias) {
             sendJson(res, 200, {
               ok: true,
@@ -1491,43 +1521,43 @@ export async function createShellServer(
             return;
           }
           if (fromVoice) {
-            if (activeLiveAbort !== null) {
+            const sendIgnoredVoice = (errorCode: "TASK_IN_FLIGHT" | "TAKEOVER_COOLDOWN" | "DUPLICATE_VOICE_PROMPT", msg: string) => {
+              appendAuditEntry({
+                timestamp: new Date().toISOString(),
+                source: "prompt:ignored",
+                command: "session-prompt",
+                args: [] as string[],
+                tier: "tier0_readonly",
+                allowed: false,
+                executed: false,
+                ok: false,
+                ignored: true,
+                error: errorCode,
+                reason: msg,
+                fromVoice: true,
+                promptPreview: rawPreview,
+              });
               sendJson(res, 200, {
                 ok: false,
                 aborted: true,
                 ignored: true,
-                error: "TASK_IN_FLIGHT",
+                error: errorCode,
                 mode,
                 durationMs: Date.now() - startedAt,
-                assistantText: "",
+                assistantText: msg,
                 toolEvents: [],
               });
+            };
+            if (activeLiveAbort !== null) {
+              sendIgnoredVoice("TASK_IN_FLIGHT", "上一条任务执行中，已忽略本次语音。");
               return;
             }
             if (Date.now() - lastTakeoverAt < 4000) {
-              sendJson(res, 200, {
-                ok: false,
-                aborted: true,
-                ignored: true,
-                error: "TAKEOVER_COOLDOWN",
-                mode,
-                durationMs: Date.now() - startedAt,
-                assistantText: "",
-                toolEvents: [],
-              });
+              sendIgnoredVoice("TAKEOVER_COOLDOWN", "刚手动接管鼠标（4秒冷却），已忽略本次语音。");
               return;
             }
             if (normPrompt === lastVoicePrompt.text && Date.now() - lastVoicePrompt.at < 10_000) {
-              sendJson(res, 200, {
-                ok: false,
-                aborted: true,
-                ignored: true,
-                error: "DUPLICATE_VOICE_PROMPT",
-                mode,
-                durationMs: Date.now() - startedAt,
-                assistantText: "",
-                toolEvents: [],
-              });
+              sendIgnoredVoice("DUPLICATE_VOICE_PROMPT", "10秒内重复语音指令，已忽略。");
               return;
             }
             lastVoicePrompt = { text: normPrompt, at: Date.now() };
@@ -1604,10 +1634,13 @@ export async function createShellServer(
             if (shouldRouteToCuaLoop(effectivePrompt, { activeApps, ...(activeApps[0] ? { activeWindowTitle: activeApps[0] } : {}) })) {
               duplexSlot.setPhase("thinking", "cua_started");
               duplexSlot.bindAbortHandler(() => reqAbort.abort());
-              const specPlan = await speculationGate.consume(effectivePrompt, {
-                signal: reqAbort.signal,
-                maxAgeMs: 8000,
-              });
+              const useFastGrid = options.useFastGridEngine ?? !options.runner;
+              const specPlan = useFastGrid
+                ? null
+                : await speculationGate.consume(effectivePrompt, {
+                    signal: reqAbort.signal,
+                    maxAgeMs: 8000,
+                  });
               const prewarmedWindows = speculationGate.getFreshWindows(5000);
               const cuaRes = await runCuaDesktopLoop(effectivePrompt, {
                 gate,
@@ -1615,6 +1648,9 @@ export async function createShellServer(
                 llmConfig,
                 signal: reqAbort.signal,
                 macroCache: cuaMacroCache,
+                useFastGridEngine: useFastGrid,
+                aliasStorePath: path.join(projectRoot, "data", "target-aliases.json"),
+                anchorStorePath: path.join(projectRoot, "data", "input-anchors.json"),
                 ...(specPlan ? { speculativeStep1: specPlan } : {}),
                 ...(prewarmedWindows ? { prewarmedWindows } : {}),
                 maxSteps: 8,
@@ -1635,6 +1671,7 @@ export async function createShellServer(
                 durationMs: Date.now() - startedAt,
                 model: cuaRes.model,
                 stepCount: cuaRes.steps.length,
+                ...(cuaRes.targetVerification ? { targetVerification: cuaRes.targetVerification } : {}),
                 ...(cuaRes.error ? { error: cuaRes.error } : {}),
                 ...(cuaRes.aborted || myEpoch !== livePromptEpoch ? { aborted: true } : {}),
                 ...(cuaRes.blocked ? { blocked: true } : {}),
@@ -1658,12 +1695,7 @@ export async function createShellServer(
                   : {}),
                 usage: cuaRes.usage,
               };
-              try {
-                fs.mkdirSync(path.dirname(auditLogPath), { recursive: true });
-                fs.appendFileSync(auditLogPath, `${JSON.stringify(summaryEntry)}\n`, "utf8");
-              } catch {
-                // Non-fatal audit write error
-              }
+              appendAuditEntry(summaryEntry);
               if (!res.writableEnded) {
                 sendJson(res, 200, {
                   ok: cuaRes.ok && !cuaRes.aborted && myEpoch === livePromptEpoch,
@@ -1676,8 +1708,9 @@ export async function createShellServer(
                   ...(cuaRes.replayed ? { replayed: true } : {}),
                   ...(cuaRes.speculativeHit ? { speculativeHit: true } : {}),
                   ...(cuaRes.captureMode ? { captureMode: cuaRes.captureMode } : {}),
+                  ...(cuaRes.targetVerification ? { targetVerification: cuaRes.targetVerification } : {}),
                   mode,
-                  engine: "cua-loop",
+                  engine: useFastGrid ? "fast-grid-cua" : "cua-loop",
                   model: cuaRes.model,
                   durationMs: Date.now() - startedAt,
                   usage: cuaRes.usage,

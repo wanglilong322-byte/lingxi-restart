@@ -1758,6 +1758,22 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
     });
     const data = await res.json();
     if (data.ignored) {
+      const reasonMap = {
+        TASK_IN_FLIGHT: "上一条任务执行中，已忽略本次语音。",
+        TAKEOVER_COOLDOWN: "刚手动接管鼠标（4秒冷却），已忽略本次语音。",
+        DUPLICATE_VOICE_PROMPT: "10秒内重复语音指令，已忽略。",
+      };
+      const ignoredMsg = String(data.assistantText || reasonMap[data.error] || `指令已忽略：${data.error || "未知原因"}`).trim();
+      if (chatQuiet) chatQuiet.textContent = ignoredMsg;
+      showToast(ignoredMsg);
+      if (workMode === "silent") {
+        pushSubtitle({ visible: true, phase: "status", text: ignoredMsg });
+        setTimeout(() => {
+          if (!voiceActive && !promptInFlight) {
+            pushSubtitle({ visible: false });
+          }
+        }, 2200);
+      }
       return;
     }
     if (data.aborted) {

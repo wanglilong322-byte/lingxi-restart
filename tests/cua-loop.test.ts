@@ -1148,9 +1148,19 @@ describe("Single-hop CUA desktop loop", () => {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ mode: "live", fromVoice: true, prompt: "在QQ随便点一下" }),
-      }).then((r) => r.json()) as { ignored?: boolean; error?: string };
+      }).then((r) => r.json()) as { ignored?: boolean; error?: string; assistantText?: string };
       assert.equal(ambient.ignored, true);
       assert.equal(ambient.error, "TASK_IN_FLIGHT");
+      assert.ok(ambient.assistantText && ambient.assistantText.length > 0);
+
+      const auditLines = fs
+        .readFileSync(tmpAudit, "utf8")
+        .trim()
+        .split(/\r?\n/)
+        .filter(Boolean)
+        .map((l) => JSON.parse(l) as Record<string, unknown>);
+      assert.ok(auditLines.some((e) => e.source === "prompt:received"));
+      assert.ok(auditLines.some((e) => e.source === "prompt:ignored" && e.error === "TASK_IN_FLIGHT"));
 
       // Voice stop word MUST still cancel immediately
       const stopRes = await fetch(`${handle.url}/api/session/prompt`, {
