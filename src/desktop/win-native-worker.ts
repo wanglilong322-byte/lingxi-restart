@@ -29,12 +29,40 @@ export interface WinOpResult {
   error?: string;
 }
 
+export interface WinWindowRect {
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
 export interface WinChatContextResult {
   ok: boolean;
   app?: string;
   windowTitle?: string;
   activeChatTitle?: string;
+  hwnd?: number;
+  processName?: string;
+  windowRect?: WinWindowRect;
+  inputRect?: WinWindowRect;
   candidates?: string[];
+  error?: string;
+}
+
+export interface WinAtomicSendResult {
+  ok: boolean;
+  hwnd?: number;
+  processName?: string;
+  windowTitle?: string;
+  activeChatTitle?: string;
+  anchorSource?: "uia" | "relative_ratio";
+  usedRx?: number;
+  usedRy?: number;
+  clickX?: number;
+  clickY?: number;
+  windowRect?: WinWindowRect;
+  inputNonEmpty?: boolean;
+  inputCleared?: boolean;
   error?: string;
 }
 
@@ -59,6 +87,7 @@ interface PendingReq {
 const CSHARP_BRIDGE_CODE = `
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
@@ -118,7 +147,9 @@ public static class LingxiWinNative {
   [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
@@ -173,6 +204,45 @@ public static class LingxiWinNative {
 
   public static string GetForegroundTitle() {
     return GetTitle(GetForegroundWindow());
+  }
+
+  public static string GetProcessName(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return "";
+    try {
+      uint pid = 0;
+      GetWindowThreadProcessId(hWnd, out pid);
+      if (pid == 0) return "";
+      using (Process p = Process.GetProcessById((int)pid)) {
+        return (p.ProcessName ?? "").Trim();
+      }
+    } catch {
+      return "";
+    }
+  }
+
+  public static void ClickScreenPixel(int sx, int sy, string button) {
+    EnsureDpi();
+    int vx = GetSystemMetrics(76);
+    int vy = GetSystemMetrics(77);
+    int vw = Math.Max(1, GetSystemMetrics(78));
+    int vh = Math.Max(1, GetSystemMetrics(79));
+    int ax = (int)Math.Round((sx - vx) * 65535.0 / Math.Max(1, vw - 1));
+    int ay = (int)Math.Round((sy - vy) * 65535.0 / Math.Max(1, vh - 1));
+    ax = Math.Max(0, Math.Min(65535, ax));
+    ay = Math.Max(0, Math.Min(65535, ay));
+    List<INPUT> moveList = new List<INPUT>();
+    moveList.Add(MouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0));
+    SendList(moveList);
+    Thread.Sleep(12);
+    uint df = MOUSEEVENTF_LEFTDOWN;
+    uint uf = MOUSEEVENTF_LEFTUP;
+    string b = (button ?? "left").ToLowerInvariant();
+    if (b == "right") { df = MOUSEEVENTF_RIGHTDOWN; uf = MOUSEEVENTF_RIGHTUP; }
+    else if (b == "middle") { df = MOUSEEVENTF_MIDDLEDOWN; uf = MOUSEEVENTF_MIDDLEUP; }
+    List<INPUT> clickList = new List<INPUT>();
+    clickList.Add(MouseInput(df, 0, 0, 0));
+    clickList.Add(MouseInput(uf, 0, 0, 0));
+    SendList(clickList);
   }
 
   private static INPUT MouseInput(uint flags, int dx, int dy, int mouseData) {
@@ -461,6 +531,116 @@ public static class LingxiWinNative {
     return t == "QQ" || tl.Contains("qq") || tl.Contains("muse-0") || tl.Contains("灵犀·声潮") || tl.Contains("wechat") || t.Contains("微信");
   }
 
+  private static bool IsQqWindowHandle(IntPtr hWnd, string title) {
+    string proc = GetProcessName(hWnd);
+    if (!proc.Equals("QQ", StringComparison.OrdinalIgnoreCase)) return false;
+    string t = (title ?? "").Trim();
+    return t == "QQ" || t.ToLowerInvariant().Contains("qq");
+  }
+
+  private static string CompactForCompare(string s) {
+    if (string.IsNullOrEmpty(s)) return "";
+    StringBuilder sb = new StringBuilder(s.Length);
+    for (int i = 0; i < s.Length; i++) {
+      char ch = s[i];
+      if (!char.IsWhiteSpace(ch) && !char.IsPunctuation(ch) && !char.IsSymbol(ch)) {
+        sb.Append(char.ToLowerInvariant(ch));
+      }
+    }
+    return sb.ToString();
+  }
+
+  private static bool TitlesMatchCompact(string activeTitle, string expectedCanonical) {
+    string a = CompactForCompare(activeTitle);
+    string b = CompactForCompare(expectedCanonical);
+    if (a.Length == 0 || b.Length == 0) return false;
+    return a == b;
+  }
+
+  private static string ReadElementText(AutomationElement el) {
+    if (el == null) return null;
+    try {
+      object patObj;
+      if (el.TryGetCurrentPattern(ValuePattern.Pattern, out patObj)) {
+        ValuePattern vp = patObj as ValuePattern;
+        if (vp != null) return vp.Current.Value ?? "";
+      }
+    } catch { }
+    try {
+      object patObj;
+      if (el.TryGetCurrentPattern(TextPattern.Pattern, out patObj)) {
+        TextPattern tp = patObj as TextPattern;
+        if (tp != null && tp.DocumentRange != null) {
+          return tp.DocumentRange.GetText(4096) ?? "";
+        }
+      }
+    } catch { }
+    return null;
+  }
+
+  private static bool FindChatInputRect(IntPtr hWnd, RECT rect, out RECT inputRect, out AutomationElement foundEl) {
+    inputRect = new RECT();
+    foundEl = null;
+    int winW = Math.Max(1, rect.Right - rect.Left);
+    int winH = Math.Max(1, rect.Bottom - rect.Top);
+    try {
+      AutomationElement win = AutomationElement.FromHandle(hWnd);
+      if (win == null) return false;
+      OrCondition editOrDoc = new OrCondition(
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Edit),
+        new PropertyCondition(AutomationElement.ControlTypeProperty, ControlType.Document)
+      );
+      AutomationElementCollection els = win.FindAll(TreeScope.Descendants, editOrDoc);
+      double bestArea = 0;
+      for (int i = 0; i < els.Count; i++) {
+        AutomationElement e = els[i];
+        System.Windows.Rect br;
+        try { br = e.Current.BoundingRectangle; } catch { continue; }
+        if (br.IsEmpty || br.Width < 80 || br.Height < 20) continue;
+        if (br.X <= rect.Left + winW * 0.28) continue;
+        if (br.Y <= rect.Top + winH * 0.58 || br.Y >= rect.Bottom - 16) continue;
+        if (br.Height > winH * 0.42) continue;
+        double area = br.Width * br.Height;
+        if (area > bestArea) {
+          bestArea = area;
+          foundEl = e;
+          inputRect.Left = (int)Math.Round(br.Left);
+          inputRect.Top = (int)Math.Round(br.Top);
+          inputRect.Right = (int)Math.Round(br.Right);
+          inputRect.Bottom = (int)Math.Round(br.Bottom);
+        }
+      }
+    } catch { }
+    return foundEl != null;
+  }
+
+  private static string ReadQqActiveHeader(IntPtr hWnd) {
+    try {
+      RECT rect;
+      if (!GetWindowRect(hWnd, out rect)) return "";
+      int winW = Math.Max(1, rect.Right - rect.Left);
+      AutomationElement win = AutomationElement.FromHandle(hWnd);
+      if (win == null) return "";
+      AutomationElementCollection all = win.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+      int limit = Math.Min(all.Count, 500);
+      for (int i = 0; i < limit; i++) {
+        AutomationElement el = all[i];
+        string nm = "";
+        try { nm = (el.Current.Name ?? "").Trim(); } catch { continue; }
+        if (nm.Length == 0) continue;
+        if (nm.Contains("选择账号登录")) return "__LOGIN_REQUIRED__";
+        if (IsNoiseUiText(nm)) continue;
+        System.Windows.Rect br;
+        try { br = el.Current.BoundingRectangle; } catch { continue; }
+        if (br.IsEmpty || br.Width <= 0 || br.Height <= 0) continue;
+        if (el.Current.ControlType == ControlType.Button && br.X > rect.Left + winW * 0.30 && br.X < rect.Left + winW * 0.78 && br.Y >= rect.Top + 42 && br.Y < rect.Top + 100 && br.Height < 50) {
+          return nm;
+        }
+      }
+    } catch { }
+    return "";
+  }
+
   private static bool IsMuseWindowTitle(string title) {
     string tl = (title ?? "").ToLowerInvariant();
     return tl.Contains("muse-0") || tl.Contains("灵犀·声潮");
@@ -504,8 +684,9 @@ public static class LingxiWinNative {
     IntPtr targetHwnd = IntPtr.Zero;
     IntPtr fgHwnd = GetForegroundWindow();
     string fgTitle = GetTitle(fgHwnd);
-    bool fgMatches = IsChatWindowTitle(fgTitle)
-      && (!wantQQ || fgTitle == "QQ" || fgTitle.ToLowerInvariant().Contains("qq"))
+    string fgProc = GetProcessName(fgHwnd);
+    bool fgIsQq = IsQqWindowHandle(fgHwnd, fgTitle);
+    bool fgMatches = (wantQQ ? fgIsQq : (fgIsQq || IsMuseWindowTitle(fgTitle) || (!wantMuse && IsChatWindowTitle(fgTitle))))
       && (!wantMuse || IsMuseWindowTitle(fgTitle));
     if (fgMatches) {
       targetHwnd = fgHwnd;
@@ -514,7 +695,7 @@ public static class LingxiWinNative {
 
     if (foregroundOnly) {
       if (targetHwnd == IntPtr.Zero) {
-        return new string[] { "", fgTitle, "", "" };
+        return new string[] { "", fgTitle, "", "", fgHwnd.ToInt64().ToString(), fgProc, "", "" };
       }
     } else {
       // Collect all visible/minimized MUSE chat titles as candidates too
@@ -530,7 +711,7 @@ public static class LingxiWinNative {
             winTitle = t;
           }
         } else if (targetHwnd == IntPtr.Zero && !wantMuse && !IsIconic(h) && IsChatWindowTitle(t) && !t.ToLowerInvariant().Contains("hub")) {
-          if (!wantQQ || t == "QQ" || t.ToLowerInvariant().Contains("qq")) {
+          if (!wantQQ || IsQqWindowHandle(h, t)) {
             targetHwnd = h;
             winTitle = t;
           }
@@ -540,23 +721,33 @@ public static class LingxiWinNative {
     }
 
     if (targetHwnd == IntPtr.Zero) {
-      return new string[] { "", "", "", "" };
+      return new string[] { "", "", "", "", "0", "", "", "" };
+    }
+
+    string targetProc = GetProcessName(targetHwnd);
+    RECT winRect = new RECT();
+    bool hasRect = GetWindowRect(targetHwnd, out winRect);
+    string winRectStr = hasRect ? (winRect.Left + "," + winRect.Top + "," + winRect.Right + "," + winRect.Bottom) : "";
+    RECT inputRect = new RECT();
+    AutomationElement dummyInputEl = null;
+    string inputRectStr = "";
+    if (hasRect && FindChatInputRect(targetHwnd, winRect, out inputRect, out dummyInputEl)) {
+      inputRectStr = inputRect.Left + "," + inputRect.Top + "," + inputRect.Right + "," + inputRect.Bottom;
     }
 
     if (IsMuseWindowTitle(winTitle)) {
       app = "MUSE";
       activeChat = ExtractMuseChatTitle(winTitle);
       if (activeChat.Length > 0 && seen.Add(activeChat)) candidates.Add(activeChat);
-      return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()) };
+      return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()), targetHwnd.ToInt64().ToString(), targetProc, winRectStr, inputRectStr };
     }
 
-    if (winTitle == "QQ" || winTitle.ToLowerInvariant().Contains("qq")) {
+    if (IsQqWindowHandle(targetHwnd, winTitle)) {
       app = "QQ";
       candidates.Clear();
       seen.Clear();
       try {
-        RECT rect;
-        GetWindowRect(targetHwnd, out rect);
+        RECT rect = winRect;
         int winW = Math.Max(1, rect.Right - rect.Left);
         AutomationElement win = AutomationElement.FromHandle(targetHwnd);
         if (win != null) {
@@ -568,7 +759,7 @@ public static class LingxiWinNative {
             try { nm = (el.Current.Name ?? "").Trim(); } catch { continue; }
             if (nm.Length == 0) continue;
             if (nm.Contains("选择账号登录")) {
-              return new string[] { "QQ", winTitle, "__LOGIN_REQUIRED__", "" };
+              return new string[] { "QQ", winTitle, "__LOGIN_REQUIRED__", "", targetHwnd.ToInt64().ToString(), targetProc, winRectStr, inputRectStr };
             }
             if (IsNoiseUiText(nm)) continue;
             System.Windows.Rect br;
@@ -590,13 +781,177 @@ public static class LingxiWinNative {
       if (activeChat.Length > 0 && activeChat != "__LOGIN_REQUIRED__" && seen.Add(activeChat)) {
         candidates.Insert(0, activeChat);
       }
-      return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()) };
+      return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()), targetHwnd.ToInt64().ToString(), targetProc, winRectStr, inputRectStr };
     }
 
     app = "CHAT";
     activeChat = winTitle;
     if (activeChat.Length > 0 && seen.Add(activeChat)) candidates.Add(activeChat);
-    return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()) };
+    return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()), targetHwnd.ToInt64().ToString(), targetProc, winRectStr, inputRectStr };
+  }
+
+  private static bool TextContainsCompactSample(string haystack, string needle) {
+    string h = CompactForCompare(haystack);
+    string n = CompactForCompare(needle);
+    if (h.Length == 0 || n.Length == 0) return false;
+    if (h.Contains(n)) return true;
+    int prefixLen = Math.Min(8, n.Length);
+    if (prefixLen >= 4 && h.Contains(n.Substring(0, prefixLen))) return true;
+    if (h.Length >= 4 && n.Contains(h)) return true;
+    return false;
+  }
+
+  public static string[] AtomicPasteSendChat(string preferredApp, string expectedCanonical, string messageText, double fallbackRx, double fallbackRy) {
+    EnsureDpi();
+    string pref = (preferredApp ?? "").Trim().ToLowerInvariant();
+    bool wantQQ = pref.Length == 0 || pref.Contains("qq");
+    bool wantMuse = pref.Contains("muse") || pref.Contains("灵犀") || pref.Contains("声潮");
+    string msg = messageText ?? "";
+    if (msg.Trim().Length == 0) {
+      return new string[] { "0", "EMPTY_MESSAGE", "0", "", "", "", "", "0", "0", "0", "0", "", "0", "0" };
+    }
+
+    // 1) Atomic foreground guard #1: real HWND + process name + live UIA header
+    IntPtr fgHwnd = GetForegroundWindow();
+    string fgProc = GetProcessName(fgHwnd);
+    string fgTitle = GetTitle(fgHwnd);
+    bool procOk = wantQQ
+      ? IsQqWindowHandle(fgHwnd, fgTitle)
+      : (wantMuse ? IsMuseWindowTitle(fgTitle) : IsChatWindowTitle(fgTitle));
+    if (!procOk) {
+      return new string[] { "0", "TARGET_WINDOW_NOT_FOREGROUND", fgHwnd.ToInt64().ToString(), fgProc, fgTitle, "", "", "0", "0", "0", "0", "", "0", "0" };
+    }
+
+    RECT rect;
+    if (!GetWindowRect(fgHwnd, out rect)) {
+      return new string[] { "0", "WINDOW_RECT_FAILED", fgHwnd.ToInt64().ToString(), fgProc, fgTitle, "", "", "0", "0", "0", "0", "", "0", "0" };
+    }
+    int winW = Math.Max(1, rect.Right - rect.Left);
+    int winH = Math.Max(1, rect.Bottom - rect.Top);
+    string rectStr = rect.Left + "," + rect.Top + "," + rect.Right + "," + rect.Bottom;
+
+    string activeHeader = wantQQ ? ReadQqActiveHeader(fgHwnd) : (IsMuseWindowTitle(fgTitle) ? ExtractMuseChatTitle(fgTitle) : fgTitle);
+    if (activeHeader == "__LOGIN_REQUIRED__") {
+      return new string[] { "0", "CHAT_APP_LOGIN_REQUIRED", fgHwnd.ToInt64().ToString(), fgProc, fgTitle, activeHeader, "", "0", "0", "0", "0", rectStr, "0", "0" };
+    }
+    if (!string.IsNullOrEmpty(expectedCanonical) && !TitlesMatchCompact(activeHeader, expectedCanonical)) {
+      return new string[] { "0", "TARGET_TITLE_MISMATCH", fgHwnd.ToInt64().ToString(), fgProc, fgTitle, activeHeader, "", "0", "0", "0", "0", rectStr, "0", "0" };
+    }
+
+    // 2) Focus editor via UIA bottom Edit/Document first; else relative window ratio anchor
+    RECT inputRect = new RECT();
+    AutomationElement uiaEl = null;
+    string anchorSource = "relative_ratio";
+    int clickX;
+    int clickY;
+    double usedRx;
+    double usedRy;
+    if (FindChatInputRect(fgHwnd, rect, out inputRect, out uiaEl)) {
+      clickX = (inputRect.Left + inputRect.Right) / 2;
+      clickY = (inputRect.Top + inputRect.Bottom) / 2;
+      usedRx = Math.Round((clickX - rect.Left) / (double)winW, 4);
+      usedRy = Math.Round((clickY - rect.Top) / (double)winH, 4);
+      anchorSource = "uia";
+    } else {
+      usedRx = Math.Max(0.32, Math.Min(0.92, fallbackRx));
+      usedRy = Math.Max(0.65, Math.Min(0.96, fallbackRy));
+      clickX = (int)Math.Round(rect.Left + winW * usedRx);
+      clickY = (int)Math.Round(rect.Top + winH * usedRy);
+    }
+
+    ClickScreenPixel(clickX, clickY, "left");
+    Thread.Sleep(65);
+
+    // 3) Atomic foreground guard #2 immediately before Ctrl+V
+    IntPtr fg2 = GetForegroundWindow();
+    string proc2 = GetProcessName(fg2);
+    if (fg2 != fgHwnd || !proc2.Equals(fgProc, StringComparison.OrdinalIgnoreCase)) {
+      return new string[] { "0", "TARGET_FOCUS_LOST_BEFORE_PASTE", fg2.ToInt64().ToString(), proc2, GetTitle(fg2), activeHeader, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "0", "0" };
+    }
+    string header2 = wantQQ ? ReadQqActiveHeader(fg2) : activeHeader;
+    if (!string.IsNullOrEmpty(expectedCanonical) && !TitlesMatchCompact(header2, expectedCanonical)) {
+      return new string[] { "0", "TARGET_FOCUS_LOST_BEFORE_PASTE", fg2.ToInt64().ToString(), proc2, GetTitle(fg2), header2, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "0", "0" };
+    }
+
+    string savedClip = ReadClipboardText();
+    const string probeSentinel = "__LINGXI_EMPTY_PROBE__";
+    bool inputNonEmpty = false;
+    bool inputCleared = false;
+    bool usedUiaVerify = false;
+    try {
+      // 4) Paste message
+      WriteClipboardText(msg);
+      PressCombo("ctrl+v");
+      Thread.Sleep(95);
+
+      // 5) Verify input focused & non-empty
+      string uiaAfterPaste = uiaEl != null ? ReadElementText(uiaEl) : null;
+      if (uiaAfterPaste != null) {
+        if (TextContainsCompactSample(uiaAfterPaste, msg)) {
+          inputNonEmpty = true;
+          usedUiaVerify = true;
+        }
+      }
+      if (!inputNonEmpty) {
+        IntPtr fgProbe = GetForegroundWindow();
+        if (fgProbe != fgHwnd) {
+          return new string[] { "0", "TARGET_FOCUS_LOST_BEFORE_ENTER", fgProbe.ToInt64().ToString(), GetProcessName(fgProbe), GetTitle(fgProbe), activeHeader, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "0", "0" };
+        }
+        WriteClipboardText(probeSentinel);
+        PressCombo("ctrl+a");
+        Thread.Sleep(45);
+        PressCombo("ctrl+c");
+        Thread.Sleep(75);
+        string copied = ReadClipboardText();
+        if (copied != probeSentinel && TextContainsCompactSample(copied, msg)) {
+          inputNonEmpty = true;
+          PressCombo("end");
+          Thread.Sleep(20);
+        }
+      }
+      if (!inputNonEmpty) {
+        return new string[] { "0", "INPUT_NOT_FOCUSED_OR_EMPTY", fgHwnd.ToInt64().ToString(), fgProc, fgTitle, header2, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "0", "0" };
+      }
+
+      // 6) Atomic foreground guard #3 immediately before Enter
+      IntPtr fg3 = GetForegroundWindow();
+      string proc3 = GetProcessName(fg3);
+      if (fg3 != fgHwnd || !proc3.Equals(fgProc, StringComparison.OrdinalIgnoreCase)) {
+        return new string[] { "0", "TARGET_FOCUS_LOST_BEFORE_ENTER", fg3.ToInt64().ToString(), proc3, GetTitle(fg3), header2, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "1", "0" };
+      }
+      string header3 = wantQQ ? ReadQqActiveHeader(fg3) : header2;
+      if (!string.IsNullOrEmpty(expectedCanonical) && !TitlesMatchCompact(header3, expectedCanonical)) {
+        return new string[] { "0", "TARGET_FOCUS_LOST_BEFORE_ENTER", fg3.ToInt64().ToString(), proc3, GetTitle(fg3), header3, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "1", "0" };
+      }
+
+      // 7) Send with Enter
+      PressCombo("enter");
+      Thread.Sleep(150);
+
+      // 8) Verify input cleared after Enter
+      if (usedUiaVerify && uiaEl != null) {
+        string uiaAfterEnter = ReadElementText(uiaEl);
+        inputCleared = (uiaAfterEnter == null || uiaAfterEnter.Trim().Length == 0);
+      } else {
+        IntPtr fgAfter = GetForegroundWindow();
+        if (fgAfter == fgHwnd) {
+          WriteClipboardText(probeSentinel);
+          PressCombo("ctrl+a");
+          Thread.Sleep(45);
+          PressCombo("ctrl+c");
+          Thread.Sleep(75);
+          string afterEnter = ReadClipboardText();
+          inputCleared = (afterEnter == probeSentinel || afterEnter.Trim().Length == 0 || !TextContainsCompactSample(afterEnter, msg));
+        }
+      }
+      if (!inputCleared) {
+        return new string[] { "0", "SEND_INPUT_NOT_CLEARED", fgHwnd.ToInt64().ToString(), fgProc, fgTitle, header3, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "1", "0" };
+      }
+
+      return new string[] { "1", "", fgHwnd.ToInt64().ToString(), fgProc, fgTitle, header3, anchorSource, usedRx.ToString(), usedRy.ToString(), clickX.ToString(), clickY.ToString(), rectStr, "1", "1" };
+    } finally {
+      WriteClipboardText(savedClip);
+    }
   }
 
   public static string CopyActiveBrowserUrl() {
@@ -658,6 +1013,10 @@ public static class LingxiWinNative {
       }
       if (!matched) return true;
       int score = IsIconic(h) ? 0 : 10;
+      if (q == "qq" || q == "腾讯qq") {
+        if (IsQqWindowHandle(h, t)) score += 100;
+        else score -= 80;
+      }
       if (tl.Contains("antigravity") && !q.Contains("antigravity")) score -= 20;
       if (tl.Contains("令牌管理") || tl.Contains("juapi")) score -= 15;
       if (score > bestScore) {
@@ -672,9 +1031,12 @@ public static class LingxiWinNative {
     if (IsIconic(bestHwnd)) {
       ShowWindow(bestHwnd, 9);
       Thread.Sleep(120);
+    } else {
+      ShowWindow(bestHwnd, 5);
     }
+    BringWindowToTop(bestHwnd);
     SetForegroundWindow(bestHwnd);
-    Thread.Sleep(180);
+    Thread.Sleep(160);
     return bestTitle;
   }
 
@@ -920,7 +1282,18 @@ const PS_HOST_SCRIPT = [
   "      $fgOnly = ($req.foregroundOnly -eq $true)",
   "      $ctx = [LingxiWinNative]::GetActiveChatContext($pref, $fgOnly)",
   "      $cands = if ($ctx[3].Length -gt 0) { @($ctx[3] -split '\\r?\\n' | Where-Object { $_ -ne '' }) } else { @() }",
-  "      $out = @{ ok = ($ctx[0].Length -gt 0); app = $ctx[0]; windowTitle = $ctx[1]; activeChatTitle = $ctx[2]; candidates = $cands }",
+  "      $wRect = $null; if ($ctx[6].Length -gt 0) { $rp = $ctx[6] -split ','; if ($rp.Count -eq 4) { $wRect = @{ left=[int]$rp[0]; top=[int]$rp[1]; right=[int]$rp[2]; bottom=[int]$rp[3] } } }",
+  "      $iRect = $null; if ($ctx[7].Length -gt 0) { $ip = $ctx[7] -split ','; if ($ip.Count -eq 4) { $iRect = @{ left=[int]$ip[0]; top=[int]$ip[1]; right=[int]$ip[2]; bottom=[int]$ip[3] } } }",
+  "      $out = @{ ok = ($ctx[0].Length -gt 0); app = $ctx[0]; windowTitle = $ctx[1]; activeChatTitle = $ctx[2]; candidates = $cands; hwnd = [int64]$ctx[4]; processName = $ctx[5]; windowRect = $wRect; inputRect = $iRect }",
+  "    } elseif ($op -eq 'atomic_paste_send_chat') {",
+  "      $pref = if ($req.preferredApp) { [string]$req.preferredApp } else { '' }",
+  "      $exp = if ($req.expectedCanonical) { [string]$req.expectedCanonical } else { '' }",
+  "      $msg = if ($null -ne $req.text) { [string]$req.text } else { '' }",
+  "      $rx = if ($null -ne $req.fallbackRx) { [double]$req.fallbackRx } else { 0.62 }",
+  "      $ry = if ($null -ne $req.fallbackRy) { [double]$req.fallbackRy } else { 0.84 }",
+  "      $res = [LingxiWinNative]::AtomicPasteSendChat($pref, $exp, $msg, $rx, $ry)",
+  "      $wRect = $null; if ($res[11].Length -gt 0) { $rp = $res[11] -split ','; if ($rp.Count -eq 4) { $wRect = @{ left=[int]$rp[0]; top=[int]$rp[1]; right=[int]$rp[2]; bottom=[int]$rp[3] } } }",
+  "      $out = @{ ok = ($res[0] -eq '1'); error = $res[1]; hwnd = [int64]$res[2]; processName = $res[3]; windowTitle = $res[4]; activeChatTitle = $res[5]; anchorSource = $res[6]; usedRx = [double]$res[7]; usedRy = [double]$res[8]; clickX = [int]$res[9]; clickY = [int]$res[10]; windowRect = $wRect; inputNonEmpty = ($res[12] -eq '1'); inputCleared = ($res[13] -eq '1') }",
   "    } elseif ($op -eq 'unlock_dpapi') {",
   "      $k = [LingxiWinNative]::UnlockDpapiFile([string]$req.path)",
   "      if ($k.Length -gt 0) { $out = @{ ok = $true; key = $k } } else { $out = @{ ok = $false; error = 'DPAPI_UNLOCK_FAILED' } }",
@@ -1193,13 +1566,58 @@ export class PersistentWinNativeWorker {
     const cands = Array.isArray(res.candidates)
       ? res.candidates.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
       : [];
+    const wr = res.windowRect && typeof res.windowRect === "object" ? (res.windowRect as WinWindowRect) : undefined;
+    const ir = res.inputRect && typeof res.inputRect === "object" ? (res.inputRect as WinWindowRect) : undefined;
     return {
       ok: res.ok === true,
       ...(typeof res.app === "string" ? { app: res.app } : {}),
       ...(typeof res.windowTitle === "string" ? { windowTitle: res.windowTitle } : {}),
       ...(typeof res.activeChatTitle === "string" ? { activeChatTitle: res.activeChatTitle } : {}),
+      ...(typeof res.hwnd === "number" ? { hwnd: res.hwnd } : {}),
+      ...(typeof res.processName === "string" ? { processName: res.processName } : {}),
+      ...(wr ? { windowRect: wr } : {}),
+      ...(ir ? { inputRect: ir } : {}),
       candidates: cands,
       ...(typeof res.error === "string" ? { error: res.error } : {}),
+    };
+  }
+
+  async atomicPasteSendChat(params: {
+    preferredApp?: string;
+    expectedCanonical?: string;
+    text: string;
+    fallbackRx: number;
+    fallbackRy: number;
+    signal?: AbortSignal;
+  }): Promise<WinAtomicSendResult> {
+    const res = await this.sendOp(
+      {
+        op: "atomic_paste_send_chat",
+        ...(params.preferredApp ? { preferredApp: params.preferredApp } : {}),
+        ...(params.expectedCanonical ? { expectedCanonical: params.expectedCanonical } : {}),
+        text: params.text,
+        fallbackRx: params.fallbackRx,
+        fallbackRy: params.fallbackRy,
+      },
+      8_000,
+      params.signal,
+    );
+    const wr = res.windowRect && typeof res.windowRect === "object" ? (res.windowRect as WinWindowRect) : undefined;
+    return {
+      ok: res.ok === true,
+      ...(typeof res.hwnd === "number" ? { hwnd: res.hwnd } : {}),
+      ...(typeof res.processName === "string" ? { processName: res.processName } : {}),
+      ...(typeof res.windowTitle === "string" ? { windowTitle: res.windowTitle } : {}),
+      ...(typeof res.activeChatTitle === "string" ? { activeChatTitle: res.activeChatTitle } : {}),
+      ...(res.anchorSource === "uia" || res.anchorSource === "relative_ratio" ? { anchorSource: res.anchorSource } : {}),
+      ...(typeof res.usedRx === "number" ? { usedRx: res.usedRx } : {}),
+      ...(typeof res.usedRy === "number" ? { usedRy: res.usedRy } : {}),
+      ...(typeof res.clickX === "number" ? { clickX: res.clickX } : {}),
+      ...(typeof res.clickY === "number" ? { clickY: res.clickY } : {}),
+      ...(wr ? { windowRect: wr } : {}),
+      ...(typeof res.inputNonEmpty === "boolean" ? { inputNonEmpty: res.inputNonEmpty } : {}),
+      ...(typeof res.inputCleared === "boolean" ? { inputCleared: res.inputCleared } : {}),
+      ...(typeof res.error === "string" && res.error ? { error: res.error } : {}),
     };
   }
 

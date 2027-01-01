@@ -12,6 +12,15 @@ import {
   loadTargetAliases,
   resolveTargetName,
 } from "./target-resolver.ts";
+import {
+  computeRelativeAnchorFromScreenPoint,
+  DEFAULT_INPUT_ANCHORS_PATH,
+  getRelativeInputAnchor,
+  invalidateInputAnchor,
+  QQ_BACKUP_ANCHOR_RY,
+  saveRelativeInputAnchor,
+  type WindowRect,
+} from "./chat-input-anchor.ts";
 import { normalizeSpokenIntent } from "./spoken-intent.ts";
 import { launchResolvedWindowsTarget, resolveWindowsAppTarget } from "./win-app-launch.ts";
 import {
@@ -27,6 +36,7 @@ export type RealtimeVerb =
   | "scroll"
   | "type"
   | "replace_text"
+  | "send_chat"
   | "press"
   | "open_app"
   | "focus_window"
@@ -53,6 +63,7 @@ export interface RealtimeWsCuaOptions {
   worker?: PersistentWinNativeWorker;
   allowWindowsDpapiFallback?: boolean;
   aliasStorePath?: string;
+  anchorStorePath?: string;
   targetCandidatesOverride?: string[];
 }
 
@@ -106,6 +117,7 @@ export const HTTP_PIXEL_SYSTEM_PROMPT = [
   "  scroll X Y DY          (DY>0 scroll down, DY<0 scroll up)",
   '  type "text"            (UTF-16 Unicode direct typing; never touches clipboard; \\n uses Shift+Enter)',
   '  replace_text "text"    (Ctrl+A, Backspace, then type; use when an input box already has draft text)',
+  '  send_chat "message"    (ATOMIC QQ/chat send: re-verifies foreground HWND/process+header, focuses UIA or relative bottom input anchor, pastes, checks non-empty, presses Enter, checks cleared)',
   "  press ctrl+s           (enter, esc, backspace, tab, ctrl+a, ctrl+c, ctrl+v, ctrl+l, alt+f4, shift+enter)",
   '  open_app "Name"        (e.g. "记事本", "Notepad", "Obsidian", "Chrome")',
   '  focus_window "keyword" (bring an existing open/occluded window to foreground by title substring)',
@@ -118,15 +130,15 @@ export const HTTP_PIXEL_SYSTEM_PROMPT = [
   "Batching & speed rules:",
   "1. Batch deterministic sequential actions in ONE turn! NEVER insert wait after open_app/click/type/press or at the end of a batch — the engine auto-waits for UI settle.",
   '   - open_app "Notepad"\\ntype "hello"\\npress alt+f4   (stop there so you can see the Save dialog!)',
-  '   - When a dialog closes and the target chat input is already visible: click <不保存 X Y>\\nclick <QQ input X Y>\\ntype "<translation>"\\npress enter',
-  '   - click <chat_input_X> <chat_input_Y>\\ntype "hello"\\npress enter   (for visible chat input boxes)',
+  '   - When a dialog closes and you need to send to QQ/chat: click <不保存 X Y>\\nfocus_window "QQ"\\nsend_chat "<translation>"\\ndone "sent"',
+  '   - For an already-active chat target: send_chat "<message>"\\ndone "sent"',
   '   - write_file "C:\\path\\note.md" "..."\\ndone "saved"',
   "   Stop a batch BEFORE any popup/dialog/window whose button coordinates are not yet visible.",
-  "   NEVER guess or reuse example coordinates — ALWAYS read the exact (X, Y) of the target button/input box from the cyan pixel rulers in the CURRENT screenshot.",
+  "   NEVER guess or reuse example coordinates — ALWAYS read the exact (X, Y) of the target button from the cyan pixel rulers in the CURRENT screenshot.",
   "2. If 'Visible browser tab' in the prompt already gives you the EXACT url, copy it VERBATIM character-for-character and DO NOT call copy_active_url. Only call copy_active_url if no exact URL was provided.",
   "3. When saving a webpage to a markdown file: use the exact URL from 'Visible browser tab' (or call copy_active_url once), then call write_file directly and done IMMEDIATELY (never rewrite the same file).",
-  "4. In chat apps (QQ, MUSE, etc.), ALWAYS click inside the bottom message input box (e.g. '+ 消息' or blank editor above '发送'), type your NEW message, and send it (Enter or Send button). NEVER treat old chat history bubbles as already sent. If the 'Target:' hint confirms the active chat already matches the recipient, click the input box directly without clicking the sidebar.",
-  "5. Once your NEW message visibly appears in the chat or the recipient acknowledges it, call done IMMEDIATELY (do NOT keep calling wait).",
+  "4. In chat apps (QQ, MUSE, etc.), ALWAYS prefer send_chat \"<message>\" over manually clicking the input box and guessing coordinates! The engine verifies foreground process+header, relative input anchor, non-empty paste, Enter send, and cleared editor atomically. Only click the sidebar if the 'Target:' hint says active chat does NOT match the recipient. Only click the input box manually if feedback explicitly asks you to recalibrate.",
+  "5. Once send_chat succeeds or your NEW message visibly appears in the chat, call done IMMEDIATELY (do NOT keep calling wait).",
   "6. If a target window is occluded or in the background, call focus_window \"keyword\" directly.",
   "7. Never fabricate completion. Never output say alone when actions are still needed.",
 ].join("\n");
@@ -276,6 +288,7 @@ export function parseRealtimeCommands(
         } else if (
           verb === "type" ||
           verb === "replace_text" ||
+          verb === "send_chat" ||
           verb === "open_app" ||
           verb === "focus_window" ||
           verb === "open_url" ||
@@ -340,6 +353,7 @@ export function parseRealtimeCommands(
     if (
       verb === "type" ||
       verb === "replace_text" ||
+      verb === "send_chat" ||
       verb === "open_app" ||
       verb === "focus_window" ||
       verb === "open_url" ||
@@ -1401,6 +1415,7 @@ export async function runFastGridCuaLoop(
   const remainingMs = () => Math.max(0, maxRunMs - (Date.now() - startedAt));
   const history: HttpHistoryTurn[] = [];
   const aliasPath = options.aliasStorePath ?? DEFAULT_TARGET_ALIASES_PATH;
+  const anchorPath = options.anchorStorePath ?? DEFAULT_INPUT_ANCHORS_PATH;
   const spokenIntent = normalizeSpokenIntent(prompt, {
     aliasStorePath: aliasPath,
     ...(options.targetCandidatesOverride ? { candidates: options.targetCandidatesOverride } : {}),
@@ -1446,6 +1461,9 @@ export async function runFastGridCuaLoop(
   let prematureSendDoneRejects = 0;
   let hasTypedInTargetChat = false;
   let hasDispatchedSend = false;
+  let anchorNeedsVlmCalibration = false;
+  let vlmCalibratedAnchor: { rx: number; ry: number } | null = null;
+  let lastKnownChatRect: WindowRect | null = null;
   let consecutiveWaits = 0;
   let consecutiveScrolls = 0;
   let consecutiveVlmErrs = 0;
@@ -1546,8 +1564,8 @@ export async function runFastGridCuaLoop(
     const capT0 = Date.now();
     const cap = await worker.capture({
       maxWidth: 1280,
-      quality: 74,
-      maxBytes: 135_000,
+      quality: 70,
+      maxBytes: 100_000,
       grid: true,
       gridSpace: "pixel",
       crosshair: lastClickPx,
@@ -1609,7 +1627,7 @@ export async function runFastGridCuaLoop(
         cap.jpegBase64,
         signal,
         budgetMs,
-        isWriteFileTask ? 4096 : 512,
+        isWriteFileTask ? 4096 : 320,
       );
       reply = out.content;
       finishReason = out.finishReason;
@@ -1975,6 +1993,16 @@ export async function runFastGridCuaLoop(
         if (execOk && isPossibleSendClick) {
           hasDispatchedSend = true;
         }
+        if (execOk && v === "click" && anchorNeedsVlmCalibration && lastKnownChatRect) {
+          const cal = computeRelativeAnchorFromScreenPoint(
+            lastKnownChatRect,
+            Math.round((px / Math.max(1, capW)) * (lastKnownChatRect.right - lastKnownChatRect.left)),
+            Math.round((py / Math.max(1, capH)) * (lastKnownChatRect.bottom - lastKnownChatRect.top)),
+          );
+          if (cal) {
+            vlmCalibratedAnchor = cal;
+          }
+        }
         toolEvents.push({ toolName: v, args: { px, py, nx, ny, button: btn }, isError: !execOk });
 
         const sameZone =
@@ -2033,12 +2061,154 @@ export async function runFastGridCuaLoop(
           typedInThisTurn = true;
         }
         toolEvents.push({ toolName: "replace_text", args: { len: txt.length }, isError: !execOk });
+      } else if (v === "send_chat") {
+        const msg = String(action.args.text ?? "");
+        const preferredApp = requestedSend?.app ?? "QQ";
+        if (!msg.trim()) {
+          execOk = false;
+          execErr = "EMPTY_MESSAGE";
+        } else if (typeof worker.atomicPasteSendChat !== "function") {
+          execOk = false;
+          execErr = "ATOMIC_SEND_UNSUPPORTED";
+        } else {
+          const cachedAnchor = getRelativeInputAnchor(preferredApp, anchorPath);
+          const initialRx = vlmCalibratedAnchor ? vlmCalibratedAnchor.rx : cachedAnchor.rx;
+          const initialRy = vlmCalibratedAnchor ? vlmCalibratedAnchor.ry : cachedAnchor.ry;
+          const trySend = async (rx: number, ry: number) =>
+            worker.atomicPasteSendChat!({
+              preferredApp,
+              ...(resolvedCanonical ? { expectedCanonical: resolvedCanonical } : {}),
+              text: msg,
+              fallbackRx: rx,
+              fallbackRy: ry,
+              signal,
+            });
+          let r = await trySend(initialRx, initialRy);
+          if (r.windowRect) {
+            lastKnownChatRect = r.windowRect;
+          }
+          // One backup ratio probe for NTQQ bottom editor height variation before asking VLM to recalibrate
+          if (!r.ok && r.error === "INPUT_NOT_FOCUSED_OR_EMPTY" && !vlmCalibratedAnchor && Math.abs(initialRy - QQ_BACKUP_ANCHOR_RY) > 0.01) {
+            r = await trySend(initialRx, QQ_BACKUP_ANCHOR_RY);
+            if (r.windowRect) {
+              lastKnownChatRect = r.windowRect;
+            }
+          }
+          execOk = r.ok;
+          execErr = r.error;
+          toolEvents.push({
+            toolName: "send_chat",
+            args: {
+              len: msg.length,
+              anchorSource: r.anchorSource ?? "relative_ratio",
+              usedRx: r.usedRx ?? initialRx,
+              usedRy: r.usedRy ?? initialRy,
+              inputNonEmpty: r.inputNonEmpty === true,
+              inputCleared: r.inputCleared === true,
+            },
+            isError: !execOk,
+          });
+          if (r.ok) {
+            anchorNeedsVlmCalibration = false;
+            const saveSource =
+              r.anchorSource === "uia"
+                ? "uia"
+                : vlmCalibratedAnchor
+                  ? "vlm_calibrated"
+                  : cachedAnchor.source === "default_ratio"
+                    ? "cached_ratio"
+                    : cachedAnchor.source;
+            vlmCalibratedAnchor = null;
+            if (typeof r.usedRx === "number" && typeof r.usedRy === "number") {
+              saveRelativeInputAnchor(preferredApp, r.usedRx, r.usedRy, saveSource, anchorPath);
+            }
+            hasTypedInTargetChat = true;
+            typedInThisTurn = true;
+            hasDispatchedSend = true;
+            pressedEnterInThisTurn = true;
+            if (targetVerification) {
+              targetVerification = {
+                ...targetVerification,
+                ...(r.activeChatTitle ? { activeChatTitle: r.activeChatTitle } : {}),
+                ...(r.processName ? { processName: r.processName } : {}),
+                ...(typeof r.hwnd === "number" ? { hwnd: r.hwnd } : {}),
+                ...(r.anchorSource ? { anchorSource: r.anchorSource } : {}),
+                inputNonEmpty: r.inputNonEmpty === true,
+                inputCleared: r.inputCleared === true,
+                verified: true,
+              };
+            }
+            feedbackLine = "send_chat SUCCEEDED atomically (foreground HWND/process+header verified, paste confirmed non-empty, Enter sent, input cleared). Call done NOW.";
+          } else {
+            if (targetVerification) {
+              targetVerification = {
+                ...targetVerification,
+                ...(r.activeChatTitle ? { activeChatTitle: r.activeChatTitle } : {}),
+                ...(r.processName ? { processName: r.processName } : {}),
+                ...(typeof r.hwnd === "number" ? { hwnd: r.hwnd } : {}),
+                ...(r.anchorSource ? { anchorSource: r.anchorSource } : {}),
+                inputNonEmpty: r.inputNonEmpty === true,
+                inputCleared: r.inputCleared === true,
+                verified: false,
+                ...(r.error ? { reason: r.error } : {}),
+              };
+            }
+            if (r.error === "INPUT_NOT_FOCUSED_OR_EMPTY") {
+              invalidateInputAnchor(preferredApp, anchorPath);
+              anchorNeedsVlmCalibration = true;
+              vlmCalibratedAnchor = null;
+              feedbackLine = `send_chat did NOT press Enter because input was not focused/empty after paste. Cached anchor cleared. Click directly inside the visible bottom message editor once, then call send_chat again.`;
+            } else if (
+              r.error === "TARGET_WINDOW_NOT_FOREGROUND" ||
+              r.error === "TARGET_FOCUS_LOST_BEFORE_PASTE" ||
+              r.error === "TARGET_FOCUS_LOST_BEFORE_ENTER" ||
+              r.error === "TARGET_TITLE_MISMATCH" ||
+              r.error === "CHAT_APP_LOGIN_REQUIRED" ||
+              r.error === "SEND_INPUT_NOT_CLEARED"
+            ) {
+              targetMismatchCount += 1;
+              if (r.error === "CHAT_APP_LOGIN_REQUIRED") {
+                return {
+                  ok: false,
+                  model,
+                  assistantText: "目标聊天应用未登录，已拒绝发送。",
+                  steps,
+                  usage,
+                  toolEvents,
+                  ...(targetVerification ? { targetVerification } : {}),
+                  error: "CHAT_APP_LOGIN_REQUIRED",
+                };
+              }
+              if (targetMismatchCount >= 2 || r.error === "SEND_INPUT_NOT_CLEARED") {
+                return {
+                  ok: false,
+                  circuitBroken: true,
+                  model,
+                  assistantText: `原子发送核验未通过（${r.error}），已安全停止（零误发）。`,
+                  steps,
+                  usage,
+                  toolEvents,
+                  ...(targetVerification ? { targetVerification } : {}),
+                  error: r.error,
+                };
+              }
+              feedbackLine = `BLOCKED send_chat (${r.error}). Focus "${preferredApp}" and ensure active chat header matches "${resolvedCanonical ?? ""}" before calling send_chat again.`;
+            }
+          }
+        }
       } else if (v === "press") {
         const combo = String(action.args.combo ?? "");
         const cl = combo.toLowerCase();
-        if (cl === "enter" && isSendMessageTask && hasTypedInTargetChat && requestedSend && typeof worker.getActiveChatContext === "function") {
-          const vCtx = await worker.getActiveChatContext(signal, requestedSend.app, true).catch(() => null);
-          if (!vCtx?.ok) {
+        const needsAtomicFgCheck =
+          isSendMessageTask &&
+          requestedSend &&
+          typeof worker.getActiveChatContext === "function" &&
+          ((cl === "enter" && hasTypedInTargetChat) || (cl === "ctrl+v" && /qq|muse|声潮|wechat|微信/i.test(fgTitle)));
+        if (needsAtomicFgCheck) {
+          const vCtx = await worker.getActiveChatContext(signal, requestedSend!.app, true).catch(() => null);
+          const wantQqProc = (requestedSend!.app ?? "").toLowerCase().includes("qq");
+          const wrongProc = Boolean(wantQqProc && vCtx?.processName && vCtx.processName.toLowerCase() !== "qq");
+          if (!vCtx?.ok || wrongProc) {
             targetMismatchCount += 1;
             execOk = false;
             execErr = "TARGET_WINDOW_NOT_FOREGROUND";
@@ -2046,8 +2216,10 @@ export async function runFastGridCuaLoop(
               targetVerification = {
                 ...targetVerification,
                 ...(vCtx?.windowTitle ? { activeChatTitle: vCtx.windowTitle } : {}),
+                ...(vCtx?.processName ? { processName: vCtx.processName } : {}),
+                ...(typeof vCtx?.hwnd === "number" ? { hwnd: vCtx.hwnd } : {}),
                 verified: false,
-                reason: "TARGET_WINDOW_NOT_FOREGROUND",
+                reason: wrongProc ? `WRONG_PROCESS_${vCtx?.processName}` : "TARGET_WINDOW_NOT_FOREGROUND",
               };
             }
             if (targetMismatchCount >= 2) {
@@ -2055,7 +2227,7 @@ export async function runFastGridCuaLoop(
                 ok: false,
                 circuitBroken: true,
                 model,
-                assistantText: `目标应用“${requestedSend.app ?? requestedSend.rawTarget}”不在前台，已阻止误发。`,
+                assistantText: `目标应用“${requestedSend!.app ?? requestedSend!.rawTarget}”不在前台，已阻止误发。`,
                 steps,
                 usage,
                 toolEvents,
@@ -2063,7 +2235,7 @@ export async function runFastGridCuaLoop(
                 error: "TARGET_WINDOW_NOT_FOREGROUND",
               };
             }
-            feedbackLine = `BLOCKED SEND: Requested app "${requestedSend.app ?? requestedSend.rawTarget}" is NOT the foreground window (got "${vCtx?.windowTitle ?? ""}"). Focus "${requestedSend.app ?? requestedSend.rawTarget}" first before pressing Enter!`;
+            feedbackLine = `BLOCKED ${cl.toUpperCase()}: Requested app "${requestedSend!.app ?? requestedSend!.rawTarget}" is NOT the foreground window (got "${vCtx?.windowTitle ?? ""}", proc="${vCtx?.processName ?? ""}"). Focus "${requestedSend!.app ?? requestedSend!.rawTarget}" first!`;
             turnOk = false;
             turnErr = execErr;
             break;

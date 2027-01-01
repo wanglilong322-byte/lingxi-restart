@@ -73,6 +73,11 @@ export interface CuaTargetVerification {
   source?: string;
   status: string;
   activeChatTitle?: string;
+  processName?: string;
+  hwnd?: number;
+  anchorSource?: string;
+  inputNonEmpty?: boolean;
+  inputCleared?: boolean;
   verified: boolean;
   candidates?: string[];
   reason?: string;
@@ -117,6 +122,7 @@ export interface CuaLoopOptions {
   allowWindowsDpapiFallback?: boolean;
   useFastGridEngine?: boolean;
   aliasStorePath?: string;
+  anchorStorePath?: string;
   targetCandidatesOverride?: string[];
   tmpDir?: string;
 }
@@ -966,6 +972,7 @@ export async function runCuaDesktopLoop(
         ? { allowWindowsDpapiFallback: options.allowWindowsDpapiFallback }
         : {}),
       ...(options.aliasStorePath ? { aliasStorePath: options.aliasStorePath } : {}),
+      ...(options.anchorStorePath ? { anchorStorePath: options.anchorStorePath } : {}),
       ...(options.targetCandidatesOverride ? { targetCandidatesOverride: options.targetCandidatesOverride } : {}),
     });
   }

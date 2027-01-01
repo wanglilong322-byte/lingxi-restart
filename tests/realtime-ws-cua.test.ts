@@ -22,6 +22,14 @@ import {
   toPhoneticKey,
 } from "../src/desktop/target-resolver.ts";
 import {
+  computeRelativeAnchorFromScreenPoint,
+  computeScreenPointFromWindowRect,
+  getRelativeInputAnchor,
+  invalidateInputAnchor,
+  QQ_BACKUP_ANCHOR_RY,
+  saveRelativeInputAnchor,
+} from "../src/desktop/chat-input-anchor.ts";
+import {
   extractAliasCorrection,
   normalizeSpokenIntent,
   SPOKEN_INTENT_RULES_PROMPT,
@@ -1400,6 +1408,243 @@ describe("realtime-ws-cua", () => {
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("chat-input-anchor scales across moved/resized windows, persists cache, invalidates, and rejects out-of-bounds", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-anchor-unit-"));
+    const anchorPath = path.join(tmpDir, "input-anchors.json");
+    try {
+      const def = getRelativeInputAnchor("QQ", anchorPath);
+      assert.equal(def.source, "default_ratio");
+      assert.equal(def.rx, 0.62);
+      assert.equal(def.ry, 0.84);
+
+      const saved = saveRelativeInputAnchor("QQ", 0.64, 0.86, "uia", anchorPath);
+      assert.equal(saved.source, "uia");
+
+      const loaded = getRelativeInputAnchor("QQ", anchorPath);
+      assert.equal(loaded.rx, 0.64);
+      assert.equal(loaded.ry, 0.86);
+      assert.equal(loaded.source, "uia");
+
+      const rect1 = { left: 100, top: 80, right: 1100, bottom: 780 };
+      const rect2 = { left: 500, top: 120, right: 1500, bottom: 820 };
+      assert.deepEqual(computeScreenPointFromWindowRect(rect1, 0.64, 0.86), { x: 740, y: 682 });
+      assert.deepEqual(computeScreenPointFromWindowRect(rect2, 0.64, 0.86), { x: 1140, y: 722 });
+
+      assert.deepEqual(computeRelativeAnchorFromScreenPoint(rect1, 740, 682), { rx: 0.64, ry: 0.86 });
+      // Reject clicks in left sidebar or upper chat history
+      assert.equal(computeRelativeAnchorFromScreenPoint(rect1, 200, 682), null);
+      assert.equal(computeRelativeAnchorFromScreenPoint(rect1, 740, 200), null);
+
+      invalidateInputAnchor("QQ", anchorPath);
+      assert.equal(getRelativeInputAnchor("QQ", anchorPath).source, "default_ratio");
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("send_chat atomic closed loop caches anchor on success, retries backup ry on empty paste, and invalidates on miss", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-send-chat-"));
+    const anchorPath = path.join(tmpDir, "input-anchors.json");
+    const calls: Array<{ rx: number; ry: number; expected?: string; text: string }> = [];
+    let attempt = 0;
+    const replies = ['send_chat "Hello world"\ndone "sent"', 'done "sent"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const cfg: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-send-chat",
+      apiKey: "test-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    try {
+      // 1) First ry=0.84 returns INPUT_NOT_FOCUSED_OR_EMPTY -> retries backup ry=0.88 -> succeeds and caches 0.88
+      const r1 = await runFastGridCuaLoop('发给QQ里的“我的手机”', {
+        anchorStorePath: anchorPath,
+        targetCandidatesOverride: ["我的手机", "产品群"],
+        worker: makeFakeWorker({
+          async getActiveChatContext() {
+            return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", processName: "QQ", hwnd: 1234, candidates: ["我的手机", "产品群"] };
+          },
+          async atomicPasteSendChat(params) {
+            attempt += 1;
+            calls.push({ rx: params.fallbackRx, ry: params.fallbackRy, expected: params.expectedCanonical, text: params.text });
+            if (attempt === 1) {
+              return {
+                ok: false,
+                error: "INPUT_NOT_FOCUSED_OR_EMPTY",
+                hwnd: 1234,
+                processName: "QQ",
+                activeChatTitle: "我的手机",
+                anchorSource: "relative_ratio",
+                usedRx: params.fallbackRx,
+                usedRy: params.fallbackRy,
+                windowRect: { left: 100, top: 80, right: 1100, bottom: 780 },
+                inputNonEmpty: false,
+                inputCleared: false,
+              };
+            }
+            return {
+              ok: true,
+              hwnd: 1234,
+              processName: "QQ",
+              activeChatTitle: "我的手机",
+              anchorSource: "relative_ratio",
+              usedRx: params.fallbackRx,
+              usedRy: params.fallbackRy,
+              windowRect: { left: 100, top: 80, right: 1100, bottom: 780 },
+              inputNonEmpty: true,
+              inputCleared: true,
+            };
+          },
+        }),
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(r1.ok, true);
+      assert.equal(calls.length, 2);
+      assert.equal(calls[1]?.ry, QQ_BACKUP_ANCHOR_RY);
+      assert.equal(r1.targetVerification?.verified, true);
+      assert.equal(r1.targetVerification?.inputNonEmpty, true);
+      assert.equal(r1.targetVerification?.inputCleared, true);
+      assert.equal(getRelativeInputAnchor("QQ", anchorPath).ry, QQ_BACKUP_ANCHOR_RY);
+
+      // 2) If SEND_INPUT_NOT_CLEARED -> fail-closed immediately (never false green)
+      turn = 0;
+      const r2 = await runFastGridCuaLoop('发给QQ里的“我的手机”', {
+        anchorStorePath: anchorPath,
+        targetCandidatesOverride: ["我的手机", "产品群"],
+        worker: makeFakeWorker({
+          async getActiveChatContext() {
+            return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", processName: "QQ", hwnd: 1234, candidates: ["我的手机", "产品群"] };
+          },
+          async atomicPasteSendChat() {
+            return {
+              ok: false,
+              error: "SEND_INPUT_NOT_CLEARED",
+              hwnd: 1234,
+              processName: "QQ",
+              activeChatTitle: "我的手机",
+              inputNonEmpty: true,
+              inputCleared: false,
+            };
+          },
+        }),
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(r2.ok, false);
+      assert.equal(r2.error, "SEND_INPUT_NOT_CLEARED");
+      assert.equal(r2.targetVerification?.verified, false);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("send_chat and legacy press ctrl+v block non-QQ foreground process and focus-loss errors (0 mis-sends)", async () => {
+    const replies = ['send_chat "hi"', 'send_chat "hi"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const cfg: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-atomic-fg",
+      apiKey: "test-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    try {
+      const r1 = await runFastGridCuaLoop('发给QQ里的“我的手机”', {
+        targetCandidatesOverride: ["我的手机"],
+        worker: makeFakeWorker({
+          async getActiveChatContext() {
+            return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", processName: "QQ", candidates: ["我的手机"] };
+          },
+          async atomicPasteSendChat() {
+            return { ok: false, error: "TARGET_FOCUS_LOST_BEFORE_ENTER", processName: "chrome", hwnd: 99, inputNonEmpty: true, inputCleared: false };
+          },
+        }),
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(r1.ok, false);
+      assert.equal(r1.error, "TARGET_FOCUS_LOST_BEFORE_ENTER");
+      assert.equal(r1.targetVerification?.verified, false);
+
+      // Legacy press ctrl+v blocked when foreground process is chrome (even if title contains QQ)
+      turn = 0;
+      let pasteCalls = 0;
+      const r2Replies = ['press ctrl+v', 'press ctrl+v'];
+      const server2 = http.createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: r2Replies[turn++] ?? 'done "ok"' } }],
+            usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+          }),
+        );
+      });
+      await new Promise<void>((r) => server2.listen(0, "127.0.0.1", r));
+      const addr2 = server2.address() as { port: number };
+      const r2 = await runFastGridCuaLoop('发给QQ里的“我的手机”', {
+        targetCandidatesOverride: ["我的手机"],
+        worker: makeFakeWorker({
+          async capture() {
+            return {
+              ok: true,
+              width: 1280,
+              height: 720,
+              quality: 70,
+              jpegBase64: Buffer.from("fakejpg").toString("base64"),
+              grayBase64: Buffer.alloc(64 * 36, 120).toString("base64"),
+              foreground: { hwnd: 55, title: "QQ web - Google Chrome" },
+            };
+          },
+          async getActiveChatContext(_sig, _pref, fgOnly) {
+            if (fgOnly) return { ok: true, windowTitle: "QQ web - Google Chrome", processName: "chrome", activeChatTitle: "我的手机", candidates: ["我的手机"] };
+            return { ok: true, windowTitle: "QQ", processName: "QQ", activeChatTitle: "我的手机", candidates: ["我的手机"] };
+          },
+          async press(combo) {
+            if (combo.toLowerCase() === "ctrl+v") pasteCalls += 1;
+            return { ok: true };
+          },
+        }),
+        llmConfig: { ...cfg, baseUrl: `http://127.0.0.1:${addr2.port}/v1` },
+        maxSteps: 4,
+      });
+      await new Promise<void>((r) => server2.close(() => r()));
+      assert.equal(r2.ok, false);
+      assert.equal(r2.error, "TARGET_WINDOW_NOT_FOREGROUND");
+      assert.equal(pasteCalls, 0);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
     }
   });
 });
