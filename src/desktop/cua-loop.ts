@@ -976,7 +976,25 @@ export async function runCuaDesktopLoop(
       ...(options.targetCandidatesOverride ? { targetCandidatesOverride: options.targetCandidatesOverride } : {}),
     });
   }
-  const prewarmedTitles = options.prewarmedWindows?.map((w) => w.title).filter(Boolean) ?? [];
+  const prewarmedRaw = options.prewarmedWindows?.data;
+  const prewarmedList = Array.isArray(prewarmedRaw)
+    ? prewarmedRaw
+    : prewarmedRaw &&
+        typeof prewarmedRaw === "object" &&
+        Array.isArray((prewarmedRaw as { windows?: unknown }).windows)
+      ? (prewarmedRaw as { windows: unknown[] }).windows
+      : [];
+  const prewarmedTitles = prewarmedList
+    .map((w) => {
+      if (!w || typeof w !== "object") return "";
+      const rec = w as { title?: unknown; app?: unknown };
+      return typeof rec.title === "string" && rec.title.trim()
+        ? rec.title.trim()
+        : typeof rec.app === "string" && rec.app.trim()
+          ? rec.app.trim()
+          : "";
+    })
+    .filter(Boolean);
   const spokenIntent = normalizeSpokenIntent(prompt, {
     aliasStorePath: options.aliasStorePath ?? DEFAULT_TARGET_ALIASES_PATH,
     ...(prewarmedTitles.length > 0 ? { activeApps: prewarmedTitles, activeWindowTitle: prewarmedTitles[0] } : {}),

@@ -123,6 +123,36 @@ function hideSubtitleAfter(delayMs) {
   }, delayMs);
 }
 
+function showVisibleDropNotice(
+  reasonCode,
+  message,
+  { fromVoice = true, promptPreview = "", source = "ui:prompt_ignored" } = {},
+) {
+  const notice = String(message || `指令未执行：${reasonCode || "未知原因"}`).trim();
+  if (chatQuiet) chatQuiet.textContent = notice;
+  showToast(notice, 2600);
+  if (workMode === "silent") {
+    pushSubtitle({ visible: true, phase: "status", text: notice });
+    hideSubtitleAfter(2400);
+  }
+  try {
+    fetch("/api/audit/client-event", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        source,
+        reason: String(reasonCode || "UNKNOWN"),
+        message: notice,
+        fromVoice: Boolean(fromVoice),
+        promptPreview: String(promptPreview || "").slice(0, 160),
+      }),
+      keepalive: true,
+    }).catch(() => {});
+  } catch {
+    // Non-fatal
+  }
+}
+
 function cancelAutoHide() {
   clearTimeout(autoHideTimer);
   autoHideTimer = null;
@@ -974,19 +1004,37 @@ async function commitVoiceTranscript({ stopMic = false } = {}) {
     return;
   }
   const now = Date.now();
-  // Yield silently right after user moved the mouse to take over control
+  // Yield right after user moved the mouse to take over control — always surface visible hint + audit
   if (now < takeoverCooldownUntil) {
     cancelSpeculation("takeover_cooldown");
+    const remainSec = Math.max(1, Math.ceil((takeoverCooldownUntil - now) / 1000));
+    showVisibleDropNotice(
+      "TAKEOVER_COOLDOWN",
+      `刚手动接管鼠标（剩余 ${remainSec} 秒冷却），已拦截本次语音。`,
+      { fromVoice: true, promptPreview: text, source: "ui:prompt_ignored" },
+    );
+    if (workMode === "chat") setState(returnToState === "drawer" ? "drawer" : "idle");
     return;
   }
-  // Do NOT let ambient speech abort or restart an already-running desktop task
+  // Do NOT let ambient speech abort or restart an already-running desktop task — always surface visible hint + audit
   if (promptInFlight || serverTaskActive) {
     cancelSpeculation("prompt_in_flight");
+    showVisibleDropNotice(
+      "TASK_IN_FLIGHT",
+      "上一条任务执行中，已拦截本次语音。",
+      { fromVoice: true, promptPreview: text, source: "ui:prompt_ignored" },
+    );
     return;
   }
-  // Deduplicate identical repeated voice transcripts within 10s
+  // Deduplicate identical repeated voice transcripts within 10s — always surface visible hint + audit
   if (text === lastVoiceSubmittedText && now - lastVoiceSubmittedAt < VOICE_DEDUP_WINDOW_MS) {
     cancelSpeculation("duplicate_voice_prompt");
+    showVisibleDropNotice(
+      "DUPLICATE_VOICE_PROMPT",
+      "10秒内重复语音指令，已拦截。",
+      { fromVoice: true, promptPreview: text, source: "ui:prompt_ignored" },
+    );
+    if (workMode === "chat") setState(returnToState === "drawer" ? "drawer" : "idle");
     return;
   }
   lastVoiceSubmittedText = text;
@@ -1153,8 +1201,17 @@ async function startVoiceRecording({ silentStart = false } = {}) {
 
     ws.addEventListener("close", () => {
       if (epoch === voiceEpoch && voiceActive) {
-        stopVoiceRecording({ keepSubtitle: Boolean(getCombinedTranscript()) });
-        if (!getCombinedTranscript()) {
+        const droppedDraft = getCombinedTranscript();
+        stopVoiceRecording({ keepSubtitle: Boolean(droppedDraft) });
+        if (droppedDraft) {
+          voiceFinalSegments = [];
+          voicePartialText = "";
+          showVisibleDropNotice(
+            "ASR_WS_CLOSED",
+            "离线语音连接断开，请重试。",
+            { fromVoice: true, promptPreview: droppedDraft, source: "ui:prompt_dropped" },
+          );
+        } else {
           setState(returnToState === "drawer" ? "drawer" : "idle");
         }
       }
@@ -1217,7 +1274,13 @@ async function startVoiceRecording({ silentStart = false } = {}) {
 
 function toggleVoiceRecording() {
   if (voiceActive) {
-    // Turning off voice = immediate cancel & discard draft (never submit unfinished text)
+    const taskRunning = Boolean(promptInFlight || serverTaskActive || activePromptController || pendingConfirm);
+    const pendingDraft = getCombinedTranscript();
+    if (!taskRunning && pendingDraft) {
+      // Manual stop-mic with pending draft: submit immediately instead of discarding!
+      void commitVoiceTranscript({ stopMic: true });
+      return;
+    }
     clearTimeout(voiceAutoExecTimer);
     voiceAutoExecTimer = null;
     clearTimeout(voiceSpeculateTimer);
@@ -1226,7 +1289,14 @@ function toggleVoiceRecording() {
     voicePartialText = "";
     cancelSpeculation("user_voice_off");
 
-    if (promptInFlight || activePromptController || pendingConfirm || currentState === "active") {
+    if (taskRunning) {
+      if (pendingDraft) {
+        showVisibleDropNotice(
+          "USER_STOP_MIC_DURING_TASK",
+          "已停止当前任务并关闭语音（草稿未提交）。",
+          { fromVoice: true, promptPreview: pendingDraft, source: "ui:prompt_dropped" },
+        );
+      }
       emergencyStop("user_voice_off");
     } else {
       stopVoiceRecording({ keepSubtitle: false });
@@ -1768,16 +1838,17 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
       showToast(ignoredMsg);
       if (workMode === "silent") {
         pushSubtitle({ visible: true, phase: "status", text: ignoredMsg });
-        setTimeout(() => {
-          if (!voiceActive && !promptInFlight) {
-            pushSubtitle({ visible: false });
-          }
-        }, 2200);
+        hideSubtitleAfter(2400);
       }
       return;
     }
     if (data.aborted) {
       if (chatQuiet) chatQuiet.textContent = "已停止";
+      showToast("任务已中止", 2000);
+      if (workMode === "silent") {
+        pushSubtitle({ visible: true, phase: "status", text: "任务已中止" });
+        hideSubtitleAfter(1800);
+      }
       return;
     }
     if (res.ok && data.ok) {
@@ -1799,6 +1870,9 @@ async function submitPrompt(prompt, { fromVoice = false } = {}) {
       } else {
         if (chatReply) chatReply.hidden = true;
         if (chatQuiet) chatQuiet.textContent = "后台任务未完成";
+        showToast(errMsg, 2600);
+        pushSubtitle({ visible: true, phase: "error", text: errMsg });
+        hideSubtitleAfter(2600);
       }
     }
   } catch (err) {
@@ -1982,7 +2056,12 @@ if (nativeApi) {
     } else if (cmd.type === "emergency-stop") {
       emergencyStop();
     } else if (cmd.type === "mouse-takeover") {
-      // Silent yield: user moved the physical mouse; abort in-flight task and stay silent for 5s.
+      const taskActuallyRunning = Boolean(promptInFlight || serverTaskActive || activePromptController);
+      if (!taskActuallyRunning) {
+        // Idle or waiting to submit a spoken draft: moving the mouse must NEVER clear the draft or set cooldown.
+        return;
+      }
+      const droppedDraft = getCombinedTranscript();
       clearTimeout(voiceAutoExecTimer);
       voiceAutoExecTimer = null;
       voiceFinalSegments = [];
@@ -1991,7 +2070,7 @@ if (nativeApi) {
       if (pendingConfirm) {
         hideConfirmCard();
       }
-      takeoverCooldownUntil = Date.now() + 5000;
+      takeoverCooldownUntil = Date.now() + 4000;
       if (activePromptController) {
         try {
           activePromptController.abort();
@@ -2001,11 +2080,16 @@ if (nativeApi) {
         activePromptController = null;
       }
       promptInFlight = false;
+      serverTaskActive = false;
       nativeApi?.setAiTaskState?.(false);
-      pushSubtitle({ visible: false });
       if (workMode === "silent" && currentState !== "idle") {
         setState("idle");
       }
+      showVisibleDropNotice(
+        "USER_MOUSE_TAKEOVER",
+        "已检测鼠标接管，任务已中止（4秒冷却）。",
+        { fromVoice: false, promptPreview: droppedDraft, source: "ui:task_aborted" },
+      );
     } else if (cmd.type === "pin-changed") {
       isPinned = Boolean(cmd.value);
       utilPin?.setAttribute("aria-pressed", String(isPinned));

@@ -13,6 +13,7 @@
     "test:ui-invariants": "node --test tests/city-pulse-invariants.test.ts",
     "test:props": "node --test tests/properties.test.ts",
     "test:prompt-loop": "node --test tests/llm-prompt-loop.test.ts",
+    "test:island-voice": "node --test tests/island-voice.test.ts",
     "shell": "node src/shell/start.ts",
     "desktop": "node scripts/desktop.ts",
     "e2e:shell": "node scripts/e2e-shell.ts"

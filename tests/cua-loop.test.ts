@@ -1347,6 +1347,7 @@ describe("Single-hop CUA desktop loop", () => {
       auditLogPath: tmpAudit,
       llmPrefsPath: tmpPrefs,
       runner: mockRunner,
+      useFastGridEngine: false,
     });
     try {
       const resp = await fetch(`${handle.url}/api/session/prompt`, {

@@ -2,6 +2,11 @@
 
 > 硬上限 50 行；仅保留当前仍有效的实测铁律（已被单测/代码锁死的细节已合并删除）。
 
+## 结构铁律（先堵死病根）
+
+- **铁律 A · 单一真实通路**：日常灵动岛与评测必须走同一套默认入口与引擎开关（`server.ts` 默认 `useFastGridEngine: true`，禁止按 `!options.runner` 等测试隐式分支撕裂默认链路；仅显式传 `useFastGridEngine: false` 的旧兼容单测走旧引擎）。
+- **铁律 B · 零静默丢弃**：前后端任何地方拦截、丢弃、清空或中止用户指令（含前端语音冷却/任务中/重复拦截、停麦/鼠标接管中止、后端 `prompt:ignored` / `prompt:aborted`），必须同时写入 `logs/shell-audit.jsonl` 审计日志并在 UI 显示简短可见提示，严禁静默 `return`。
+
 1. **PS 5.1 传参防截断**：含中文弯引号 `“...”` 的提示词必须走 `--prompt-file` UTF-8，禁止直塞 CLI 参数。
 2. **全屏像素网格 + 禁示例硬编码坐标**：`960×540` 实测点击偏高 `18px`（已回退）；保持 `1280×720`（`gridSpace: "pixel"`、`quality: 68`、`maxBytes: 85_000`）。System prompt 严禁写具体坐标示例。
 3. **关闭隐藏推理 Token**：`thinkingLevel === "off"` 时 OpenAI 中转必传 `thinking: { type: "disabled" }`（`reasoning_tokens: 2306 → 0`，`vlmMs` `-53.5%`）；非写文件任务限 `max_tokens: 280`。

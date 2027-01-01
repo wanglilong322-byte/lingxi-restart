@@ -585,7 +585,8 @@ export async function createShellServer(
   };
 
   const flushInterruptPipeline = async (reason: string) => {
-    if (reason === "user_mouse_takeover") {
+    const hadActiveTask = activeLiveAbort !== null || duplexSlot.getStats().phase !== "idle";
+    if (reason === "user_mouse_takeover" && hadActiveTask) {
       lastTakeoverAt = Date.now();
     }
     livePromptEpoch += 1;
@@ -606,6 +607,30 @@ export async function createShellServer(
     await disposeWarmLiveHarness();
     lastVoicePrompt = { text: "", at: 0 };
     broadcast("ai_task_state", { active: false, reason });
+    if (
+      hadActiveTask ||
+      approvalsCleared > 0 ||
+      speculationCancelled ||
+      reason === "user_emergency_stop" ||
+      reason === "voice_cancel" ||
+      reason === "user_mouse_takeover"
+    ) {
+      appendAuditEntry({
+        timestamp: new Date().toISOString(),
+        source: "prompt:aborted",
+        command: "duplex-interrupt",
+        args: [] as string[],
+        tier: "tier0_readonly",
+        allowed: true,
+        executed: true,
+        ok: false,
+        aborted: true,
+        reason,
+        hadActiveTask,
+        approvalsCleared,
+        speculationCancelled,
+      });
+    }
     return {
       interrupt,
       flushed: {
@@ -1166,6 +1191,36 @@ export async function createShellServer(
         return;
       }
 
+      if (req.method === "POST" && pathname === "/api/audit/client-event") {
+        const body = await readJsonBody(req);
+        const rawSource = typeof body.source === "string" ? body.source.trim() : "";
+        const safeSource = (rawSource && /^ui:[a-z0-9_:-]+$/i.test(rawSource) ? rawSource : "ui:prompt_dropped").slice(0, 64);
+        const rawReason = typeof body.reason === "string" ? body.reason.trim() : "";
+        const safeReason = (rawReason || "CLIENT_EVENT").slice(0, 64);
+        const safeMessage = typeof body.message === "string" ? body.message.trim().slice(0, 200) : "";
+        const rawPreview = typeof body.promptPreview === "string" ? body.promptPreview.trim() : "";
+        const safePreview = rawPreview
+          ? (findSecretOrProtectedViolation(rawPreview) ? "[REDACTED_PROTECTED]" : rawPreview.slice(0, 160))
+          : "";
+        appendAuditEntry({
+          timestamp: new Date().toISOString(),
+          source: safeSource,
+          command: "session-prompt",
+          args: [] as string[],
+          tier: "tier0_readonly",
+          allowed: false,
+          executed: false,
+          ok: false,
+          ignored: true,
+          error: safeReason,
+          reason: safeMessage || safeReason,
+          fromVoice: body.fromVoice === true,
+          ...(safePreview ? { promptPreview: safePreview } : {}),
+        });
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       if (req.method === "POST" && pathname === "/api/duplex/frame") {
         const body = await readJsonBody(req);
         const decision = duplexSlot.ingestFrame(body as unknown as FrameInput);
@@ -1464,7 +1519,24 @@ export async function createShellServer(
           const startedAt = Date.now();
           const fromVoice = body.fromVoice === true;
           const freshWindows = speculationGate.getFreshWindows(5000);
-          const activeApps = freshWindows?.map((w) => w.title).filter(Boolean) ?? [];
+          const freshWindowList = Array.isArray(freshWindows?.data)
+            ? freshWindows.data
+            : freshWindows?.data &&
+                typeof freshWindows.data === "object" &&
+                Array.isArray((freshWindows.data as { windows?: unknown }).windows)
+              ? (freshWindows.data as { windows: unknown[] }).windows
+              : [];
+          const activeApps = freshWindowList
+            .map((w) => {
+              if (!w || typeof w !== "object") return "";
+              const rec = w as { title?: unknown; app?: unknown };
+              return typeof rec.title === "string" && rec.title.trim()
+                ? rec.title.trim()
+                : typeof rec.app === "string" && rec.app.trim()
+                  ? rec.app.trim()
+                  : "";
+            })
+            .filter(Boolean);
           const spokenIntent = normalizeSpokenIntent(promptText, {
             activeApps,
             ...(activeApps[0] ? { activeWindowTitle: activeApps[0] } : {}),
@@ -1590,6 +1662,21 @@ export async function createShellServer(
           await prev;
           try {
             if (myEpoch !== livePromptEpoch || clientDisconnected || reqAbort.signal.aborted) {
+              appendAuditEntry({
+                timestamp: new Date().toISOString(),
+                source: "prompt:aborted",
+                command: "session-prompt",
+                args: [] as string[],
+                tier: "tier0_readonly",
+                allowed: false,
+                executed: false,
+                ok: false,
+                aborted: true,
+                error: "ABORTED",
+                reason: clientDisconnected ? "client_disconnected" : "superseded_or_aborted",
+                fromVoice,
+                promptPreview: rawPreview,
+              });
               if (!res.writableEnded) {
                 sendJson(res, 200, {
                   ok: false,
@@ -1634,7 +1721,7 @@ export async function createShellServer(
             if (shouldRouteToCuaLoop(effectivePrompt, { activeApps, ...(activeApps[0] ? { activeWindowTitle: activeApps[0] } : {}) })) {
               duplexSlot.setPhase("thinking", "cua_started");
               duplexSlot.bindAbortHandler(() => reqAbort.abort());
-              const useFastGrid = options.useFastGridEngine ?? !options.runner;
+              const useFastGrid = options.useFastGridEngine ?? true;
               const specPlan = useFastGrid
                 ? null
                 : await speculationGate.consume(effectivePrompt, {
