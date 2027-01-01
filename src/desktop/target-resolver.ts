@@ -176,6 +176,12 @@ function similarity(a: string, b: string): number {
   return 1 - levenshtein(a, b) / maxLen;
 }
 
+export function phoneticSimilarity(a: string, b: string): number {
+  const pa = toPhoneticKey(a);
+  const pb = toPhoneticKey(b);
+  return pa && pb ? similarity(pa, pb) : 0;
+}
+
 function candidateMatchForms(candidate: string): string[] {
   const forms = new Set<string>();
   const trimmed = String(candidate ?? "").trim();

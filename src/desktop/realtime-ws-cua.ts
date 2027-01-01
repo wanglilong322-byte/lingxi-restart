@@ -12,6 +12,7 @@ import {
   loadTargetAliases,
   resolveTargetName,
 } from "./target-resolver.ts";
+import { normalizeSpokenIntent } from "./spoken-intent.ts";
 import { launchResolvedWindowsTarget, resolveWindowsAppTarget } from "./win-app-launch.ts";
 import {
   computeGrayDiff,
@@ -493,6 +494,26 @@ export async function runRealtimeWsCuaLoop(
       usage,
       toolEvents,
       error: preViolation,
+    };
+  }
+  const rtAliasPath = options.aliasStorePath ?? DEFAULT_TARGET_ALIASES_PATH;
+  const rtIntent = normalizeSpokenIntent(prompt, {
+    aliasStorePath: rtAliasPath,
+    ...(options.targetCandidatesOverride ? { candidates: options.targetCandidatesOverride } : {}),
+    autoLearnCorrections: true,
+  });
+  prompt = rtIntent.normalizedPrompt;
+  const rtPostViolation = findSecretOrProtectedViolation(prompt);
+  if (rtPostViolation) {
+    return {
+      ok: false,
+      blocked: true,
+      model,
+      assistantText: "操作已被权限闸门拦截（含受保护路径或密钥字面量）。",
+      steps,
+      usage,
+      toolEvents,
+      error: rtPostViolation,
     };
   }
   if (signal?.aborted) {
@@ -1343,6 +1364,26 @@ export async function runFastGridCuaLoop(
       error: preViolation,
     };
   }
+  const rtAliasPath = options.aliasStorePath ?? DEFAULT_TARGET_ALIASES_PATH;
+  const rtIntent = normalizeSpokenIntent(prompt, {
+    aliasStorePath: rtAliasPath,
+    ...(options.targetCandidatesOverride ? { candidates: options.targetCandidatesOverride } : {}),
+    autoLearnCorrections: true,
+  });
+  prompt = rtIntent.normalizedPrompt;
+  const rtPostViolation = findSecretOrProtectedViolation(prompt);
+  if (rtPostViolation) {
+    return {
+      ok: false,
+      blocked: true,
+      model,
+      assistantText: "操作已被权限闸门拦截（含受保护路径或密钥字面量）。",
+      steps,
+      usage,
+      toolEvents,
+      error: rtPostViolation,
+    };
+  }
   if (signal?.aborted) {
     return {
       ok: false,
@@ -1359,11 +1400,32 @@ export async function runFastGridCuaLoop(
   const startedAt = Date.now();
   const remainingMs = () => Math.max(0, maxRunMs - (Date.now() - startedAt));
   const history: HttpHistoryTurn[] = [];
+  const aliasPath = options.aliasStorePath ?? DEFAULT_TARGET_ALIASES_PATH;
+  const spokenIntent = normalizeSpokenIntent(prompt, {
+    aliasStorePath: aliasPath,
+    ...(options.targetCandidatesOverride ? { candidates: options.targetCandidatesOverride } : {}),
+    autoLearnCorrections: true,
+  });
+  const effectivePrompt = spokenIntent.normalizedPrompt;
+  const postViolation = findSecretOrProtectedViolation(effectivePrompt);
+  if (postViolation) {
+    return {
+      ok: false,
+      blocked: true,
+      model,
+      assistantText: "操作已被权限闸门拦截（含受保护路径或密钥字面量）。",
+      steps,
+      usage,
+      toolEvents,
+      error: postViolation,
+    };
+  }
+  prompt = effectivePrompt;
   const isSendMessageTask = /发给|发送到|分享给|发到|发消息/i.test(prompt);
   const isWriteFileTask = /markdown|\.md|知识库|保存.*文件/i.test(prompt);
   const needsBrowserUrlSensor = /网页|链接|视频|抖音|github|标签页|知识库|浏览器/i.test(prompt);
   const requestedSend = isSendMessageTask ? extractRequestedSendTarget(prompt) : null;
-  const aliasStore = isSendMessageTask ? loadTargetAliases(options.aliasStorePath ?? DEFAULT_TARGET_ALIASES_PATH) : undefined;
+  const aliasStore = isSendMessageTask ? loadTargetAliases(aliasPath) : undefined;
   let resolvedCanonical: string | undefined;
   let verifiedTargetHint = "";
   let targetVerification: CuaTargetVerification | undefined = requestedSend

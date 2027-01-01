@@ -17,9 +17,15 @@ import {
   extractRequestedSendTarget,
   learnTargetAlias,
   loadTargetAliases,
+  phoneticSimilarity,
   resolveTargetName,
   toPhoneticKey,
 } from "../src/desktop/target-resolver.ts";
+import {
+  extractAliasCorrection,
+  normalizeSpokenIntent,
+  SPOKEN_INTENT_RULES_PROMPT,
+} from "../src/desktop/spoken-intent.ts";
 import { computeGrayDiff, type PersistentWinNativeWorker } from "../src/desktop/win-native-worker.ts";
 import type { LlmConfig } from "../src/harness/llm-config.ts";
 
@@ -1143,6 +1149,257 @@ describe("realtime-ws-cua", () => {
       assert.equal(res.targetVerification?.verified, false);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("SPOKEN_INTENT_RULES_PROMPT stays <=10 lines and encodes all 3 habits + foreground verification", () => {
+    const lines = SPOKEN_INTENT_RULES_PROMPT.split(/\r?\n/);
+    assert.ok(lines.length <= 10, `expected <=10 lines, got ${lines.length}`);
+    assert.ok(SPOKEN_INTENT_RULES_PROMPT.includes("PPT→QQ"));
+    assert.ok(SPOKEN_INTENT_RULES_PROMPT.includes("反中立→反重力"));
+    assert.ok(SPOKEN_INTENT_RULES_PROMPT.includes("口袋子→Codex"));
+    assert.ok(SPOKEN_INTENT_RULES_PROMPT.includes("零息→灵犀"));
+    assert.ok(SPOKEN_INTENT_RULES_PROMPT.includes("我讲不清楚"));
+    assert.ok(SPOKEN_INTENT_RULES_PROMPT.includes("别名表"));
+    assert.ok(SPOKEN_INTENT_RULES_PROMPT.includes("零误发"));
+  });
+
+  it("normalizeSpokenIntent repairs contextual ASR typos without corrupting unrelated terms", () => {
+    // PPT -> QQ in messaging context
+    const msgRes = normalizeSpokenIntent("帮我发给PPT里的我的手机", { activeApps: ["Chrome"] });
+    assert.ok(msgRes.normalizedPrompt.includes("QQ"), msgRes.normalizedPrompt);
+    assert.ok(msgRes.repairs.some((r) => r.from === "PPT" && r.to === "QQ" && r.source === "context_rule"));
+
+    // PPT stays PPT in non-messaging presentation context
+    const pptRes = normalizeSpokenIntent("帮我把这份PPT大纲整理一下", { activeApps: ["PowerPoint"] });
+    assert.ok(pptRes.normalizedPrompt.includes("PPT"), pptRes.normalizedPrompt);
+    assert.ok(!pptRes.normalizedPrompt.includes("QQ"));
+
+    // 反中立 -> 反重力, 口袋子 -> Codex, 零息 -> 灵犀
+    const projRes = normalizeSpokenIntent("让反中立和口袋子帮零息修好这个测试");
+    assert.ok(projRes.normalizedPrompt.includes("反重力"), projRes.normalizedPrompt);
+    assert.ok(projRes.normalizedPrompt.includes("Codex"), projRes.normalizedPrompt);
+    assert.ok(projRes.normalizedPrompt.includes("灵犀"), projRes.normalizedPrompt);
+
+    // 零息 in finance context stays untouched
+    const finRes = normalizeSpokenIntent("帮我算一下零息分期月供");
+    assert.ok(finRes.normalizedPrompt.includes("零息"), finRes.normalizedPrompt);
+
+    // Dynamic phonetic context repair against projectNames
+    const dynRes = normalizeSpokenIntent("把星河账本打开，哦不对打开星合账本", { projectNames: ["星河账本"] });
+    assert.ok(dynRes.normalizedPrompt.includes("星河账本"));
+    assert.ok(phoneticSimilarity("星河账本", "星合账本") === 1);
+  });
+
+  it("normalizeSpokenIntent strips spoken fillers while preserving quotes, URLs, constraints, and noun demonstratives", () => {
+    const noisy =
+      '嗯，那个，我讲不清楚，打开记事本，打开记事本，输入“哦不对改到四楼”，关闭（不保存），看看这个网页 https://example.com/a';
+    const res = normalizeSpokenIntent(noisy);
+    assert.ok(!res.normalizedPrompt.includes("我讲不清楚"), res.normalizedPrompt);
+    assert.ok(!res.normalizedPrompt.startsWith("嗯"), res.normalizedPrompt);
+    assert.ok(res.normalizedPrompt.includes("“哦不对改到四楼”"), res.normalizedPrompt);
+    assert.ok(res.normalizedPrompt.includes("不保存"), res.normalizedPrompt);
+    assert.ok(res.normalizedPrompt.includes("这个网页"), res.normalizedPrompt);
+    assert.ok(res.normalizedPrompt.includes("https://example.com/a"), res.normalizedPrompt);
+    assert.ok(res.strippedFillers.length >= 2);
+  });
+
+  it("extractAliasCorrection and normalizeSpokenIntent persist 1-shot alias and auto-hit next utterance", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-spoken-alias-"));
+    const aliasPath = path.join(tmpDir, "target-aliases.json");
+    try {
+      const ex = extractAliasCorrection("我说马斯02其实是指MUSE-02");
+      assert.ok(ex);
+      assert.equal(ex?.spoken, "马斯02");
+      assert.equal(ex?.canonical, "MUSE-02");
+      assert.equal(ex?.isPureCorrection, true);
+
+      const first = normalizeSpokenIntent("以后把绿泡泡当成我的手机", {
+        aliasStorePath: aliasPath,
+        autoLearnCorrections: true,
+      });
+      assert.equal(first.isPureCorrection, true);
+      assert.equal(first.learnedAlias?.canonical, "我的手机");
+
+      const store = loadTargetAliases(aliasPath);
+      assert.equal(store.entries["绿泡泡"]?.canonical, "我的手机");
+
+      const second = normalizeSpokenIntent("发给PPT里的绿泡泡", {
+        aliasStorePath: aliasPath,
+        autoLearnCorrections: false,
+      });
+      assert.ok(second.normalizedPrompt.includes("QQ"), second.normalizedPrompt);
+      assert.ok(second.normalizedPrompt.includes("我的手机"), second.normalizedPrompt);
+      assert.ok(second.repairs.some((r) => r.from === "绿泡泡" && r.to === "我的手机" && r.source === "alias_store"));
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runFastGridCuaLoop handles noisy PPT->QQ + homophone target with foreground verification (0 mis-sends)", async () => {
+    const seenPrompts: string[] = [];
+    let enterCalls = 0;
+    const replies = ['click 600 620\ntype "hello"\npress enter', 'done "sent"'];
+    let turn = 0;
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          messages?: Array<{ role: string; content: unknown }>;
+        };
+        const last = body.messages?.[body.messages.length - 1];
+        if (last && Array.isArray(last.content)) {
+          const tp = (last.content as Array<{ type?: string; text?: string }>).find((p) => p.type === "text");
+          seenPrompts.push(String(tp?.text ?? ""));
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+            usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-spoken-e2e-"));
+    const aliasPath = path.join(tmpDir, "target-aliases.json");
+    const cfg: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-spoken-e2e",
+      apiKey: "test-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    try {
+      // 1) Matching foreground QQ / 我的手机 succeeds
+      const okRes = await runFastGridCuaLoop("嗯，那个，我讲不清楚，帮我发给PPT里的我的受机", {
+        aliasStorePath: aliasPath,
+        targetCandidatesOverride: ["我的手机", "产品群"],
+        worker: makeFakeWorker({
+          async getActiveChatContext(_sig, _pref, fgOnly) {
+            if (fgOnly) return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", candidates: ["我的手机", "产品群"] };
+            return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", candidates: ["我的手机", "产品群"] };
+          },
+          async press(combo) {
+            if (combo.toLowerCase() === "enter") enterCalls += 1;
+            return { ok: true };
+          },
+        }),
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(okRes.ok, true);
+      assert.equal(okRes.targetVerification?.canonical, "我的手机");
+      assert.equal(okRes.targetVerification?.verified, true);
+      assert.equal(enterCalls, 1);
+      assert.ok(seenPrompts[0]?.includes("QQ"));
+      assert.ok(!seenPrompts[0]?.includes("我讲不清楚"));
+
+      // 2) Wrong foreground (产品群 in Feishu) blocks with 0 mis-sends
+      turn = 0;
+      enterCalls = 0;
+      const blockedReplies = ['type "hello"\npress enter', 'press enter', 'done "ok"'];
+      const server2 = http.createServer((_req, res) => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: blockedReplies[turn++] ?? 'done "ok"' } }],
+            usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+          }),
+        );
+      });
+      await new Promise<void>((r) => server2.listen(0, "127.0.0.1", r));
+      const addr2 = server2.address() as { port: number };
+      const blockedRes = await runFastGridCuaLoop("嗯，那个，我讲不清楚，帮我发给PPT里的我的受机", {
+        aliasStorePath: aliasPath,
+        targetCandidatesOverride: ["我的手机", "产品群"],
+        worker: makeFakeWorker({
+          async getActiveChatContext(_sig, _pref, fgOnly) {
+            if (fgOnly) return { ok: false, windowTitle: "飞书 - 产品群", activeChatTitle: "产品群", candidates: ["产品群"] };
+            return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", candidates: ["我的手机", "产品群"] };
+          },
+          async press(combo) {
+            if (combo.toLowerCase() === "enter") enterCalls += 1;
+            return { ok: true };
+          },
+        }),
+        llmConfig: { ...cfg, baseUrl: `http://127.0.0.1:${addr2.port}/v1` },
+        maxSteps: 6,
+      });
+      await new Promise<void>((r) => server2.close(() => r()));
+      assert.equal(blockedRes.ok, false);
+      assert.equal(blockedRes.error, "TARGET_WINDOW_NOT_FOREGROUND");
+      assert.equal(enterCalls, 0);
+      assert.equal(blockedRes.targetVerification?.verified, false);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runFastGridCuaLoop learns non-phonetic 1-shot alias inline and reuses it on next PPT->QQ call", async () => {
+    const replies = ['click 600 620\ntype "hi"\npress enter', 'done "sent"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lingxi-spoken-inline-alias-"));
+    const aliasPath = path.join(tmpDir, "target-aliases.json");
+    const cfg: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-spoken-inline",
+      apiKey: "test-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    const qqWorker = makeFakeWorker({
+      async getActiveChatContext() {
+        return { ok: true, windowTitle: "QQ", activeChatTitle: "我的手机", candidates: ["我的手机", "产品群"] };
+      },
+    });
+    try {
+      // Turn 1: inline correction teaches 绿泡泡 -> 我的手机
+      const r1 = await runFastGridCuaLoop("我说绿泡泡其实是指我的手机，帮我发给PPT里的绿泡泡", {
+        aliasStorePath: aliasPath,
+        targetCandidatesOverride: ["我的手机", "产品群"],
+        worker: qqWorker,
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(r1.ok, true);
+      assert.equal(r1.targetVerification?.canonical, "我的手机");
+      assert.equal(r1.targetVerification?.verified, true);
+
+      // Turn 2: pure reuse of 绿泡泡 hits canonical 我的手机
+      turn = 0;
+      const r2 = await runFastGridCuaLoop("发给PPT里的绿泡泡", {
+        aliasStorePath: aliasPath,
+        targetCandidatesOverride: ["我的手机", "产品群"],
+        worker: qqWorker,
+        llmConfig: cfg,
+        maxSteps: 4,
+      });
+      assert.equal(r2.ok, true);
+      assert.equal(r2.targetVerification?.canonical, "我的手机");
+      assert.equal(r2.targetVerification?.verified, true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });

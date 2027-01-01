@@ -80,6 +80,13 @@ describe("Single-hop CUA desktop loop", () => {
     assert.equal(shouldRouteToCuaLoop("记住我喜欢深色皮肤"), false);
     assert.equal(shouldRouteToCuaLoop("上海外滩有哪些著名建筑？"), false);
     assert.equal(shouldRouteToCuaLoop(""), false);
+
+    // Spoken-intent normalization before routing
+    assert.equal(shouldRouteToCuaLoop("嗯，我讲不清楚，帮我发给PPT里的我的手机"), true);
+    assert.equal(shouldRouteToCuaLoop("那个让口袋子去修复这个测试"), false);
+    assert.equal(shouldRouteToCuaLoop("让反中立帮我审查一下"), false);
+    assert.equal(shouldRouteToCuaLoop("记住把马斯02当成MUSE-02"), false);
+    assert.equal(shouldRouteToCuaLoop("帮我把这份PPT大纲整理一下"), false);
   });
 
   it("mapNormalizedToScreenCoords clamps corners, center, and window offsets", () => {

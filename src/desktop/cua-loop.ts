@@ -12,6 +12,8 @@ import {
   type CuaMacroStep,
 } from "./macro-cache.ts";
 import { isRealtimeWsLlmConfig, runFastGridCuaLoop } from "./realtime-ws-cua.ts";
+import { normalizeSpokenIntent, type SpokenIntentContext } from "./spoken-intent.ts";
+import { DEFAULT_TARGET_ALIASES_PATH } from "./target-resolver.ts";
 import { APP_NAME_ALIASES } from "./win-app-launch.ts";
 
 export interface ScreenBounds {
@@ -127,9 +129,13 @@ const ORCH_OR_MEMORY_RE =
 const DESKTOP_CUA_RE =
   /(?:qq|微信|wechat|记事本|notepad|浏览器|edge|chrome|桌面|窗口|屏幕|任务栏|开始菜单|标签页|输入框|聊天框|搜索框|按钮|弹窗|计算器|画图|设置|资源管理器|文件夹|点击|双击|右键|输入|打字|写上|写一句|写一段|发送|粘贴|复制|全选|回车|滚轮|滚动|打开|启动|关闭|关掉|切到|切换|最小化|最大化|看屏|截图|帮我点|帮我输|发消息|发一条|记录到.*知识库|保存.*markdown|存成.*markdown)/i;
 
-export function shouldRouteToCuaLoop(prompt: string): boolean {
-  const trimmed = String(prompt ?? "").trim();
-  if (!trimmed) return false;
+export function shouldRouteToCuaLoop(prompt: string, context?: SpokenIntentContext): boolean {
+  const intent = normalizeSpokenIntent(prompt, {
+    ...context,
+    autoLearnCorrections: false,
+  });
+  const trimmed = intent.normalizedPrompt.trim();
+  if (!trimmed || intent.isPureCorrection) return false;
   if (ORCH_OR_MEMORY_RE.test(trimmed)) return false;
   return DESKTOP_CUA_RE.test(trimmed);
 }
@@ -963,6 +969,14 @@ export async function runCuaDesktopLoop(
       ...(options.targetCandidatesOverride ? { targetCandidatesOverride: options.targetCandidatesOverride } : {}),
     });
   }
+  const prewarmedTitles = options.prewarmedWindows?.map((w) => w.title).filter(Boolean) ?? [];
+  const spokenIntent = normalizeSpokenIntent(prompt, {
+    aliasStorePath: options.aliasStorePath ?? DEFAULT_TARGET_ALIASES_PATH,
+    ...(prewarmedTitles.length > 0 ? { activeApps: prewarmedTitles, activeWindowTitle: prewarmedTitles[0] } : {}),
+    ...(options.targetCandidatesOverride ? { candidates: options.targetCandidatesOverride } : {}),
+    autoLearnCorrections: true,
+  });
+  prompt = spokenIntent.normalizedPrompt;
   const { gate, runner, llmConfig, signal } = options;
   const maxSteps = options.maxSteps ?? 8;
   const maxRunMs = options.maxRunMs ?? 35_000;

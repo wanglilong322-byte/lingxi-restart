@@ -6,6 +6,7 @@ import { WebSocketServer } from "ws";
 import { AgentDesktopClient } from "../desktop/agent-desktop-client.ts";
 import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
 import { runCuaDesktopLoop, shouldRouteToCuaLoop } from "../desktop/cua-loop.ts";
+import { normalizeSpokenIntent, SPOKEN_INTENT_RULES_PROMPT } from "../desktop/spoken-intent.ts";
 import { executeFastDesktopIntent, parseFastDesktopIntent } from "../desktop/fast-intent.ts";
 import { disposeDefaultJpegWorker, getDefaultJpegWorker } from "../desktop/jpeg-worker.ts";
 import { disposeDefaultWinNativeWorker } from "../desktop/win-native-worker.ts";
@@ -564,6 +565,7 @@ export async function createShellServer(
     "你是灵犀（Lingxi），极速静默桌面助手。",
     "看板外部助手（antigravity/codex）支持经 board_dispatch_preview 弹出原文预览窗由用户确认后启动（隔离 git worktree 或只读模式）；严禁谎称未经用户确认的任务已在后台运行；任务进入 review 后可调用 board_inspect_run 只读验收并汇报结果。",
     ...(resultToolNames.length > 0 ? [`扩展工具: ${resultToolNames.join(", ")}。`] : []),
+    SPOKEN_INTENT_RULES_PROMPT,
     "回复极简（≤1句），直接报结果。",
   ].join("\n");
 
@@ -1451,8 +1453,29 @@ export async function createShellServer(
         if (mode === "live") {
           const startedAt = Date.now();
           const fromVoice = body.fromVoice === true;
-          const normPrompt = promptText.trim().replace(/\s+/g, " ");
-          const fastIntent = parseFastDesktopIntent(promptText);
+          const freshWindows = speculationGate.getFreshWindows(5000);
+          const activeApps = freshWindows?.map((w) => w.title).filter(Boolean) ?? [];
+          const spokenIntent = normalizeSpokenIntent(promptText, {
+            activeApps,
+            ...(activeApps[0] ? { activeWindowTitle: activeApps[0] } : {}),
+            aliasStorePath: path.join(projectRoot, "data", "target-aliases.json"),
+            autoLearnCorrections: true,
+          });
+          const effectivePrompt = spokenIntent.normalizedPrompt;
+          if (spokenIntent.isPureCorrection && spokenIntent.learnedAlias) {
+            sendJson(res, 200, {
+              ok: true,
+              mode,
+              fastPath: true,
+              learnedAlias: spokenIntent.learnedAlias,
+              durationMs: Date.now() - startedAt,
+              assistantText: `已记住：以后说「${spokenIntent.learnedAlias.alias}」自动识别为「${spokenIntent.learnedAlias.canonical}」。`,
+              toolEvents: [],
+            });
+            return;
+          }
+          const normPrompt = effectivePrompt.trim().replace(/\s+/g, " ");
+          const fastIntent = parseFastDesktopIntent(effectivePrompt);
           if (fastIntent?.kind === "cancel") {
             const { flushed } = await flushInterruptPipeline("voice_cancel");
             sendJson(res, 200, {
@@ -1578,15 +1601,15 @@ export async function createShellServer(
               return;
             }
 
-            if (shouldRouteToCuaLoop(promptText)) {
+            if (shouldRouteToCuaLoop(effectivePrompt, { activeApps, ...(activeApps[0] ? { activeWindowTitle: activeApps[0] } : {}) })) {
               duplexSlot.setPhase("thinking", "cua_started");
               duplexSlot.bindAbortHandler(() => reqAbort.abort());
-              const specPlan = await speculationGate.consume(promptText, {
+              const specPlan = await speculationGate.consume(effectivePrompt, {
                 signal: reqAbort.signal,
                 maxAgeMs: 8000,
               });
               const prewarmedWindows = speculationGate.getFreshWindows(5000);
-              const cuaRes = await runCuaDesktopLoop(promptText, {
+              const cuaRes = await runCuaDesktopLoop(effectivePrompt, {
                 gate,
                 runner: handRouter,
                 llmConfig,
@@ -1692,7 +1715,7 @@ export async function createShellServer(
               reqAbort.abort();
               return active.abort();
             });
-            const result = await active.prompt(promptText, { signal: reqAbort.signal });
+            const result = await active.prompt(effectivePrompt, { signal: reqAbort.signal });
             duplexSlot.setPhase("idle", "prompt_finished");
             const wasAborted = Boolean(result.aborted || myEpoch !== livePromptEpoch);
             if (wasAborted) {
@@ -1728,6 +1751,10 @@ export async function createShellServer(
           return;
         }
 
+        const stubIntent = normalizeSpokenIntent(promptText, {
+          aliasStorePath: path.join(projectRoot, "data", "target-aliases.json"),
+          autoLearnCorrections: false,
+        });
         const promptHarness = await createLingxiHarness({
           gate,
           runner: handRouter,
@@ -1742,7 +1769,7 @@ export async function createShellServer(
         duplexSlot.bindAbortHandler(() => promptHarness.abort());
         try {
           const startedAt = Date.now();
-          const result = await promptHarness.prompt(promptText);
+          const result = await promptHarness.prompt(stubIntent.normalizedPrompt);
           duplexSlot.setPhase("idle", "prompt_finished");
           sendJson(res, 200, {
             ok: true,
