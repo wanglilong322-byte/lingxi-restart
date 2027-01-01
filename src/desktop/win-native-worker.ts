@@ -29,6 +29,15 @@ export interface WinOpResult {
   error?: string;
 }
 
+export interface WinChatContextResult {
+  ok: boolean;
+  app?: string;
+  windowTitle?: string;
+  activeChatTitle?: string;
+  candidates?: string[];
+  error?: string;
+}
+
 export interface WinCaptureOptions {
   maxWidth?: number;
   quality?: number;
@@ -110,6 +119,8 @@ public static class LingxiWinNative {
   [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
   [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
   [DllImport("user32.dll")] public static extern bool CloseClipboard();
   [DllImport("user32.dll")] public static extern bool EmptyClipboard();
@@ -443,6 +454,135 @@ public static class LingxiWinNative {
     return new string[] { foundTitle, foundUrl };
   }
 
+  private static bool IsChatWindowTitle(string title) {
+    string t = (title ?? "").Trim();
+    if (t.Length == 0) return false;
+    string tl = t.ToLowerInvariant();
+    return t == "QQ" || tl.Contains("qq") || tl.Contains("muse-0") || tl.Contains("灵犀·声潮") || tl.Contains("wechat") || t.Contains("微信");
+  }
+
+  private static bool IsMuseWindowTitle(string title) {
+    string tl = (title ?? "").ToLowerInvariant();
+    return tl.Contains("muse-0") || tl.Contains("灵犀·声潮");
+  }
+
+  private static string ExtractMuseChatTitle(string windowTitle) {
+    string t = (windowTitle ?? "").Trim();
+    int idx = t.IndexOf("— 聊天 —", StringComparison.Ordinal);
+    if (idx >= 0) {
+      string after = t.Substring(idx + "— 聊天 —".Length).Trim();
+      if (after.Length > 0) return after;
+    }
+    return t;
+  }
+
+  private static bool IsNoiseUiText(string s) {
+    if (string.IsNullOrEmpty(s)) return true;
+    string t = s.Trim();
+    if (t.Length == 0 || t.Length > 36) return true;
+    if (t == "QQ" || t == "搜索" || t == "多云" || t == "最小化" || t == "最大化" || t == "关闭" || t == "还原" || t == "发送") return true;
+    if (t.Contains("备份手机相册") || t.Contains("编辑个性签名") || t.Contains("选择账号登录") || t.Contains("自动登录") || t.Contains("注册账号")) return true;
+    if (t.StartsWith("昨天") || t.StartsWith("前天") || t.StartsWith("星期")) return true;
+    if (System.Text.RegularExpressions.Regex.IsMatch(t, @"^\\d{1,2}:\\d{2}$")) return true;
+    if (System.Text.RegularExpressions.Regex.IsMatch(t, @"^\\d{1,4}/\\d{1,2}/\\d{1,2}$")) return true;
+    if (System.Text.RegularExpressions.Regex.IsMatch(t, @"^\\d+\\+?$")) return true;
+    return false;
+  }
+
+  public static string[] GetActiveChatContext() {
+    string app = "";
+    string winTitle = "";
+    string activeChat = "";
+    List<string> candidates = new List<string>();
+    HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+    IntPtr targetHwnd = IntPtr.Zero;
+    IntPtr fgHwnd = GetForegroundWindow();
+    string fgTitle = GetTitle(fgHwnd);
+    if (IsChatWindowTitle(fgTitle)) {
+      targetHwnd = fgHwnd;
+      winTitle = fgTitle;
+    }
+
+    // Collect all visible/minimized MUSE chat titles as candidates too
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h)) return true;
+      string t = GetTitle(h);
+      if (t.Length == 0) return true;
+      if (IsMuseWindowTitle(t)) {
+        string mc = ExtractMuseChatTitle(t);
+        if (mc.Length > 0 && seen.Add(mc)) candidates.Add(mc);
+        if (targetHwnd == IntPtr.Zero && !IsIconic(h)) {
+          targetHwnd = h;
+          winTitle = t;
+        }
+      } else if (targetHwnd == IntPtr.Zero && !IsIconic(h) && IsChatWindowTitle(t) && !t.ToLowerInvariant().Contains("hub")) {
+        targetHwnd = h;
+        winTitle = t;
+      }
+      return true;
+    }, IntPtr.Zero);
+
+    if (targetHwnd == IntPtr.Zero) {
+      return new string[] { "", "", "", "" };
+    }
+
+    if (IsMuseWindowTitle(winTitle)) {
+      app = "MUSE";
+      activeChat = ExtractMuseChatTitle(winTitle);
+      if (activeChat.Length > 0 && seen.Add(activeChat)) candidates.Add(activeChat);
+      return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()) };
+    }
+
+    if (winTitle == "QQ" || winTitle.ToLowerInvariant().Contains("qq")) {
+      app = "QQ";
+      candidates.Clear();
+      seen.Clear();
+      try {
+        RECT rect;
+        GetWindowRect(targetHwnd, out rect);
+        int winW = Math.Max(1, rect.Right - rect.Left);
+        AutomationElement win = AutomationElement.FromHandle(targetHwnd);
+        if (win != null) {
+          AutomationElementCollection all = win.FindAll(TreeScope.Descendants, Condition.TrueCondition);
+          int limit = Math.Min(all.Count, 250);
+          for (int i = 0; i < limit; i++) {
+            AutomationElement el = all[i];
+            string nm = "";
+            try { nm = (el.Current.Name ?? "").Trim(); } catch { continue; }
+            if (nm.Length == 0) continue;
+            if (nm.Contains("选择账号登录")) {
+              return new string[] { "QQ", winTitle, "__LOGIN_REQUIRED__", "" };
+            }
+            if (IsNoiseUiText(nm)) continue;
+            System.Windows.Rect br;
+            try { br = el.Current.BoundingRectangle; } catch { continue; }
+            if (br.IsEmpty || br.Width <= 0 || br.Height <= 0) continue;
+            // Right-pane header region
+            if (activeChat.Length == 0 && br.X > rect.Left + winW * 0.28 && br.Y >= rect.Top && br.Y < rect.Top + 130 && br.Height < 70) {
+              activeChat = nm;
+              if (seen.Add(nm)) candidates.Add(nm);
+              continue;
+            }
+            // Left sidebar contact/session list
+            if (br.X >= rect.Left && br.X < rect.Left + winW * 0.35 && br.Y > rect.Top + 80 && br.Height < 80) {
+              if (seen.Add(nm)) candidates.Add(nm);
+            }
+          }
+        }
+      } catch { }
+      if (activeChat.Length > 0 && activeChat != "__LOGIN_REQUIRED__" && seen.Add(activeChat)) {
+        candidates.Insert(0, activeChat);
+      }
+      return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()) };
+    }
+
+    app = "CHAT";
+    activeChat = winTitle;
+    if (activeChat.Length > 0 && seen.Add(activeChat)) candidates.Add(activeChat);
+    return new string[] { app, winTitle, activeChat, string.Join("\\n", candidates.ToArray()) };
+  }
+
   public static string CopyActiveBrowserUrl() {
     string[] uia = GetVisibleBrowserInfo();
     if (uia[1].Length > 0) return uia[1];
@@ -695,10 +835,10 @@ const PS_HOST_SCRIPT = [
   "    [System.Reflection.Assembly]::LoadFrom($dllPath) | Out-Null",
   "  } else {",
   "    try {",
-  `      Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes -OutputAssembly $dllPath -ErrorAction Stop`,
+  `      Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes,WindowsBase -OutputAssembly $dllPath -ErrorAction Stop`,
   "      [System.Reflection.Assembly]::LoadFrom($dllPath) | Out-Null",
   "    } catch {",
-  `      Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes -ErrorAction Stop`,
+  `      Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes,WindowsBase -ErrorAction Stop`,
   "    }",
   "  }",
   "} catch {",
@@ -759,6 +899,10 @@ const PS_HOST_SCRIPT = [
   "    } elseif ($op -eq 'visible_browser_url') {",
   "      $info = [LingxiWinNative]::GetVisibleBrowserInfo()",
   "      if ($info[1].Length -gt 0) { $out = @{ ok = $true; title = $info[0]; url = $info[1] } } else { $out = @{ ok = $false; error = 'NO_VISIBLE_BROWSER' } }",
+  "    } elseif ($op -eq 'active_chat_context') {",
+  "      $ctx = [LingxiWinNative]::GetActiveChatContext()",
+  "      $cands = if ($ctx[3].Length -gt 0) { @($ctx[3] -split '\\r?\\n' | Where-Object { $_ -ne '' }) } else { @() }",
+  "      $out = @{ ok = ($ctx[0].Length -gt 0); app = $ctx[0]; windowTitle = $ctx[1]; activeChatTitle = $ctx[2]; candidates = $cands }",
   "    } elseif ($op -eq 'unlock_dpapi') {",
   "      $k = [LingxiWinNative]::UnlockDpapiFile([string]$req.path)",
   "      if ($k.Length -gt 0) { $out = @{ ok = $true; key = $k } } else { $out = @{ ok = $false; error = 'DPAPI_UNLOCK_FAILED' } }",
@@ -1020,6 +1164,21 @@ export class PersistentWinNativeWorker {
 
   async getVisibleBrowserUrl(signal?: AbortSignal): Promise<WinOpResult> {
     return (await this.sendOp({ op: "visible_browser_url" }, 4_000, signal)) as unknown as WinOpResult;
+  }
+
+  async getActiveChatContext(signal?: AbortSignal): Promise<WinChatContextResult> {
+    const res = await this.sendOp({ op: "active_chat_context" }, 4_000, signal);
+    const cands = Array.isArray(res.candidates)
+      ? res.candidates.filter((c): c is string => typeof c === "string" && c.trim().length > 0)
+      : [];
+    return {
+      ok: res.ok === true,
+      ...(typeof res.app === "string" ? { app: res.app } : {}),
+      ...(typeof res.windowTitle === "string" ? { windowTitle: res.windowTitle } : {}),
+      ...(typeof res.activeChatTitle === "string" ? { activeChatTitle: res.activeChatTitle } : {}),
+      candidates: cands,
+      ...(typeof res.error === "string" ? { error: res.error } : {}),
+    };
   }
 
   async unlockDpapiFile(dpapiPath: string): Promise<string> {

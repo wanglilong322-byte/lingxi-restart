@@ -65,6 +65,17 @@ export interface SpeculativeStep1Plan {
   usage: CuaLoopUsage;
 }
 
+export interface CuaTargetVerification {
+  rawTarget: string;
+  canonical?: string;
+  source?: string;
+  status: string;
+  activeChatTitle?: string;
+  verified: boolean;
+  candidates?: string[];
+  reason?: string;
+}
+
 export interface CuaLoopResult {
   ok: boolean;
   aborted?: boolean;
@@ -82,6 +93,7 @@ export interface CuaLoopResult {
     args: Record<string, unknown>;
     isError: boolean;
   }>;
+  targetVerification?: CuaTargetVerification;
   error?: string;
 }
 
@@ -102,6 +114,8 @@ export interface CuaLoopOptions {
   prewarmedWindows?: { data: unknown; at: number };
   allowWindowsDpapiFallback?: boolean;
   useFastGridEngine?: boolean;
+  aliasStorePath?: string;
+  targetCandidatesOverride?: string[];
   tmpDir?: string;
 }
 
@@ -945,6 +959,8 @@ export async function runCuaDesktopLoop(
       ...(options.allowWindowsDpapiFallback !== undefined
         ? { allowWindowsDpapiFallback: options.allowWindowsDpapiFallback }
         : {}),
+      ...(options.aliasStorePath ? { aliasStorePath: options.aliasStorePath } : {}),
+      ...(options.targetCandidatesOverride ? { targetCandidatesOverride: options.targetCandidatesOverride } : {}),
     });
   }
   const { gate, runner, llmConfig, signal } = options;

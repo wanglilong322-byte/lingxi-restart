@@ -12,6 +12,14 @@ import {
   runFastGridCuaLoop,
   runRealtimeWsCuaLoop,
 } from "../src/desktop/realtime-ws-cua.ts";
+import {
+  chatTitlesMatch,
+  extractRequestedSendTarget,
+  learnTargetAlias,
+  loadTargetAliases,
+  resolveTargetName,
+  toPhoneticKey,
+} from "../src/desktop/target-resolver.ts";
 import { computeGrayDiff, type PersistentWinNativeWorker } from "../src/desktop/win-native-worker.ts";
 import type { LlmConfig } from "../src/harness/llm-config.ts";
 
@@ -606,6 +614,7 @@ describe("realtime-ws-cua", () => {
       "wait 100",
       "click 640 360",
       'type "hello"',
+      "press enter",
       'done "sent new message"',
     ];
     let turn = 0;
@@ -650,7 +659,7 @@ describe("realtime-ws-cua", () => {
 
       assert.equal(res.ok, true);
       assert.equal(res.steps[1]?.error, "PREMATURE_DONE_NO_SEND");
-      assert.ok(seenPrompts.some((p) => p.includes("NOT typed or pasted the message")));
+      assert.ok(seenPrompts.some((p) => p.includes("NOT sent the message")));
       assert.ok(seenPrompts.some((p) => p.includes("scrolled enough")));
       assert.ok(seenPrompts.some((p) => p.includes("Stop waiting!")));
       assert.ok(Math.abs((seenClicks[0]?.nx ?? 0) - 500) <= 2);
@@ -888,6 +897,205 @@ describe("realtime-ws-cua", () => {
       assert.ok(elapsed < 900, `expected <900ms after clamping wait, got ${elapsed}ms`);
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("target-resolver handles exact, phonetic homophones, CN-EN mixed ASR, ambiguity, and 1-shot alias learning", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lx-alias-"));
+    const aliasPath = path.join(tmpDir, "target-aliases.json");
+    try {
+      const cands = ["我的手机", "Fjw", "灵犀·声潮（MUSE-02）", "张伟", "张维"];
+      assert.equal(resolveTargetName("我的手机", cands).status, "resolved");
+      assert.equal(resolveTargetName("MUSE-02", cands).canonical, "灵犀·声潮（MUSE-02）");
+
+      const hom1 = resolveTargetName("我的受机", cands);
+      assert.equal(hom1.status, "resolved");
+      assert.equal(hom1.canonical, "我的手机");
+      assert.equal(hom1.source, "phonetic");
+
+      const hom2 = resolveTargetName("我的手鸡", cands);
+      assert.equal(hom2.status, "resolved");
+      assert.equal(hom2.canonical, "我的手机");
+
+      const mixed1 = resolveTargetName("Mews-02", cands);
+      assert.equal(mixed1.status, "resolved");
+      assert.equal(mixed1.canonical, "灵犀·声潮（MUSE-02）");
+
+      const mixed2 = resolveTargetName("谬斯02", cands);
+      assert.equal(mixed2.status, "resolved");
+      assert.equal(mixed2.canonical, "灵犀·声潮（MUSE-02）");
+
+      const miss = resolveTargetName("木盒二号", cands);
+      assert.equal(miss.status, "not_found");
+
+      const amb = resolveTargetName("张卫", cands);
+      assert.equal(amb.status, "ambiguous");
+      assert.ok(amb.candidates.includes("张伟") && amb.candidates.includes("张维"));
+
+      // 1-shot alias correction persisted & reused
+      learnTargetAlias("木盒二号", "灵犀·声潮（MUSE-02）", { app: "MUSE", storePath: aliasPath });
+      const reloaded = loadTargetAliases(aliasPath);
+      const learned = resolveTargetName("木盒二号", cands, { aliases: reloaded });
+      assert.equal(learned.status, "resolved");
+      assert.equal(learned.source, "alias_store");
+      assert.equal(learned.canonical, "灵犀·声潮（MUSE-02）");
+
+      assert.equal(chatTitlesMatch("灵犀·声潮（MUSE-02）", "MUSE-02"), true);
+      assert.equal(chatTitlesMatch("Fjw", "我的手机"), false);
+      assert.equal(extractRequestedSendTarget('打开记事本写一句话，发给QQ里的“我的受机”。')?.rawTarget, "我的受机");
+      assert.equal(extractRequestedSendTarget("把视频分享给右边的灵犀·声潮（MUSE-02），让它总结")?.rawTarget, "灵犀·声潮（MUSE-02）");
+      assert.ok(toPhoneticKey("Mews-02").length > 0);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it("runFastGridCuaLoop fails closed on repeated PREMATURE_DONE_NO_SEND (never false ok:true)", async () => {
+    const replies = ['open_app "Notepad"', 'done "already sent"', 'done "still claiming sent"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop('打开记事本翻译后发给QQ里的“我的手机”', {
+        worker: makeFakeWorker({
+          async getActiveChatContext() {
+            return { ok: true, app: "QQ", windowTitle: "QQ", activeChatTitle: "我的手机", candidates: ["我的手机", "Fjw"] };
+          },
+        }),
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-no-false-green",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        maxSteps: 6,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.error, "PREMATURE_DONE_NO_SEND");
+      assert.equal(res.circuitBroken, true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("verify_stage blocks Enter send on TARGET_TITLE_MISMATCH with 0 mis-sends", async () => {
+    let enterCalls = 0;
+    const replies = ['type "hello"\npress enter', 'press enter', 'done "done"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop('把这句话发给QQ里的“我的手机”', {
+        worker: makeFakeWorker({
+          async getActiveChatContext() {
+            return { ok: true, app: "QQ", windowTitle: "QQ", activeChatTitle: "Fjw", candidates: ["Fjw", "我的手机"] };
+          },
+          async press(combo) {
+            if (combo.toLowerCase() === "enter") enterCalls += 1;
+            return { ok: true };
+          },
+        }),
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-mismatch",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        maxSteps: 6,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.error, "TARGET_TITLE_MISMATCH");
+      assert.equal(enterCalls, 0);
+      assert.equal(res.targetVerification?.verified, false);
+      assert.equal(res.targetVerification?.canonical, "我的手机");
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("end-to-end alias learning: unlearned garble fails closed -> learn 1x -> same garble sends to canonical", async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "lx-alias-e2e-"));
+    const aliasPath = path.join(tmpDir, "target-aliases.json");
+    let enterCalls = 0;
+    const replies = ['click 800 520\ntype "hi"\npress enter', 'done "sent"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const worker = makeFakeWorker({
+      async getActiveChatContext() {
+        return {
+          ok: true,
+          app: "MUSE",
+          windowTitle: "LINGXI // MUSE-02 [AI-INTEL] — 聊天 — 灵犀·声潮（MUSE-02）",
+          activeChatTitle: "灵犀·声潮（MUSE-02）",
+          candidates: ["灵犀·声潮（MUSE-02）", "Fjw"],
+        };
+      },
+      async press(combo) {
+        if (combo.toLowerCase() === "enter") enterCalls += 1;
+        return { ok: true };
+      },
+    });
+    const cfg: LlmConfig = {
+      provider: "openai-compatible",
+      api: "openai-completions",
+      baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+      model: "mock-alias-e2e",
+      apiKey: "test-key",
+      thinkingLevel: "off",
+      source: "env",
+    };
+    const prompt = "把这段话发给“木盒二号”。";
+    try {
+      const r1 = await runFastGridCuaLoop(prompt, { worker, llmConfig: cfg, aliasStorePath: aliasPath, maxSteps: 4 });
+      assert.equal(r1.ok, false);
+      assert.equal(r1.error, "TARGET_NOT_FOUND");
+      assert.equal(enterCalls, 0);
+
+      learnTargetAlias("木盒二号", "灵犀·声潮（MUSE-02）", { app: "MUSE", storePath: aliasPath });
+
+      const r2 = await runFastGridCuaLoop(prompt, { worker, llmConfig: cfg, aliasStorePath: aliasPath, maxSteps: 4 });
+      assert.equal(r2.ok, true);
+      assert.equal(enterCalls, 1);
+      assert.equal(r2.targetVerification?.source, "alias_store");
+      assert.equal(r2.targetVerification?.canonical, "灵犀·声潮（MUSE-02）");
+      assert.equal(r2.targetVerification?.verified, true);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
 });
