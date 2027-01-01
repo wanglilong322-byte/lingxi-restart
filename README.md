@@ -80,10 +80,15 @@ npm run e2e:shell
 - `desktop/`：原生 Electron 灵动岛桌面壳（`main.cjs`、`preload.cjs`、`lingxi-island.ico`、`hotkey-guard.cjs`、`takeover-guard.cjs`、`win-mouse-hook.cjs`）
 - `src/orchestrator/`：多代理适配器、健康检查探测、看板存储、派单草案与 `git worktree` 隔离执行
 - `src/gate/`：硬权限闸门（`HardPermissionGate`）
-- `src/desktop/`：`agent-desktop` 统一执行封装、单跳真实像素 CUA（`cua-loop.ts`）、原生 Realtime WS 控屏（`realtime-ws-cua.ts`、`win-native-worker.ts`）、L1/L2 静默预判（`speculation-gate.ts`）、内存 JPEG+刻度 Worker（`jpeg-worker.ts`）与宏重放缓存（`macro-cache.ts`）
+- `src/desktop/`：`agent-desktop` 统一执行封装、单跳真实像素 CUA（`cua-loop.ts`）、原生 Realtime WS / HTTP 网格控屏（`realtime-ws-cua.ts`、`win-native-worker.ts`）、口语意图规范化（`spoken-intent.ts`）、音近与别名目标解析（`target-resolver.ts`）、聊天输入框相对窗口比例锚点（`chat-input-anchor.ts`）、L1/L2 静默预判（`speculation-gate.ts`）、内存 JPEG+刻度 Worker（`jpeg-worker.ts`）与宏重放缓存（`macro-cache.ts`）
 - `src/shell/`：本地预览壳 HTTP / SSE 服务（默认端口 `18765`）
 - `tests/`：上述 10 套自动化测试
 - `docs/`：索引、立项摘要与本地记录
+
+## 已知待办（Backlog）
+
+- **`A3` 偶发提前 `done`**：`deepseek-flash` 偶发在 `open_app "Notepad"` / `press alt+f4` 同回合提前输出 `done`，触发 `PREMATURE_DONE_NO_SEND` fail-closed 拦截（零误发、零重发）；后续可在发消息类任务未执行 `send_chat` 前忽略尾随 `done`。
+- **中转视觉模型偶发单步 `~10s` RTT 抖动**：如 `A2` Step 1 单次请求 `10.05s`，影响 `step_avg <= 2s` 稳定性（后续可结合更低 RTT 端点或分步超时策略优化）。
 
 ## 致谢与许可证
 
