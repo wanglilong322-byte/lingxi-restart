@@ -11,6 +11,7 @@ import {
   type CuaMacroEntry,
   type CuaMacroStep,
 } from "./macro-cache.ts";
+import { isRealtimeWsLlmConfig, runRealtimeWsCuaLoop } from "./realtime-ws-cua.ts";
 import { APP_NAME_ALIASES } from "./win-app-launch.ts";
 
 export interface ScreenBounds {
@@ -96,6 +97,7 @@ export interface CuaLoopOptions {
   macroCache?: CuaMacroCache;
   speculativeStep1?: SpeculativeStep1Plan;
   prewarmedWindows?: { data: unknown; at: number };
+  allowWindowsDpapiFallback?: boolean;
   tmpDir?: string;
 }
 
@@ -105,7 +107,7 @@ const ORCH_OR_MEMORY_RE =
   /(?:codex|antigravity|agy|dsh|看板|派单|派给|交给|分配给|验收|审查|任务列表|查看任务|创建任务|更新任务|记住我|偏好|习惯)/i;
 
 const DESKTOP_CUA_RE =
-  /(?:qq|微信|wechat|记事本|notepad|浏览器|edge|chrome|桌面|窗口|屏幕|任务栏|开始菜单|标签页|输入框|聊天框|搜索框|按钮|弹窗|计算器|画图|设置|资源管理器|文件夹|点击|双击|右键|输入|打字|写上|写一句|写一段|发送|粘贴|复制|全选|回车|滚轮|滚动|打开|启动|关闭|关掉|切到|切换|最小化|最大化|看屏|截图|帮我点|帮我输|发消息|发一条)/i;
+  /(?:qq|微信|wechat|记事本|notepad|浏览器|edge|chrome|桌面|窗口|屏幕|任务栏|开始菜单|标签页|输入框|聊天框|搜索框|按钮|弹窗|计算器|画图|设置|资源管理器|文件夹|点击|双击|右键|输入|打字|写上|写一句|写一段|发送|粘贴|复制|全选|回车|滚轮|滚动|打开|启动|关闭|关掉|切到|切换|最小化|最大化|看屏|截图|帮我点|帮我输|发消息|发一条|记录到.*知识库|保存.*markdown|存成.*markdown)/i;
 
 export function shouldRouteToCuaLoop(prompt: string): boolean {
   const trimmed = String(prompt ?? "").trim();
@@ -732,6 +734,12 @@ export function buildCuaStepPrompt(
   ].join("\n");
 }
 
+function isTruncatedFinishReason(reason?: string): boolean {
+  if (!reason) return false;
+  const norm = reason.trim().toLowerCase();
+  return norm === "length" || norm === "max_tokens";
+}
+
 export async function callCuaVisionModel(
   llmConfig: LlmConfig,
   imgMime: "image/jpeg" | "image/png",
@@ -766,7 +774,7 @@ export async function callCuaVisionModel(
       signal: fetchSig,
       body: JSON.stringify({
         model,
-        max_tokens: 1024,
+        max_tokens: 4096,
         temperature: 0.1,
         messages: [
           {
@@ -800,7 +808,7 @@ export async function callCuaVisionModel(
             ],
           },
         ],
-        generationConfig: { temperature: 0.1, maxOutputTokens: 1024 },
+        generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },
       }),
     });
   } else {
@@ -845,33 +853,52 @@ export async function callCuaVisionModel(
   if (llmConfig.api === "anthropic-messages") {
     const data = (await res.json()) as {
       content?: Array<{ type?: string; text?: string }>;
+      stop_reason?: string | null;
       usage?: { input_tokens?: number; output_tokens?: number };
     };
     const content = (data.content ?? [])
       .filter((b) => b && typeof b === "object" && (b.type === "text" || typeof b.text === "string"))
       .map((b) => String(b.text ?? ""))
       .join("");
+    const finishReason = typeof data.stop_reason === "string" ? data.stop_reason : undefined;
     const input = Number(data.usage?.input_tokens ?? 0);
     const output = Number(data.usage?.output_tokens ?? 0);
-    return { content, input, output, total: input + output };
+    return {
+      content,
+      input,
+      output,
+      total: input + output,
+      ...(finishReason ? { finishReason } : {}),
+    };
   }
 
   if (llmConfig.api === "google-generative-ai") {
     const data = (await res.json()) as {
-      candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+      candidates?: Array<{
+        finishReason?: string | null;
+        content?: { parts?: Array<{ text?: string }> };
+      }>;
       usageMetadata?: {
         promptTokenCount?: number;
         candidatesTokenCount?: number;
         totalTokenCount?: number;
       };
     };
-    const content = (data.candidates?.[0]?.content?.parts ?? [])
+    const candidate = data.candidates?.[0];
+    const content = (candidate?.content?.parts ?? [])
       .map((p) => String(p?.text ?? ""))
       .join("");
+    const finishReason = typeof candidate?.finishReason === "string" ? candidate.finishReason : undefined;
     const input = Number(data.usageMetadata?.promptTokenCount ?? 0);
     const output = Number(data.usageMetadata?.candidatesTokenCount ?? 0);
     const total = Number(data.usageMetadata?.totalTokenCount ?? input + output);
-    return { content, input, output, total };
+    return {
+      content,
+      input,
+      output,
+      total,
+      ...(finishReason ? { finishReason } : {}),
+    };
   }
 
   const data = (await res.json()) as {
@@ -905,6 +932,17 @@ export async function runCuaDesktopLoop(
   prompt: string,
   options: CuaLoopOptions,
 ): Promise<CuaLoopResult> {
+  if (isRealtimeWsLlmConfig(options.llmConfig)) {
+    return runRealtimeWsCuaLoop(prompt, {
+      llmConfig: options.llmConfig,
+      ...(options.signal ? { signal: options.signal } : {}),
+      maxSteps: options.maxSteps ?? 16,
+      maxRunMs: options.maxRunMs ?? 75_000,
+      ...(options.allowWindowsDpapiFallback !== undefined
+        ? { allowWindowsDpapiFallback: options.allowWindowsDpapiFallback }
+        : {}),
+    });
+  }
   const { gate, runner, llmConfig, signal } = options;
   const maxSteps = options.maxSteps ?? 8;
   const maxRunMs = options.maxRunMs ?? 35_000;
@@ -1358,14 +1396,15 @@ export async function runCuaDesktopLoop(
       ...(vlmReasoningTokens ? { reasoningTokens: vlmReasoningTokens } : {}),
     };
     if (!parsed || !action) {
-      const parseErr = vlmFinishReason === "length" ? "VLM_TRUNCATED_LENGTH" : "INVALID_JSON";
+      const truncated = isTruncatedFinishReason(vlmFinishReason);
+      const parseErr = truncated ? "VLM_TRUNCATED_LENGTH" : "INVALID_JSON";
       steps.push({ step: stepIdx, action: "parse", ok: false, error: parseErr, vlmMs, actionMs: 0, ...vlmMeta });
       consecutiveErrors += 1;
       if (consecutiveErrors >= 2) {
         return {
           ok: false,
           model,
-          assistantText: vlmFinishReason === "length" ? "视觉模型输出被截断，已停止。" : "模型返回格式异常，已停止。",
+          assistantText: truncated ? "视觉模型输出被截断，已停止。" : "模型返回格式异常，已停止。",
           steps,
           usage,
           toolEvents,

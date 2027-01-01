@@ -8,6 +8,7 @@ import { DesktopHandRouter, type DesktopRunner } from "../desktop/contract.ts";
 import { runCuaDesktopLoop, shouldRouteToCuaLoop } from "../desktop/cua-loop.ts";
 import { executeFastDesktopIntent, parseFastDesktopIntent } from "../desktop/fast-intent.ts";
 import { disposeDefaultJpegWorker, getDefaultJpegWorker } from "../desktop/jpeg-worker.ts";
+import { disposeDefaultWinNativeWorker } from "../desktop/win-native-worker.ts";
 import { CuaMacroCache } from "../desktop/macro-cache.ts";
 import { SpeculationGate } from "../desktop/speculation-gate.ts";
 import { LocalSenseVoiceEngine } from "../duplex/local-asr.ts";
@@ -208,7 +209,7 @@ function saveDesktopControl(prefsPath: string, enabled: boolean): void {
   );
 }
 
-const VALID_PROTOCOLS: ReadonlySet<string> = new Set(["openai", "anthropic", "gemini"]);
+const VALID_PROTOCOLS: ReadonlySet<string> = new Set(["openai", "anthropic", "gemini", "qwen-realtime"]);
 
 function isLocalhostHost(urlString: string): boolean {
   try {
@@ -1870,6 +1871,7 @@ export async function createShellServer(
       speculationGate.cancel("server_shutdown");
       await disposeWarmLiveHarness();
       disposeDefaultJpegWorker();
+      disposeDefaultWinNativeWorker();
       await primaryHarness.dispose();
       await (primaryRunner as { dispose?: () => Promise<void> | void }).dispose?.();
       await new Promise<void>((resolve) => server.close(() => resolve()));

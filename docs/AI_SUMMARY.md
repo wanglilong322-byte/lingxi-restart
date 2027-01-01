@@ -9,7 +9,7 @@
 
 ## 2. 当前基线（2027-01-01）
 - **在线服务**：`http://127.0.0.1:18765/`（`node src/shell/start.ts`）+ 原生 Electron 灵动岛（`node scripts/desktop.ts`，含 `subtitleWindow` 与托盘图标）。
-- **远端同步**：`origin/main` 已同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先至 **`main@7620c3f`**，覆盖多代理实连、完成回执、原生 Electron 灵动岛、静默气泡、7×24 常驻 VAD、A/B/C 强化、L1/L2 预判、真实像素 CUA 与 `deepseek-flash` 修复（**未 `git push`**）。
+- **远端同步**：`origin/main` 已同步至 **`5fc0e1b`**（不含密钥与个人对话归档）；本地领先于 `origin/main`（本次收口合入原生 Realtime WS 控屏、`cua-loop.ts` 多协议 `4096`/截断检测、`island.js` `fetch-models` 错误透传与文档对齐，**未 `git push`**）；完整会话备份见 `data/backups/2027-01-01-eval-handover/`（仅本地，已 gitignore）。
 - **核心底座**：Agent 运行时（MIT）+ `agent-desktop` v1.4.1（Apache-2.0，`data/agent-desktop-home`）+ **双通道模型设置**（通道 1：本机 Magpie 号池 `127.0.0.1:3425`；通道 2：指定 API 三标准协议 OpenAI / Anthropic / Gemini，当前启用 `custom / deepseek-flash @ https://www.juapi.net/v1`，Key 仅存 `data/llm-prefs.json`）+ 离线语音 `SenseVoice-Small (int8) + Silero VAD`（`models/` 不入库）+ Electron `45.8.3`（仅 `devDependencies`）。
 
 ## 3. 已完成进度（详见 `CHARTER.md` 划横线清单）
@@ -36,7 +36,7 @@
   - `pi-desktop-extension.ts` / `pi-session.ts`：新增 **`RunLoopGuard`**（`maxToolCalls: 8`、`maxRunMs: 35s`、同应用 `launch` ≥3 次与同坐标 `mouse-click` ≥3 次熔断）。
   - `agent-desktop-client.ts` / `fast-intent.ts`：修复 `focus-window` 对已聚焦非最小化窗口误报 `NOT_DELIVERED`；快通道支持「把 QQ 打开 / 帮我把 QQ 打开一下 / 把记事本关掉」；移除废弃云端脚本 `scripts/e2e-realtime.ts` 与死代码。
 - ~~A/B/C 工程强化（`d930e5a` → `479a41b` → Stage C）~~：
-  - **阶段 A（不变量与属性测试）**：根治 `I1–I5`/`I7`/`I9` 共 7 处真实反例（`maxRunMs` 硬截止、`PROTECTED_PATH_PATTERNS` + 全局斜杠折叠 + `visionModel` 校验、`canonicalizeKeyCombo`、`type(x,y)` 点击熔断、`mapNormalizedToScreenCoords` 有界钳制、`normalizeProtocolBaseUrl` 多尾斜杠幂等、VAD `flush()` 配平），新增零依赖 `tests/properties.test.ts`（`P1–P15`）与 `docs/INVARIANTS.md`。
+  - **阶段 A（不变量与属性测试）**：根治 `I1–I5`/`I7`/`I9` 共 7 处真实反例（`maxRunMs` 硬截止、`PROTECTED_PATH_PATTERNS` + 全局斜杠折叠 + `visionModel` 校验、`canonicalizeKeyCombo`、`type(x,y)` 点击熔断、`mapNormalizedToScreenCoords` 有界钳制、`normalizeProtocolBaseUrl` 多尾斜杠幂等、VAD `flush()` 配平），新增零依赖 `tests/properties.test.ts`（`P1–P18`）与 `docs/INVARIANTS.md`。
   - **阶段 B（提速三件套）**：新增常驻内存 JPEG+红十字 Worker（`src/desktop/jpeg-worker.ts`，真机 `168ms → 10ms`，**17.4×**）、活动窗口精准截屏（含 DWM 边框校正）、以及 0-VLM 宏重放缓存（`src/desktop/macro-cache.ts`，支持 `{{TEXT_0}}` 槽位与窗口挪位自适应）。
   - **阶段 C（深度瘦身）**：移除停用的云端 `src/duplex/realtime-bridge.ts`、`tests/realtime-duplex.test.ts`、`/api/duplex/ws`、`REALTIME_TOOLS` 与 `bridge.js`/`bridge.css` 旧云端双工残余，全量回归零功能损失。
 - ~~真实像素 CUA + 硬件级接管 + L1/L2 预判与推理模型防截断（`595cade` → `7620c3f`）~~：
@@ -44,6 +44,11 @@
   - `src/desktop/speculation-gate.ts` + `server.ts`：关麦统一冲刷（取消任务/预判/待确认弹窗）；L1 静默预热（0 Token）+ L2 只读提前预判。
   - `src/desktop/cua-loop.ts` + `jpeg-worker.ts`：切换真实图像像素坐标 + `100px` 刻度线 + `locate` 先行；执行期锁定环境语音防误抢；OpenAI 视觉 `max_tokens` 提至 `4096`（防推理链截断 `VLM_TRUNCATED_LENGTH`），跨窗口切换自动刷新并清旧红十字，补齐 `cua:summary` 审计；设置页改为可点击模型标签（`ca615a3`）。
   - **实机 MP4 验收**：`deepseek-flash` 热/冷启动 QQ 双轮实测均在录屏中真实发出「这是一段测试」蓝气泡（热启动 `25.8s` 4 步 `ok: true`；冷启动 `29.0s` 第 8 步刚点发送触达 `maxSteps: 8`）。
+- ~~原生 Realtime WS 控屏与收口修复~~：
+  - 新增纯 TS `src/desktop/realtime-ws-cua.ts` 与 `src/desktop/win-native-worker.ts`（零 Python / 零新 npm 依赖；`copy_active_url` 精确读链、`Shift+Enter` 换行、视频免疫连点守卫、DashScope 顶层 `{code, message}` 错误透传、零操作 `cmd_count === 0` 防假完成）。
+  - `src/desktop/cua-loop.ts`：Anthropic / Gemini 分支 `max_tokens` / `maxOutputTokens` 对齐 OpenAI 提至 `4096`，补齐 `stop_reason` / `finishReason` 截断检测（`VLM_TRUNCATED_LENGTH`）。
+  - `ui/public/island.js`：`/api/llm/fetch-models` 先判 `!res.ok || data.ok === false` 并透出真实错误原因；`run_src_cua.ts` 增加 `MUSE-02` 非黑屏前置校验与 `cmd_count` 统计。
+  - **验证与状态**：10 套单测全绿（含 `test:realtime-cua` 与 `P1–P18`）；实机复测 `B2–C3` 当前受外部 DashScope 账户 `Arrearage` 欠费阻塞，待恢复或切换 Key 后继续。
 
 ## 4. 下一阶段待办
 1. **宏缓存与冷启动微调**：宏模板去标点归一化、去重连续 `launch`、冷启动场景适当放宽 `maxSteps`。
@@ -58,4 +63,4 @@
 - **`agy.exe` 参数顺序**：`-p` 必须紧跟 prompt，且 `--mode plan` 时不要传 `--disable-slash-commands`。
 - **`AGENT_DESKTOP_HOME` 隐私校验**：宿主 `~/.agent-desktop` 含外部沙箱 ACL，本项目统一使用私有 ACL 的 `data/agent-desktop-home`（清理数据时切勿删除）。
 - **Node 24 断连取消监听**：`req.on("close")` 在读完 JSON 请求体后即触发，真实客户端中止必须监听 **`res.on("close")`**。
-- **常用验证命令**：9 套单测 `test:props` | `test:gate` | `test:desktop` | `test:cua` | `test:asr` | `test:slots` | `test:orchestrator` | `test:ui-invariants` | `test:prompt-loop`；端到端 `npm run e2e:shell` | 原生壳 `npm run desktop` | 入口 `START_HERE.md` | 索引 `docs/INDEX.md` | 致谢 `THIRD_PARTY_NOTICES.md`
+- **常用验证命令**：10 套单测 `test:props` | `test:gate` | `test:desktop` | `test:cua` | `test:realtime-cua` | `test:asr` | `test:slots` | `test:orchestrator` | `test:ui-invariants` | `test:prompt-loop`；端到端 `npm run e2e:shell` | 原生壳 `npm run desktop` | 入口 `START_HERE.md` | 索引 `docs/INDEX.md` | 致谢 `THIRD_PARTY_NOTICES.md`

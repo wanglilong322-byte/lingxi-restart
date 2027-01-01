@@ -1,6 +1,6 @@
 # 灵犀（Lingxi）隐式不变量与形式化证明清单
 
-> 本文档记录灵犀核心安全、时间界、坐标映射、音频状态机与热键防抖的 9 条不变量（`I1–I9`），包括修复前挖出的 **6 个真实反例**、根治方案、证明思路，以及与 `tests/properties.test.ts`（`P1–P12`，确定性随机种子 PBT）的对应关系。
+> 本文档记录灵犀核心安全、时间界、坐标映射、音频状态机与热键防抖的 9 条不变量（`I1–I9`），包括修复前挖出的 **6 个真实反例**、根治方案、证明思路，以及与 `tests/properties.test.ts`（`P1–P18`，确定性随机种子 PBT）的对应关系。
 
 ## 汇总表
 
@@ -62,7 +62,7 @@
 
 ---
 
-## 历史 12 类 Bug → 属性测试映射（`tests/properties.test.ts`）
+## 历史 18 类 Bug / 契约 → 属性测试映射（`tests/properties.test.ts`）
 
 | 测试 | 覆盖的历史 Bug / 不变量 | 随机规模 |
 | :--- | :--- | :---: |
@@ -78,3 +78,9 @@
 | `P10` | `maskApiKey` 泄露明文 (`I6`) | 500 |
 | `P11` | `flush()` 漏发 `speech_stopped` (`I9`) | 300 |
 | `P12` | 全局快捷键 350ms 防抖窗抖动连击 | 400 |
+| `P13` | `computeWindowCaptureBounds` DWM 边框归一化与有限正界（Stage B） | PBT |
+| `P14` | `buildPromptTemplate` / `matchPromptTemplate` 正则元字符往返安全（Stage B） | PBT |
+| `P15` | `CuaMacroCache.record` 拒绝持久化密钥、红线路径、危险键与非法坐标（Stage B） | PBT |
+| `P16` | 鼠标接管守卫忽略 AI 宽限期移动与微抖，物理移动 `≥ 48px` 单次触发 | PBT |
+| `P17` | `SpeculationGate` 仅执行只读、零密钥泄露且不命中不匹配提示词 | PBT async |
+| `P18` | `WH_MOUSE_LL` `reportPhysicalHumanMove` 忽略 AI 跳转/微抖，物理移动 `≥ 48px` 即时触发 | PBT |

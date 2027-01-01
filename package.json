@@ -6,6 +6,7 @@
     "test:gate": "node --test tests/hard-gate.test.ts",
     "test:desktop": "node --test tests/desktop-coverage.test.ts",
     "test:cua": "node --test tests/cua-loop.test.ts",
+    "test:realtime-cua": "node --test tests/realtime-ws-cua.test.ts",
     "test:asr": "node --test tests/local-asr.test.ts",
     "test:slots": "node --test tests/slots.test.ts",
     "test:orchestrator": "node --test tests/orchestrator.test.ts",

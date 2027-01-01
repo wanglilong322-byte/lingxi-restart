@@ -1,0 +1,962 @@
+import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+export interface WinForegroundInfo {
+  hwnd: number;
+  title: string;
+}
+
+export interface WinCaptureResult {
+  ok: boolean;
+  jpegBase64?: string;
+  width?: number;
+  height?: number;
+  quality?: number;
+  grayBase64?: string;
+  foreground?: WinForegroundInfo;
+  error?: string;
+}
+
+export interface WinOpResult {
+  ok: boolean;
+  title?: string;
+  url?: string;
+  key?: string;
+  foreground?: WinForegroundInfo;
+  error?: string;
+}
+
+export interface WinCaptureOptions {
+  maxWidth?: number;
+  quality?: number;
+  maxBytes?: number;
+  crosshair?: { nx: number; ny: number } | null;
+  grid?: boolean;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}
+
+interface PendingReq {
+  payload: string;
+  timeoutMs: number;
+  signal?: AbortSignal;
+  resolve: (obj: Record<string, unknown>) => void;
+}
+
+const CSHARP_BRIDGE_CODE = `
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Threading;
+
+public static class LingxiWinNative {
+  [StructLayout(LayoutKind.Sequential)]
+  public struct INPUT {
+    public uint type;
+    public InputUnion U;
+  }
+
+  [StructLayout(LayoutKind.Explicit)]
+  public struct InputUnion {
+    [FieldOffset(0)] public MOUSEINPUT mi;
+    [FieldOffset(0)] public KEYBDINPUT ki;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct MOUSEINPUT {
+    public int dx;
+    public int dy;
+    public int mouseData;
+    public uint dwFlags;
+    public uint time;
+    public UIntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct KEYBDINPUT {
+    public ushort wVk;
+    public ushort wScan;
+    public uint dwFlags;
+    public uint time;
+    public UIntPtr dwExtraInfo;
+  }
+
+  [StructLayout(LayoutKind.Sequential)]
+  public struct DATA_BLOB {
+    public int cbData;
+    public IntPtr pbData;
+  }
+
+  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+
+  [DllImport("user32.dll")] public static extern bool SetProcessDpiAwarenessContext(IntPtr value);
+  [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
+  [DllImport("user32.dll")] public static extern uint SendInput(uint nInputs, INPUT[] pInputs, int cbSize);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextLengthW(IntPtr hWnd);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetWindowTextW(IntPtr hWnd, StringBuilder lpString, int nMaxCount);
+  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc lpEnumFunc, IntPtr lParam);
+  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
+  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool OpenClipboard(IntPtr hWndNewOwner);
+  [DllImport("user32.dll")] public static extern bool CloseClipboard();
+  [DllImport("user32.dll")] public static extern bool EmptyClipboard();
+  [DllImport("user32.dll")] public static extern IntPtr GetClipboardData(uint uFormat);
+  [DllImport("user32.dll")] public static extern IntPtr SetClipboardData(uint uFormat, IntPtr hMem);
+  [DllImport("kernel32.dll")] public static extern IntPtr GlobalAlloc(uint uFlags, UIntPtr dwBytes);
+  [DllImport("kernel32.dll")] public static extern IntPtr GlobalLock(IntPtr hMem);
+  [DllImport("kernel32.dll")] public static extern bool GlobalUnlock(IntPtr hMem);
+  [DllImport("kernel32.dll")] public static extern IntPtr LocalFree(IntPtr hMem);
+  [DllImport("crypt32.dll", SetLastError = true)]
+  public static extern bool CryptUnprotectData(ref DATA_BLOB pDataIn, IntPtr ppszDataDescr, IntPtr pOptionalEntropy, IntPtr pvReserved, IntPtr pPromptStruct, uint dwFlags, ref DATA_BLOB pDataOut);
+
+  private const uint INPUT_MOUSE = 0;
+  private const uint INPUT_KEYBOARD = 1;
+  private const uint MOUSEEVENTF_MOVE = 0x0001;
+  private const uint MOUSEEVENTF_LEFTDOWN = 0x0002;
+  private const uint MOUSEEVENTF_LEFTUP = 0x0004;
+  private const uint MOUSEEVENTF_RIGHTDOWN = 0x0008;
+  private const uint MOUSEEVENTF_RIGHTUP = 0x0010;
+  private const uint MOUSEEVENTF_MIDDLEDOWN = 0x0020;
+  private const uint MOUSEEVENTF_MIDDLEUP = 0x0040;
+  private const uint MOUSEEVENTF_WHEEL = 0x0800;
+  private const uint MOUSEEVENTF_VIRTUALDESK = 0x4000;
+  private const uint MOUSEEVENTF_ABSOLUTE = 0x8000;
+  private const uint KEYEVENTF_KEYUP = 0x0002;
+  private const uint KEYEVENTF_UNICODE = 0x0004;
+  private const uint CF_UNICODETEXT = 13;
+  private const uint GMEM_MOVEABLE = 0x0002;
+
+  private static bool _dpiInit = false;
+
+  public static void EnsureDpi() {
+    if (_dpiInit) return;
+    _dpiInit = true;
+    try { SetProcessDpiAwarenessContext(new IntPtr(-4)); } catch { }
+  }
+
+  public static string GetTitle(IntPtr hWnd) {
+    if (hWnd == IntPtr.Zero) return "";
+    int len = GetWindowTextLengthW(hWnd);
+    if (len <= 0) return "";
+    StringBuilder sb = new StringBuilder(len + 2);
+    GetWindowTextW(hWnd, sb, len + 2);
+    return sb.ToString().Trim();
+  }
+
+  public static long GetForegroundHwnd() {
+    return GetForegroundWindow().ToInt64();
+  }
+
+  public static string GetForegroundTitle() {
+    return GetTitle(GetForegroundWindow());
+  }
+
+  private static INPUT MouseInput(uint flags, int dx, int dy, int mouseData) {
+    INPUT inp = new INPUT();
+    inp.type = INPUT_MOUSE;
+    inp.U.mi.dx = dx;
+    inp.U.mi.dy = dy;
+    inp.U.mi.mouseData = mouseData;
+    inp.U.mi.dwFlags = flags;
+    inp.U.mi.dwExtraInfo = UIntPtr.Zero;
+    return inp;
+  }
+
+  private static INPUT VkInput(ushort vk, bool up) {
+    INPUT inp = new INPUT();
+    inp.type = INPUT_KEYBOARD;
+    inp.U.ki.wVk = vk;
+    inp.U.ki.wScan = 0;
+    inp.U.ki.dwFlags = up ? KEYEVENTF_KEYUP : 0;
+    inp.U.ki.dwExtraInfo = UIntPtr.Zero;
+    return inp;
+  }
+
+  private static void SendList(List<INPUT> list) {
+    if (list.Count == 0) return;
+    int sz = Marshal.SizeOf(typeof(INPUT));
+    SendInput((uint)list.Count, list.ToArray(), sz);
+  }
+
+  private static void MoveNorm(double nx, double ny) {
+    EnsureDpi();
+    double cx = Math.Max(0.0, Math.Min(1000.0, nx)) / 1000.0;
+    double cy = Math.Max(0.0, Math.Min(1000.0, ny)) / 1000.0;
+    int pw = Math.Max(1, GetSystemMetrics(0));
+    int ph = Math.Max(1, GetSystemMetrics(1));
+    int vx = GetSystemMetrics(76);
+    int vy = GetSystemMetrics(77);
+    int vw = Math.Max(1, GetSystemMetrics(78));
+    int vh = Math.Max(1, GetSystemMetrics(79));
+    int px = (int)Math.Round(cx * (pw - 1));
+    int py = (int)Math.Round(cy * (ph - 1));
+    int ax = (int)Math.Round((px - vx) * 65535.0 / Math.Max(1, vw - 1));
+    int ay = (int)Math.Round((py - vy) * 65535.0 / Math.Max(1, vh - 1));
+    ax = Math.Max(0, Math.Min(65535, ax));
+    ay = Math.Max(0, Math.Min(65535, ay));
+    List<INPUT> list = new List<INPUT>();
+    list.Add(MouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, ax, ay, 0));
+    SendList(list);
+  }
+
+  public static void ClickNorm(double nx, double ny, string button, int count) {
+    MoveNorm(nx, ny);
+    Thread.Sleep(12);
+    uint df = MOUSEEVENTF_LEFTDOWN;
+    uint uf = MOUSEEVENTF_LEFTUP;
+    string b = (button ?? "left").ToLowerInvariant();
+    if (b == "right") { df = MOUSEEVENTF_RIGHTDOWN; uf = MOUSEEVENTF_RIGHTUP; }
+    else if (b == "middle") { df = MOUSEEVENTF_MIDDLEDOWN; uf = MOUSEEVENTF_MIDDLEUP; }
+    for (int i = 0; i < Math.Max(1, count); i++) {
+      List<INPUT> list = new List<INPUT>();
+      list.Add(MouseInput(df, 0, 0, 0));
+      list.Add(MouseInput(uf, 0, 0, 0));
+      SendList(list);
+      if (i + 1 < count) Thread.Sleep(35);
+    }
+  }
+
+  public static void ScrollNorm(double nx, double ny, int dy) {
+    MoveNorm(nx, ny);
+    Thread.Sleep(10);
+    int delta = dy == 0 ? 0 : (dy > 0 ? -120 * Math.Max(1, Math.Abs(dy) / 100) : 120 * Math.Max(1, Math.Abs(dy) / 100));
+    if (delta == 0) return;
+    List<INPUT> list = new List<INPUT>();
+    list.Add(MouseInput(MOUSEEVENTF_WHEEL, 0, 0, delta));
+    SendList(list);
+  }
+
+  public static void TypeUnicodeShiftEnter(string text) {
+    if (string.IsNullOrEmpty(text)) return;
+    List<INPUT> batch = new List<INPUT>();
+    for (int i = 0; i < text.Length; i++) {
+      char ch = text[i];
+      if (ch == '\\r') continue;
+      if (ch == '\\n') {
+        // Shift+Enter keeps multi-line messages inside one chat bubble while inserting newline in editors
+        batch.Add(VkInput(0x10, false));
+        batch.Add(VkInput(0x0D, false));
+        batch.Add(VkInput(0x0D, true));
+        batch.Add(VkInput(0x10, true));
+      } else if (ch == '\\t') {
+        batch.Add(VkInput(0x09, false));
+        batch.Add(VkInput(0x09, true));
+      } else {
+        INPUT d = new INPUT();
+        d.type = INPUT_KEYBOARD;
+        d.U.ki.wVk = 0;
+        d.U.ki.wScan = (ushort)ch;
+        d.U.ki.dwFlags = KEYEVENTF_UNICODE;
+        d.U.ki.dwExtraInfo = UIntPtr.Zero;
+        INPUT u = new INPUT();
+        u.type = INPUT_KEYBOARD;
+        u.U.ki.wVk = 0;
+        u.U.ki.wScan = (ushort)ch;
+        u.U.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP;
+        u.U.ki.dwExtraInfo = UIntPtr.Zero;
+        batch.Add(d);
+        batch.Add(u);
+      }
+      if (batch.Count >= 64) {
+        SendList(batch);
+        batch.Clear();
+        Thread.Sleep(6);
+      }
+    }
+    if (batch.Count > 0) SendList(batch);
+  }
+
+  private static ushort ResolveVk(string k) {
+    string s = (k ?? "").Trim().ToLowerInvariant();
+    if (s == "ctrl" || s == "control") return 0x11;
+    if (s == "shift") return 0x10;
+    if (s == "alt" || s == "option") return 0x12;
+    if (s == "win" || s == "cmd" || s == "meta" || s == "super") return 0x5B;
+    if (s == "enter" || s == "return") return 0x0D;
+    if (s == "esc" || s == "escape") return 0x1B;
+    if (s == "backspace" || s == "bs") return 0x08;
+    if (s == "tab") return 0x09;
+    if (s == "space") return 0x20;
+    if (s == "delete" || s == "del") return 0x2E;
+    if (s == "home") return 0x24;
+    if (s == "end") return 0x23;
+    if (s == "pageup" || s == "pgup") return 0x21;
+    if (s == "pagedown" || s == "pgdn") return 0x22;
+    if (s == "up") return 0x26;
+    if (s == "down") return 0x28;
+    if (s == "left") return 0x25;
+    if (s == "right") return 0x27;
+    if (s.Length == 1) {
+      char c = s[0];
+      if (c >= 'a' && c <= 'z') return (ushort)(c - 'a' + 0x41);
+      if (c >= '0' && c <= '9') return (ushort)(c - '0' + 0x30);
+    }
+    if (s.Length >= 2 && s[0] == 'f') {
+      int fn;
+      if (int.TryParse(s.Substring(1), out fn) && fn >= 1 && fn <= 12) {
+        return (ushort)(0x6F + fn);
+      }
+    }
+    return 0;
+  }
+
+  public static void PressCombo(string combo) {
+    string[] parts = (combo ?? "").Split(new char[] { '+' }, StringSplitOptions.RemoveEmptyEntries);
+    List<ushort> vks = new List<ushort>();
+    for (int i = 0; i < parts.Length; i++) {
+      ushort vk = ResolveVk(parts[i]);
+      if (vk != 0) vks.Add(vk);
+    }
+    if (vks.Count == 0) return;
+    List<INPUT> downs = new List<INPUT>();
+    for (int i = 0; i < vks.Count; i++) {
+      downs.Add(VkInput(vks[i], false));
+    }
+    SendList(downs);
+    Thread.Sleep(15);
+    List<INPUT> ups = new List<INPUT>();
+    for (int i = vks.Count - 1; i >= 0; i--) {
+      ups.Add(VkInput(vks[i], true));
+    }
+    SendList(ups);
+  }
+
+  private static string ReadClipboardText() {
+    for (int attempt = 0; attempt < 4; attempt++) {
+      if (OpenClipboard(IntPtr.Zero)) {
+        try {
+          IntPtr h = GetClipboardData(CF_UNICODETEXT);
+          if (h == IntPtr.Zero) return "";
+          IntPtr p = GlobalLock(h);
+          if (p == IntPtr.Zero) return "";
+          try {
+            return Marshal.PtrToStringUni(p) ?? "";
+          } finally {
+            GlobalUnlock(h);
+          }
+        } finally {
+          CloseClipboard();
+        }
+      }
+      Thread.Sleep(25);
+    }
+    return "";
+  }
+
+  private static bool WriteClipboardText(string text) {
+    string val = text ?? "";
+    for (int attempt = 0; attempt < 4; attempt++) {
+      if (OpenClipboard(IntPtr.Zero)) {
+        try {
+          EmptyClipboard();
+          int byteLen = (val.Length + 1) * 2;
+          IntPtr hMem = GlobalAlloc(GMEM_MOVEABLE, new UIntPtr((uint)byteLen));
+          if (hMem == IntPtr.Zero) return false;
+          IntPtr p = GlobalLock(hMem);
+          if (p == IntPtr.Zero) return false;
+          try {
+            char[] chars = val.ToCharArray();
+            Marshal.Copy(chars, 0, p, chars.Length);
+            Marshal.WriteInt16(p, chars.Length * 2, 0);
+          } finally {
+            GlobalUnlock(hMem);
+          }
+          SetClipboardData(CF_UNICODETEXT, hMem);
+          return true;
+        } finally {
+          CloseClipboard();
+        }
+      }
+      Thread.Sleep(25);
+    }
+    return false;
+  }
+
+  public static string CopyActiveBrowserUrl() {
+    string saved = ReadClipboardText();
+    try {
+      WriteClipboardText("");
+      PressCombo("ctrl+l");
+      Thread.Sleep(100);
+      PressCombo("ctrl+c");
+      Thread.Sleep(140);
+      string copied = ReadClipboardText().Trim();
+      PressCombo("esc");
+      Thread.Sleep(40);
+      if (copied.Length > 0 && !copied.StartsWith("http://") && !copied.StartsWith("https://") && copied.Contains(".")) {
+        copied = "https://" + copied;
+      }
+      return copied;
+    } finally {
+      WriteClipboardText(saved);
+    }
+  }
+
+  public static string FocusByQuery(string query) {
+    string q = (query ?? "").Trim().ToLowerInvariant();
+    if (q.Length == 0) return "";
+    List<string> queries = new List<string>();
+    queries.Add(q);
+    if (q.Contains("记事本")) { queries.Add("notepad"); queries.Add("无标题"); }
+    if (q.Contains("notepad")) { queries.Add("记事本"); queries.Add("无标题"); }
+    if (q.Contains("灵犀·声潮") || q.Contains("声潮")) { queries.Add("muse-02"); queries.Add("muse"); }
+    if (q.Contains("抖音")) { queries.Add("douyin"); }
+    if (q.Contains("浏览器")) { queries.Add("chrome"); queries.Add("edge"); }
+
+    IntPtr bestHwnd = IntPtr.Zero;
+    string bestTitle = "";
+    int bestScore = -9999;
+
+    EnumWindows(delegate(IntPtr h, IntPtr l) {
+      if (!IsWindowVisible(h)) return true;
+      string t = GetTitle(h);
+      if (t.Length == 0) return true;
+      string tl = t.ToLowerInvariant();
+      bool matched = false;
+      for (int i = 0; i < queries.Count; i++) {
+        if (tl.Contains(queries[i])) { matched = true; break; }
+      }
+      if (!matched) return true;
+      int score = IsIconic(h) ? 0 : 10;
+      if (tl.Contains("antigravity") && !q.Contains("antigravity")) score -= 20;
+      if (tl.Contains("令牌管理") || tl.Contains("juapi")) score -= 15;
+      if (score > bestScore) {
+        bestScore = score;
+        bestHwnd = h;
+        bestTitle = t;
+      }
+      return true;
+    }, IntPtr.Zero);
+
+    if (bestHwnd == IntPtr.Zero) return "";
+    if (IsIconic(bestHwnd)) {
+      ShowWindow(bestHwnd, 9);
+      Thread.Sleep(120);
+    }
+    SetForegroundWindow(bestHwnd);
+    Thread.Sleep(180);
+    return bestTitle;
+  }
+
+  public static string[] CaptureAnnotated(int maxW, int startQ, int maxBytes, bool drawGrid, bool hasCross, double cnx, double cny) {
+    EnsureDpi();
+    int sw = Math.Max(1, GetSystemMetrics(0));
+    int sh = Math.Max(1, GetSystemMetrics(1));
+    int nw = Math.Min(maxW, sw);
+    if (nw < 1) nw = 1;
+    int nh = (int)Math.Round(sh * (double)nw / sw);
+    if (nh < 1) nh = 1;
+
+    using (Bitmap full = new Bitmap(sw, sh, PixelFormat.Format32bppArgb)) {
+      using (Graphics gf = Graphics.FromImage(full)) {
+        gf.CopyFromScreen(0, 0, 0, 0, new Size(sw, sh), CopyPixelOperation.SourceCopy);
+      }
+      using (Bitmap scaled = new Bitmap(nw, nh, PixelFormat.Format24bppRgb)) {
+        using (Graphics g = Graphics.FromImage(scaled)) {
+          g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+          g.DrawImage(full, 0, 0, nw, nh);
+
+          // 64x36 grayscale buffer before grid/crosshair overlay
+          byte[] grayBytes = new byte[64 * 36];
+          using (Bitmap gm = new Bitmap(64, 36, PixelFormat.Format24bppRgb)) {
+            using (Graphics gg = Graphics.FromImage(gm)) {
+              gg.DrawImage(scaled, 0, 0, 64, 36);
+            }
+            BitmapData bd = gm.LockBits(new Rectangle(0, 0, 64, 36), ImageLockMode.ReadOnly, PixelFormat.Format24bppRgb);
+            try {
+              int stride = bd.Stride;
+              byte[] rowBuf = new byte[stride];
+              for (int y = 0; y < 36; y++) {
+                Marshal.Copy(IntPtr.Add(bd.Scan0, y * stride), rowBuf, 0, stride);
+                for (int x = 0; x < 64; x++) {
+                  int idx = x * 3;
+                  int lum = (rowBuf[idx] * 29 + rowBuf[idx + 1] * 150 + rowBuf[idx + 2] * 77) >> 8;
+                  grayBytes[y * 64 + x] = (byte)lum;
+                }
+              }
+            } finally {
+              gm.UnlockBits(bd);
+            }
+          }
+
+          if (drawGrid) {
+            using (Pen gPen = new Pen(Color.FromArgb(56, 0, 210, 255), 1))
+            using (SolidBrush bBrush = new SolidBrush(Color.FromArgb(165, 0, 0, 0)))
+            using (SolidBrush tBrush = new SolidBrush(Color.FromArgb(240, 0, 245, 255)))
+            using (Font font = new Font("Consolas", 9, FontStyle.Bold)) {
+              for (int n = 100; n < 1000; n += 100) {
+                int gx = (int)Math.Round(n / 1000.0 * (nw - 1));
+                int gy = (int)Math.Round(n / 1000.0 * (nh - 1));
+                g.DrawLine(gPen, gx, 0, gx, nh - 1);
+                g.DrawLine(gPen, 0, gy, nw - 1, gy);
+                string lbl = n.ToString();
+                g.FillRectangle(bBrush, Math.Max(0, gx - 14), 0, 28, 14);
+                g.DrawString(lbl, font, tBrush, Math.Max(0, gx - 13), 0);
+                g.FillRectangle(bBrush, 0, Math.Max(0, gy - 7), 28, 14);
+                g.DrawString(lbl, font, tBrush, 1, Math.Max(0, gy - 7));
+              }
+            }
+          }
+
+          if (hasCross) {
+            int cx = (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, cnx)) / 1000.0 * (nw - 1));
+            int cy = (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, cny)) / 1000.0 * (nh - 1));
+            using (Pen cPen = new Pen(Color.FromArgb(245, 255, 36, 36), 2))
+            using (SolidBrush yBrush = new SolidBrush(Color.Yellow))
+            using (SolidBrush bg = new SolidBrush(Color.FromArgb(220, 200, 20, 20)))
+            using (SolidBrush fg = new SolidBrush(Color.White))
+            using (Font f = new Font("Consolas", 8, FontStyle.Bold)) {
+              g.DrawEllipse(cPen, cx - 12, cy - 12, 24, 24);
+              g.DrawLine(cPen, cx - 20, cy, cx + 20, cy);
+              g.DrawLine(cPen, cx, cy - 20, cx, cy + 20);
+              g.FillEllipse(yBrush, cx - 2, cy - 2, 4, 4);
+              string badge = "(" + ((int)Math.Round(cnx)).ToString() + "," + ((int)Math.Round(cny)).ToString() + ")";
+              int bx = Math.Min(nw - 68, Math.Max(2, cx + 14));
+              int by = Math.Min(nh - 18, Math.Max(16, cy - 16));
+              g.FillRectangle(bg, bx, by, 66, 15);
+              g.DrawString(badge, f, fg, bx + 2, by + 1);
+            }
+          }
+
+          ImageCodecInfo jpegCodec = null;
+          ImageCodecInfo[] codecs = ImageCodecInfo.GetImageEncoders();
+          for (int i = 0; i < codecs.Length; i++) {
+            if (codecs[i].MimeType == "image/jpeg") { jpegCodec = codecs[i]; break; }
+          }
+
+          int usedQ = startQ;
+          byte[] jpgBytes = null;
+          int[] quals = new int[] { startQ, 74, 66, 56, 46 };
+          for (int qi = 0; qi < quals.Length; qi++) {
+            usedQ = quals[qi];
+            using (MemoryStream ms = new MemoryStream())
+            using (EncoderParameters ep = new EncoderParameters(1)) {
+              ep.Param[0] = new EncoderParameter(System.Drawing.Imaging.Encoder.Quality, (long)usedQ);
+              scaled.Save(ms, jpegCodec, ep);
+              jpgBytes = ms.ToArray();
+            }
+            if (jpgBytes.Length <= maxBytes) break;
+          }
+
+          return new string[] {
+            nw.ToString(),
+            nh.ToString(),
+            usedQ.ToString(),
+            Convert.ToBase64String(jpgBytes),
+            Convert.ToBase64String(grayBytes)
+          };
+        }
+      }
+    }
+  }
+
+  public static string UnlockDpapiFile(string path) {
+    if (!File.Exists(path)) return "";
+    byte[] enc = File.ReadAllBytes(path);
+    DATA_BLOB src = new DATA_BLOB();
+    DATA_BLOB dst = new DATA_BLOB();
+    GCHandle handle = GCHandle.Alloc(enc, GCHandleType.Pinned);
+    try {
+      src.cbData = enc.Length;
+      src.pbData = handle.AddrOfPinnedObject();
+      if (!CryptUnprotectData(ref src, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, 1, ref dst)) {
+        return "";
+      }
+      byte[] plain = new byte[dst.cbData];
+      Marshal.Copy(dst.pbData, plain, 0, dst.cbData);
+      try {
+        return Encoding.ASCII.GetString(plain);
+      } finally {
+        Array.Clear(plain, 0, plain.Length);
+      }
+    } finally {
+      handle.Free();
+      if (dst.pbData != IntPtr.Zero) LocalFree(dst.pbData);
+    }
+  }
+}
+`;
+
+const PS_HOST_SCRIPT = [
+  "[Console]::InputEncoding = [System.Text.Encoding]::UTF8",
+  "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+  "try {",
+  `  Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms -ErrorAction Stop`,
+  "} catch {",
+  "  $msg = ($_.Exception.Message -replace '[\\r\\n]+', ' ')",
+  "  [Console]::Out.WriteLine((@{ ok = $false; fatal = $true; error = $msg } | ConvertTo-Json -Compress))",
+  "  [Console]::Out.Flush()",
+  "  exit 1",
+  "}",
+  "[Console]::Out.WriteLine((@{ ok = $true; ready = $true } | ConvertTo-Json -Compress))",
+  "[Console]::Out.Flush()",
+  "while (($line = [Console]::In.ReadLine()) -ne $null) {",
+  "  if ($line -eq '__EXIT__') { break }",
+  "  if ($line.Length -eq 0) { continue }",
+  "  try {",
+  "    $req = $line | ConvertFrom-Json",
+  "    $op = [string]$req.op",
+  "    if ($op -eq 'capture') {",
+  "      $mw = if ($req.maxWidth) { [int]$req.maxWidth } else { 1280 }",
+  "      $q = if ($req.quality) { [int]$req.quality } else { 82 }",
+  "      $mb = if ($req.maxBytes) { [int]$req.maxBytes } else { 185000 }",
+  "      $dg = if ($req.grid -eq $false) { $false } else { $true }",
+  "      $hc = ($null -ne $req.crosshair)",
+  "      $cnx = if ($hc) { [double]$req.crosshair.nx } else { 0.0 }",
+  "      $cny = if ($hc) { [double]$req.crosshair.ny } else { 0.0 }",
+  "      $cap = [LingxiWinNative]::CaptureAnnotated($mw, $q, $mb, $dg, $hc, $cnx, $cny)",
+  "      $out = @{ ok = $true; width = [int]$cap[0]; height = [int]$cap[1]; quality = [int]$cap[2]; jpegBase64 = $cap[3]; grayBase64 = $cap[4]; foreground = @{ hwnd = [LingxiWinNative]::GetForegroundHwnd(); title = [LingxiWinNative]::GetForegroundTitle() } }",
+  "    } elseif ($op -eq 'click' -or $op -eq 'double_click' -or $op -eq 'right_click') {",
+  "      $btn = if ($op -eq 'right_click') { 'right' } elseif ($req.button) { [string]$req.button } else { 'left' }",
+  "      $cnt = if ($op -eq 'double_click') { 2 } else { 1 }",
+  "      [LingxiWinNative]::ClickNorm([double]$req.nx, [double]$req.ny, $btn, $cnt)",
+  "      $out = @{ ok = $true; foreground = @{ hwnd = [LingxiWinNative]::GetForegroundHwnd(); title = [LingxiWinNative]::GetForegroundTitle() } }",
+  "    } elseif ($op -eq 'scroll') {",
+  "      [LingxiWinNative]::ScrollNorm([double]$req.nx, [double]$req.ny, [int]$req.dy)",
+  "      $out = @{ ok = $true }",
+  "    } elseif ($op -eq 'type') {",
+  "      [LingxiWinNative]::TypeUnicodeShiftEnter([string]$req.text)",
+  "      $out = @{ ok = $true }",
+  "    } elseif ($op -eq 'replace_text') {",
+  "      [LingxiWinNative]::PressCombo('ctrl+a')",
+  "      Start-Sleep -Milliseconds 50",
+  "      [LingxiWinNative]::PressCombo('backspace')",
+  "      Start-Sleep -Milliseconds 50",
+  "      [LingxiWinNative]::TypeUnicodeShiftEnter([string]$req.text)",
+  "      $out = @{ ok = $true }",
+  "    } elseif ($op -eq 'press') {",
+  "      [LingxiWinNative]::PressCombo([string]$req.combo)",
+  "      $out = @{ ok = $true }",
+  "    } elseif ($op -eq 'focus_window') {",
+  "      $t = [LingxiWinNative]::FocusByQuery([string]$req.query)",
+  "      if ($t.Length -gt 0) { $out = @{ ok = $true; title = $t } } else { $out = @{ ok = $false; error = ('NO_WINDOW_MATCHED: ' + [string]$req.query) } }",
+  "    } elseif ($op -eq 'copy_active_url') {",
+  "      $u = [LingxiWinNative]::CopyActiveBrowserUrl()",
+  "      $ft = [LingxiWinNative]::GetForegroundTitle()",
+  "      if ($u.Length -gt 0) { $out = @{ ok = $true; url = $u; title = $ft } } else { $out = @{ ok = $false; error = 'NO_URL_CAPTURED'; title = $ft } }",
+  "    } elseif ($op -eq 'unlock_dpapi') {",
+  "      $k = [LingxiWinNative]::UnlockDpapiFile([string]$req.path)",
+  "      if ($k.Length -gt 0) { $out = @{ ok = $true; key = $k } } else { $out = @{ ok = $false; error = 'DPAPI_UNLOCK_FAILED' } }",
+  "    } else {",
+  "      $out = @{ ok = $false; error = ('UNKNOWN_OP: ' + $op) }",
+  "    }",
+  "  } catch {",
+  "    $msg = ($_.Exception.Message -replace '[\\r\\n]+', ' ')",
+  "    $out = @{ ok = $false; error = $msg }",
+  "  }",
+  "  [Console]::Out.WriteLine(($out | ConvertTo-Json -Compress -Depth 4))",
+  "  [Console]::Out.Flush()",
+  "}",
+].join("\n");
+
+export function computeGrayDiff(prevB64: string | undefined | null, curB64: string | undefined | null): number {
+  if (!prevB64 || !curB64) return 1.0;
+  const a = Buffer.from(prevB64, "base64");
+  const b = Buffer.from(curB64, "base64");
+  const len = Math.min(a.length, b.length);
+  if (len === 0) return 1.0;
+  let sum = 0;
+  for (let i = 0; i < len; i += 1) {
+    sum += Math.abs(a[i]! - b[i]!);
+  }
+  return sum / (len * 255);
+}
+
+export class PersistentWinNativeWorker {
+  private readonly idleTimeoutMs: number;
+  private child: ChildProcessWithoutNullStreams | null = null;
+  private hostScriptPath: string | null = null;
+  private ready = false;
+  private stdoutBuf = "";
+  private activeReq: PendingReq | null = null;
+  private activeTimer: NodeJS.Timeout | null = null;
+  private activeAbortCleanup: (() => void) | null = null;
+  private idleTimer: NodeJS.Timeout | null = null;
+  private queue: PendingReq[] = [];
+  private disposed = false;
+
+  constructor(options?: { idleTimeoutMs?: number }) {
+    this.idleTimeoutMs = options?.idleTimeoutMs ?? 90_000;
+  }
+
+  private clearIdle(): void {
+    if (this.idleTimer) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = null;
+    }
+  }
+
+  private scheduleIdle(): void {
+    this.clearIdle();
+    if (this.idleTimeoutMs <= 0 || !this.child || this.activeReq || this.queue.length > 0) return;
+    this.idleTimer = setTimeout(() => {
+      this.stopChild();
+    }, this.idleTimeoutMs);
+    this.idleTimer.unref?.();
+  }
+
+  private ensureChild(): ChildProcessWithoutNullStreams {
+    if (this.child && !this.child.killed && this.child.exitCode === null) {
+      return this.child;
+    }
+    this.ready = false;
+    this.stdoutBuf = "";
+    const scriptPath = path.join(os.tmpdir(), `lingxi-win-native-${process.pid}-${Date.now()}.ps1`);
+    fs.writeFileSync(scriptPath, `\uFEFF${PS_HOST_SCRIPT}`, "utf8");
+    this.hostScriptPath = scriptPath;
+    const child = spawn(
+      "powershell.exe",
+      ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+      { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] },
+    );
+    this.child = child;
+    child.stdout.setEncoding("utf8");
+    child.stdout.on("data", (chunk: string) => {
+      this.stdoutBuf += chunk;
+      let nl: number;
+      while ((nl = this.stdoutBuf.indexOf("\n")) >= 0) {
+        const line = this.stdoutBuf.slice(0, nl).replace(/\r$/, "");
+        this.stdoutBuf = this.stdoutBuf.slice(nl + 1);
+        this.onLine(line);
+      }
+    });
+    child.stderr.on("data", () => {
+      // Drain stderr to prevent pipe backpressure.
+    });
+    child.stdin.on("error", () => {
+      // Handled on exit.
+    });
+    child.on("exit", () => {
+      if (this.child === child) {
+        this.child = null;
+        this.ready = false;
+      }
+      this.failActive({ ok: false, error: "WORKER_EXITED" });
+    });
+    return child;
+  }
+
+  private onLine(line: string): void {
+    if (!line.trim()) return;
+    let obj: Record<string, unknown>;
+    try {
+      obj = JSON.parse(line) as Record<string, unknown>;
+    } catch {
+      return;
+    }
+    if (!this.ready) {
+      if (obj.ready === true) {
+        this.ready = true;
+        this.pump();
+      } else {
+        this.failActive({ ok: false, error: String(obj.error ?? "WORKER_INIT_FAILED") });
+      }
+      return;
+    }
+    const req = this.activeReq;
+    if (!req) return;
+    this.finishActive(obj);
+  }
+
+  private finishActive(res: Record<string, unknown>): void {
+    if (this.activeTimer) {
+      clearTimeout(this.activeTimer);
+      this.activeTimer = null;
+    }
+    if (this.activeAbortCleanup) {
+      this.activeAbortCleanup();
+      this.activeAbortCleanup = null;
+    }
+    const req = this.activeReq;
+    this.activeReq = null;
+    req?.resolve(res);
+    this.pump();
+  }
+
+  private failActive(res: Record<string, unknown>): void {
+    this.finishActive(res);
+    while (this.queue.length > 0) {
+      const next = this.queue.shift()!;
+      next.resolve(res);
+    }
+  }
+
+  private pump(): void {
+    if (this.activeReq || this.queue.length === 0) {
+      this.scheduleIdle();
+      return;
+    }
+    this.clearIdle();
+    const child = this.ensureChild();
+    if (!this.ready) return;
+
+    const req = this.queue.shift()!;
+    if (req.signal?.aborted) {
+      req.resolve({ ok: false, error: "ABORTED" });
+      this.pump();
+      return;
+    }
+    this.activeReq = req;
+    this.activeTimer = setTimeout(() => {
+      this.stopChild();
+      this.finishActive({ ok: false, error: "WORKER_TIMEOUT" });
+    }, req.timeoutMs);
+    this.activeTimer.unref?.();
+
+    if (req.signal) {
+      const onAbort = () => {
+        this.stopChild();
+        this.finishActive({ ok: false, error: "ABORTED" });
+      };
+      req.signal.addEventListener("abort", onAbort, { once: true });
+      this.activeAbortCleanup = () => req.signal?.removeEventListener("abort", onAbort);
+    }
+
+    try {
+      child.stdin.write(`${req.payload}\n`, "utf8");
+    } catch {
+      this.stopChild();
+      this.finishActive({ ok: false, error: "WORKER_WRITE_FAILED" });
+    }
+  }
+
+  private sendOp(op: Record<string, unknown>, timeoutMs = 10_000, signal?: AbortSignal): Promise<Record<string, unknown>> {
+    if (this.disposed) return Promise.resolve({ ok: false, error: "WORKER_DISPOSED" });
+    if (process.platform !== "win32") return Promise.resolve({ ok: false, error: "WINDOWS_ONLY" });
+    if (signal?.aborted) return Promise.resolve({ ok: false, error: "ABORTED" });
+    return new Promise((resolve) => {
+      this.queue.push({
+        payload: JSON.stringify(op),
+        timeoutMs,
+        ...(signal ? { signal } : {}),
+        resolve,
+      });
+      this.ensureChild();
+      if (this.ready) this.pump();
+    });
+  }
+
+  async capture(options?: WinCaptureOptions): Promise<WinCaptureResult> {
+    const res = await this.sendOp(
+      {
+        op: "capture",
+        maxWidth: options?.maxWidth ?? 1280,
+        quality: options?.quality ?? 82,
+        maxBytes: options?.maxBytes ?? 185_000,
+        grid: options?.grid !== false,
+        crosshair: options?.crosshair ?? null,
+      },
+      options?.timeoutMs ?? 10_000,
+      options?.signal,
+    );
+    return res as unknown as WinCaptureResult;
+  }
+
+  async click(nx: number, ny: number, button: "left" | "right" | "middle" = "left", signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "click", nx, ny, button }, 5_000, signal)) as unknown as WinOpResult;
+  }
+
+  async doubleClick(nx: number, ny: number, signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "double_click", nx, ny }, 5_000, signal)) as unknown as WinOpResult;
+  }
+
+  async rightClick(nx: number, ny: number, signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "right_click", nx, ny }, 5_000, signal)) as unknown as WinOpResult;
+  }
+
+  async scroll(nx: number, ny: number, dy: number, signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "scroll", nx, ny, dy }, 5_000, signal)) as unknown as WinOpResult;
+  }
+
+  async type(text: string, signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "type", text }, 8_000, signal)) as unknown as WinOpResult;
+  }
+
+  async replaceText(text: string, signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "replace_text", text }, 8_000, signal)) as unknown as WinOpResult;
+  }
+
+  async press(combo: string, signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "press", combo }, 5_000, signal)) as unknown as WinOpResult;
+  }
+
+  async focusWindow(query: string, signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "focus_window", query }, 6_000, signal)) as unknown as WinOpResult;
+  }
+
+  async copyActiveUrl(signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "copy_active_url" }, 6_000, signal)) as unknown as WinOpResult;
+  }
+
+  async unlockDpapiFile(dpapiPath: string): Promise<string> {
+    const res = await this.sendOp({ op: "unlock_dpapi", path: dpapiPath }, 6_000);
+    return res.ok === true && typeof res.key === "string" ? res.key : "";
+  }
+
+  stopChild(): void {
+    this.clearIdle();
+    const child = this.child;
+    const scriptPath = this.hostScriptPath;
+    this.child = null;
+    this.hostScriptPath = null;
+    this.ready = false;
+    if (scriptPath) {
+      setTimeout(() => {
+        try {
+          fs.rmSync(scriptPath, { force: true });
+        } catch {
+          // ignore
+        }
+      }, 400).unref?.();
+    }
+    if (child && !child.killed && child.exitCode === null) {
+      try {
+        child.stdin.write("__EXIT__\n");
+        child.stdin.end();
+      } catch {
+        // ignore
+      }
+      setTimeout(() => {
+        try {
+          if (child.exitCode === null) child.kill();
+        } catch {
+          // ignore
+        }
+      }, 200).unref?.();
+    }
+  }
+
+  dispose(): void {
+    this.disposed = true;
+    this.stopChild();
+    while (this.queue.length > 0) {
+      this.queue.shift()!.resolve({ ok: false, error: "WORKER_DISPOSED" });
+    }
+  }
+}
+
+let defaultWorker: PersistentWinNativeWorker | null = null;
+
+export function getDefaultWinNativeWorker(): PersistentWinNativeWorker {
+  if (!defaultWorker) {
+    defaultWorker = new PersistentWinNativeWorker();
+  }
+  return defaultWorker;
+}
+
+export function disposeDefaultWinNativeWorker(): void {
+  if (defaultWorker) {
+    defaultWorker.dispose();
+    defaultWorker = null;
+  }
+}

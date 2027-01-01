@@ -5,7 +5,7 @@ import { ModelRuntime } from "@earendil-works/pi-coding-agent";
 
 export type LlmThinkingLevel = "off" | "minimal" | "low" | "medium" | "high";
 export type LlmChannelMode = "magpie" | "custom";
-export type LlmProtocol = "openai" | "anthropic" | "gemini";
+export type LlmProtocol = "openai" | "anthropic" | "gemini" | "qwen-realtime";
 
 export interface CustomLlmChannelConfig {
   protocol: LlmProtocol;
@@ -40,6 +40,13 @@ export function protocolToPiApi(protocol: LlmProtocol): {
       provider: "google-compatible",
       api: "google-generative-ai",
       defaultBaseUrl: "https://generativelanguage.googleapis.com/v1beta",
+    };
+  }
+  if (protocol === "qwen-realtime") {
+    return {
+      provider: "qwen-realtime",
+      api: "qwen-omni-realtime",
+      defaultBaseUrl: "wss://dashscope.aliyuncs.com/api-ws/v1/realtime",
     };
   }
   return {
@@ -90,7 +97,9 @@ export function loadSavedLlmPrefs(prefsPath: string): SavedLlmPrefs {
     if (parsed.custom && typeof parsed.custom === "object") {
       const pRaw = parsed.custom.protocol;
       const protocol: LlmProtocol =
-        pRaw === "anthropic" || pRaw === "gemini" || pRaw === "openai" ? pRaw : "openai";
+        pRaw === "anthropic" || pRaw === "gemini" || pRaw === "openai" || pRaw === "qwen-realtime"
+          ? pRaw
+          : "openai";
       custom = {
         protocol,
         baseUrl: typeof parsed.custom.baseUrl === "string" ? parsed.custom.baseUrl.trim() : "",

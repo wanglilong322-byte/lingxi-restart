@@ -56,13 +56,14 @@
 
 ## 测试与验证
 
-项目包含 9 套单元测试与 2 套端到端脚本（涉及桌面 UIA 的测试请顺序执行）：
+项目包含 10 套单元测试与 2 套端到端脚本（涉及桌面 UIA 的测试请顺序执行）：
 
 ```powershell
-# 9 套单元测试
+# 10 套单元测试
 npm run test:gate
 npm run test:desktop
 npm run test:cua
+npm run test:realtime-cua
 npm run test:props
 npm run test:asr
 npm run test:slots
@@ -79,9 +80,9 @@ npm run e2e:shell
 - `desktop/`：原生 Electron 灵动岛桌面壳（`main.cjs`、`preload.cjs`、`lingxi-island.ico`、`hotkey-guard.cjs`、`takeover-guard.cjs`、`win-mouse-hook.cjs`）
 - `src/orchestrator/`：多代理适配器、健康检查探测、看板存储、派单草案与 `git worktree` 隔离执行
 - `src/gate/`：硬权限闸门（`HardPermissionGate`）
-- `src/desktop/`：`agent-desktop` 统一执行封装、单跳真实像素 CUA（`cua-loop.ts`）、L1/L2 静默预判（`speculation-gate.ts`）、内存 JPEG+刻度 Worker（`jpeg-worker.ts`）与宏重放缓存（`macro-cache.ts`）
+- `src/desktop/`：`agent-desktop` 统一执行封装、单跳真实像素 CUA（`cua-loop.ts`）、原生 Realtime WS 控屏（`realtime-ws-cua.ts`、`win-native-worker.ts`）、L1/L2 静默预判（`speculation-gate.ts`）、内存 JPEG+刻度 Worker（`jpeg-worker.ts`）与宏重放缓存（`macro-cache.ts`）
 - `src/shell/`：本地预览壳 HTTP / SSE 服务（默认端口 `18765`）
-- `tests/`：上述 9 套自动化测试
+- `tests/`：上述 10 套自动化测试
 - `docs/`：索引、立项摘要与本地记录
 
 ## 致谢与许可证

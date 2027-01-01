@@ -1446,7 +1446,24 @@ btnCustomFetchModels?.addEventListener("click", async () => {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ protocol, baseUrl, ...(apiKey ? { apiKey } : {}) }),
     });
-    const data = await res.json();
+    let data = {};
+    try {
+      data = await res.json();
+    } catch {
+      data = {};
+    }
+    if (!res.ok || data.ok === false) {
+      clearCustomModelChips();
+      const parts = [data.error, data.violation, data.message]
+        .map((v) => (typeof v === "string" ? v.trim() : ""))
+        .filter(Boolean);
+      const reason =
+        parts.length > 0
+          ? parts.join(" - ")
+          : `HTTP ${res.status}${res.statusText ? ` ${res.statusText}` : ""}`;
+      setCustomFeedback(`拉取失败：${reason}`, false);
+      return;
+    }
     const list = Array.isArray(data.models) ? data.models : [];
     if (customModelDatalist) {
       customModelDatalist.innerHTML = "";
@@ -1479,8 +1496,9 @@ btnCustomFetchModels?.addEventListener("click", async () => {
       clearCustomModelChips();
       setCustomFeedback("未拉到模型列表（该代理可能未开放 /models），可直接手填模型名。", false);
     }
-  } catch {
-    setCustomFeedback("拉取失败，请检查网络或 API 地址。", false);
+  } catch (err) {
+    const detail = err instanceof Error && err.message ? err.message : "";
+    setCustomFeedback(detail ? `拉取失败：${detail}` : "拉取失败，请检查网络或 API 地址。", false);
   } finally {
     btnCustomFetchModels.disabled = false;
   }

@@ -8,6 +8,7 @@
 | :--- | :--- | :--- | :--- |
 | **Pi**（`@earendil-works/pi-coding-agent`） | https://github.com/earendil-works/pi | MIT License | 底层 Agent 会话与工具调度运行时 |
 | **agent-desktop** | https://github.com/vercel-labs/agent-desktop | Apache-2.0 License | 桌面无障碍 API（UIA）操控底座 |
+| **MiniSkydive**（设计参考） | https://github.com/MiG-NJU/MiniSkydive | Apache-2.0 License | Realtime WebSocket 视觉闭环与 Win32 `KEYEVENTF_UNICODE` 注入参考 |
 | **Three.js** | https://github.com/mrdoob/three.js | MIT License | 三维 WebGL 场景渲染（`ui/public/vendor/lib/`） |
 | **camera-controls** | https://github.com/yomotsu/camera-controls | MIT License | 三维镜头轨道控制 |
 | **ws** | https://github.com/websockets/ws | MIT License | 后端 WebSocket 实时双工中继 |

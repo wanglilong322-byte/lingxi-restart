@@ -740,4 +740,18 @@ describe("Completion receipts, fail-closed gating, and abort-safe stop", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("island.js fetch-models checks res.ok and displays real error before empty-list fallback", () => {
+    const islandJs = fs.readFileSync(path.join(process.cwd(), "ui", "public", "island.js"), "utf8");
+    const fetchIdx = islandJs.indexOf('fetch("/api/llm/fetch-models"');
+    assert.ok(fetchIdx >= 0, "fetch-models handler must exist in ui/public/island.js");
+    const block = islandJs.slice(fetchIdx, fetchIdx + 1200);
+    const okCheckIdx = block.indexOf("if (!res.ok || data.ok === false)");
+    const modelsIdx = block.indexOf("Array.isArray(data.models)");
+    assert.ok(okCheckIdx >= 0, "must check !res.ok || data.ok === false");
+    assert.ok(modelsIdx > okCheckIdx, "must check !res.ok before inspecting data.models");
+    assert.match(block, /拉取失败：\$\{reason\}/);
+    assert.match(block, /HTTP \$\{res\.status\}/);
+    assert.match(block, /data\.error/);
+  });
 });

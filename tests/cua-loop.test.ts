@@ -366,9 +366,11 @@ describe("Single-hop CUA desktop loop", () => {
     let anthropicHeaderOk = false;
     let anthropicPathOk = false;
     let anthropicBodyOk = false;
+    let anthropicMaxTokens = 0;
     let geminiHeaderOk = false;
     let geminiPathOk = false;
     let geminiBodyOk = false;
+    let geminiMaxOutputTokens = 0;
 
     const server = http.createServer((req, res) => {
       const chunks: Buffer[] = [];
@@ -377,6 +379,7 @@ describe("Single-hop CUA desktop loop", () => {
         const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as Record<string, any>;
         if (req.url === "/v1/messages") {
           anthropicPathOk = true;
+          anthropicMaxTokens = Number(body.max_tokens ?? 0);
           anthropicHeaderOk =
             req.headers["x-api-key"] === "ant-test-key" &&
             req.headers["anthropic-version"] === "2023-06-01";
@@ -385,6 +388,7 @@ describe("Single-hop CUA desktop loop", () => {
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(
             JSON.stringify({
+              stop_reason: "end_turn",
               content: [{ type: "text", text: '{"action":"done","summary":"anthropic ok"}' }],
               usage: { input_tokens: 111, output_tokens: 22 },
             }),
@@ -393,13 +397,19 @@ describe("Single-hop CUA desktop loop", () => {
         }
         if (req.url?.includes("/models/gemini-2.5-flash:generateContent")) {
           geminiPathOk = true;
+          geminiMaxOutputTokens = Number(body.generationConfig?.maxOutputTokens ?? 0);
           geminiHeaderOk = req.headers["x-goog-api-key"] === "gem-test-key";
           const parts = body.contents?.[0]?.parts ?? [];
           geminiBodyOk = parts.some((p: any) => Boolean(p.inlineData?.data));
           res.writeHead(200, { "Content-Type": "application/json" });
           res.end(
             JSON.stringify({
-              candidates: [{ content: { parts: [{ text: '{"action":"done","summary":"gemini ok"}' }] } }],
+              candidates: [
+                {
+                  finishReason: "STOP",
+                  content: { parts: [{ text: '{"action":"done","summary":"gemini ok"}' }] },
+                },
+              ],
               usageMetadata: { promptTokenCount: 222, candidatesTokenCount: 33, totalTokenCount: 255 },
             }),
           );
@@ -440,6 +450,7 @@ describe("Single-hop CUA desktop loop", () => {
       assert.equal(anthropicPathOk, true);
       assert.equal(anthropicHeaderOk, true);
       assert.equal(anthropicBodyOk, true);
+      assert.equal(anthropicMaxTokens, 4096);
 
       const gemRes = await runCuaDesktopLoop("打开记事本", {
         gate: makeGate(),
@@ -461,6 +472,90 @@ describe("Single-hop CUA desktop loop", () => {
       assert.equal(geminiPathOk, true);
       assert.equal(geminiHeaderOk, true);
       assert.equal(geminiBodyOk, true);
+      assert.equal(geminiMaxOutputTokens, 4096);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("surfaces VLM_TRUNCATED_LENGTH on Anthropic stop_reason=max_tokens and Gemini finishReason=MAX_TOKENS", async () => {
+    const tinyPngB64 = makeTinyPng(320, 240).toString("base64");
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        if (req.url === "/v1/messages") {
+          res.end(
+            JSON.stringify({
+              stop_reason: "max_tokens",
+              content: [{ type: "text", text: "" }],
+              usage: { input_tokens: 100, output_tokens: 4096 },
+            }),
+          );
+          return;
+        }
+        if (req.url?.includes(":generateContent")) {
+          res.end(
+            JSON.stringify({
+              candidates: [{ finishReason: "MAX_TOKENS", content: { parts: [{ text: "" }] } }],
+              usageMetadata: { promptTokenCount: 100, candidatesTokenCount: 4096, totalTokenCount: 4196 },
+            }),
+          );
+          return;
+        }
+        res.writeHead(404);
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    const runner: DesktopRunner = {
+      async run(command): Promise<DesktopEnvelope> {
+        if (command === "list-windows") return { ok: true, command, data: [] };
+        if (command === "screenshot") return { ok: true, command, data: { data: tinyPngB64, width: 320, height: 240 } };
+        if (command === "list-displays") return { ok: true, command, data: [{ is_primary: true, bounds: { x: 0, y: 0, width: 1920, height: 1080 } }] };
+        return { ok: true, command, data: {} };
+      },
+    };
+    try {
+      const antRes = await runCuaDesktopLoop("截图看看当前屏幕", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "anthropic-compatible",
+          api: "anthropic-messages",
+          baseUrl: `http://127.0.0.1:${addr.port}`,
+          model: "claude-sonnet-4-5",
+          apiKey: "ant-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        compressJpeg: false,
+      });
+      assert.equal(antRes.ok, false);
+      assert.ok(antRes.error?.startsWith("VLM_TRUNCATED_LENGTH"), `unexpected anthropic error: ${antRes.error}`);
+      assert.equal(antRes.steps[0]?.error, "VLM_TRUNCATED_LENGTH");
+      assert.equal(antRes.steps[0]?.finishReason, "max_tokens");
+
+      const gemRes = await runCuaDesktopLoop("截图看看当前屏幕", {
+        gate: makeGate(),
+        runner,
+        llmConfig: {
+          provider: "google-compatible",
+          api: "google-generative-ai",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1beta`,
+          model: "gemini-2.5-flash",
+          apiKey: "gem-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        compressJpeg: false,
+      });
+      assert.equal(gemRes.ok, false);
+      assert.ok(gemRes.error?.startsWith("VLM_TRUNCATED_LENGTH"), `unexpected gemini error: ${gemRes.error}`);
+      assert.equal(gemRes.steps[0]?.error, "VLM_TRUNCATED_LENGTH");
+      assert.equal(gemRes.steps[0]?.finishReason, "MAX_TOKENS");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
