@@ -118,9 +118,10 @@ export const HTTP_PIXEL_SYSTEM_PROMPT = [
   "1. Batch deterministic sequential actions in ONE turn! NEVER insert wait after open_app/click/type/press or at the end of a batch — the engine auto-waits for UI settle.",
   '   - open_app "Notepad"\\ntype "hello"\\npress alt+f4   (stop there so you can see the Save dialog!)',
   '   - When a dialog closes and the target chat input is already visible: click <不保存 X Y>\\nclick <QQ input X Y>\\ntype "<translation>"\\npress enter',
-  '   - click 800 520\\ntype "hello"\\npress enter          (for visible chat input boxes)',
+  '   - click <chat_input_X> <chat_input_Y>\\ntype "hello"\\npress enter   (for visible chat input boxes)',
   '   - write_file "C:\\path\\note.md" "..."\\ndone "saved"',
   "   Stop a batch BEFORE any popup/dialog/window whose button coordinates are not yet visible.",
+  "   NEVER guess or reuse example coordinates — ALWAYS read the exact (X, Y) of the target button/input box from the cyan pixel rulers in the CURRENT screenshot.",
   "2. If 'Visible browser tab' in the prompt already gives you the EXACT url, copy it VERBATIM character-for-character and DO NOT call copy_active_url. Only call copy_active_url if no exact URL was provided.",
   "3. When saving a webpage to a markdown file: use the exact URL from 'Visible browser tab' (or call copy_active_url once), then call write_file directly and done IMMEDIATELY (never rewrite the same file).",
   "4. In chat apps (QQ, MUSE, etc.), ALWAYS click inside the bottom message input box (e.g. '+ 消息' or blank editor above '发送'), type your NEW message, and send it (Enter or Send button). NEVER treat old chat history bubbles as already sent. If the 'Target:' hint confirms the active chat already matches the recipient, click the input box directly without clicking the sidebar.",
@@ -1391,7 +1392,7 @@ export async function runFastGridCuaLoop(
   if (isSendMessageTask && requestedSend) {
     const initCtx =
       typeof worker.getActiveChatContext === "function"
-        ? await worker.getActiveChatContext(signal).catch(() => null)
+        ? await worker.getActiveChatContext(signal, requestedSend.app, false).catch(() => null)
         : null;
     if (initCtx?.activeChatTitle === "__LOGIN_REQUIRED__") {
       targetVerification = {
@@ -1702,11 +1703,31 @@ export async function runFastGridCuaLoop(
           turnErr = "PREMATURE_DONE_NO_SEND";
           break;
         }
-        // If a send-message batch typed+entered in the same turn, defer done to next turn so visual bubble is verified.
+        // If send-message batch typed+entered AND targetVerification is already UIA-verified, accept done immediately!
         if (isSendMessageTask && (typedInThisTurn || pressedEnterInThisTurn) && !wroteFileThisTurn) {
-          feedbackLine =
-            "Message was just typed/sent in this batch. Check the screenshot: if the NEW message bubble is visible in the target chat, call done NOW.";
-          break;
+          if (!targetVerification?.verified) {
+            feedbackLine =
+              "Message was just typed/sent in this batch. Check the screenshot: if the NEW message bubble is visible in the target chat, call done NOW.";
+            break;
+          }
+        }
+        if (
+          isSendMessageTask &&
+          requestedSend &&
+          typeof worker.getActiveChatContext === "function" &&
+          !targetVerification?.verified
+        ) {
+          return {
+            ok: false,
+            circuitBroken: true,
+            model,
+            assistantText: "未能在目标聊天窗口核验发送会话标题，已 fail-closed 停止（严禁误发）。",
+            steps,
+            usage,
+            toolEvents,
+            ...(targetVerification ? { targetVerification } : {}),
+            error: "TARGET_UNVERIFIED",
+          };
         }
         turnVerbs.push(v);
         steps.push({
@@ -1772,10 +1793,44 @@ export async function runFastGridCuaLoop(
         const ny = toNormY(py);
         const btn = (action.args.button as "left" | "right" | "middle") ?? "left";
         const isPossibleSendClick =
-          isSendMessageTask && hasTypedInTargetChat && v === "click" && btn === "left";
-        if (isPossibleSendClick && resolvedCanonical && typeof worker.getActiveChatContext === "function") {
-          const vCtx = await worker.getActiveChatContext(signal).catch(() => null);
-          if (vCtx?.activeChatTitle === "__LOGIN_REQUIRED__") {
+          isSendMessageTask &&
+          hasTypedInTargetChat &&
+          v === "click" &&
+          btn === "left" &&
+          /qq|muse|声潮|wechat|微信|飞书|feishu/i.test(fgTitle);
+        if (isPossibleSendClick && requestedSend && typeof worker.getActiveChatContext === "function") {
+          const vCtx = await worker.getActiveChatContext(signal, requestedSend.app, true).catch(() => null);
+          if (!vCtx?.ok) {
+            targetMismatchCount += 1;
+            execOk = false;
+            execErr = "TARGET_WINDOW_NOT_FOREGROUND";
+            if (targetVerification) {
+              targetVerification = {
+                ...targetVerification,
+                ...(vCtx?.windowTitle ? { activeChatTitle: vCtx.windowTitle } : {}),
+                verified: false,
+                reason: "TARGET_WINDOW_NOT_FOREGROUND",
+              };
+            }
+            if (targetMismatchCount >= 2) {
+              return {
+                ok: false,
+                circuitBroken: true,
+                model,
+                assistantText: `目标应用“${requestedSend.app ?? requestedSend.rawTarget}”不在前台，已阻止误发。`,
+                steps,
+                usage,
+                toolEvents,
+                ...(targetVerification ? { targetVerification } : {}),
+                error: "TARGET_WINDOW_NOT_FOREGROUND",
+              };
+            }
+            feedbackLine = `BLOCKED SEND: Requested app "${requestedSend.app ?? requestedSend.rawTarget}" is NOT the foreground window (got "${vCtx?.windowTitle ?? ""}"). Focus "${requestedSend.app ?? requestedSend.rawTarget}" first before sending!`;
+            turnOk = false;
+            turnErr = execErr;
+            break;
+          }
+          if (vCtx.activeChatTitle === "__LOGIN_REQUIRED__") {
             return {
               ok: false,
               model,
@@ -1787,16 +1842,42 @@ export async function runFastGridCuaLoop(
               error: "CHAT_APP_LOGIN_REQUIRED",
             };
           }
-          if (vCtx?.activeChatTitle && !chatTitlesMatch(vCtx.activeChatTitle, resolvedCanonical)) {
+          if (!resolvedCanonical) {
+            const rr = resolveTargetName(requestedSend.rawTarget, vCtx.candidates ?? [], { aliases: aliasStore });
+            targetVerification = {
+              rawTarget: requestedSend.rawTarget,
+              ...(rr.canonical ? { canonical: rr.canonical } : {}),
+              ...(rr.source ? { source: rr.source } : {}),
+              status: rr.status,
+              ...(vCtx.activeChatTitle ? { activeChatTitle: vCtx.activeChatTitle } : {}),
+              verified: false,
+              candidates: rr.candidates,
+              ...(rr.reason ? { reason: rr.reason } : {}),
+            };
+            if (rr.status !== "resolved" || !rr.canonical) {
+              return {
+                ok: false,
+                model,
+                assistantText: `目标“${requestedSend.rawTarget}”未能唯一解析，已阻止误发。`,
+                steps,
+                usage,
+                toolEvents,
+                targetVerification,
+                error: rr.status === "ambiguous" ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+              };
+            }
+            resolvedCanonical = rr.canonical;
+          }
+          if (!vCtx.activeChatTitle || !chatTitlesMatch(vCtx.activeChatTitle, resolvedCanonical)) {
             targetMismatchCount += 1;
             execOk = false;
             execErr = "TARGET_TITLE_MISMATCH";
             if (targetVerification) {
               targetVerification = {
                 ...targetVerification,
-                activeChatTitle: vCtx.activeChatTitle,
+                ...(vCtx.activeChatTitle ? { activeChatTitle: vCtx.activeChatTitle } : {}),
                 verified: false,
-                reason: `EXPECTED_${resolvedCanonical}_GOT_${vCtx.activeChatTitle}`,
+                reason: `EXPECTED_${resolvedCanonical}_GOT_${vCtx.activeChatTitle ?? ""}`,
               };
             }
             if (targetMismatchCount >= 2) {
@@ -1804,7 +1885,7 @@ export async function runFastGridCuaLoop(
                 ok: false,
                 circuitBroken: true,
                 model,
-                assistantText: `当前会话标题“${vCtx.activeChatTitle}”与目标“${resolvedCanonical}”不匹配，已阻止误发。`,
+                assistantText: `当前会话标题“${vCtx.activeChatTitle ?? ""}”与目标“${resolvedCanonical}”不匹配，已阻止误发。`,
                 steps,
                 usage,
                 toolEvents,
@@ -1812,12 +1893,12 @@ export async function runFastGridCuaLoop(
                 error: "TARGET_TITLE_MISMATCH",
               };
             }
-            feedbackLine = `BLOCKED SEND: Active chat header "${vCtx.activeChatTitle}" does NOT match target "${resolvedCanonical}". Click "${resolvedCanonical}" first before sending!`;
+            feedbackLine = `BLOCKED SEND: Active chat header "${vCtx.activeChatTitle ?? ""}" does NOT match target "${resolvedCanonical}". Click "${resolvedCanonical}" first before sending!`;
             turnOk = false;
             turnErr = execErr;
             break;
           }
-          if (vCtx?.activeChatTitle && targetVerification) {
+          if (targetVerification) {
             targetVerification = { ...targetVerification, activeChatTitle: vCtx.activeChatTitle, verified: true };
           }
         }
@@ -1893,9 +1974,39 @@ export async function runFastGridCuaLoop(
       } else if (v === "press") {
         const combo = String(action.args.combo ?? "");
         const cl = combo.toLowerCase();
-        if (cl === "enter" && isSendMessageTask && hasTypedInTargetChat && resolvedCanonical && typeof worker.getActiveChatContext === "function") {
-          const vCtx = await worker.getActiveChatContext(signal).catch(() => null);
-          if (vCtx?.activeChatTitle === "__LOGIN_REQUIRED__") {
+        if (cl === "enter" && isSendMessageTask && hasTypedInTargetChat && requestedSend && typeof worker.getActiveChatContext === "function") {
+          const vCtx = await worker.getActiveChatContext(signal, requestedSend.app, true).catch(() => null);
+          if (!vCtx?.ok) {
+            targetMismatchCount += 1;
+            execOk = false;
+            execErr = "TARGET_WINDOW_NOT_FOREGROUND";
+            if (targetVerification) {
+              targetVerification = {
+                ...targetVerification,
+                ...(vCtx?.windowTitle ? { activeChatTitle: vCtx.windowTitle } : {}),
+                verified: false,
+                reason: "TARGET_WINDOW_NOT_FOREGROUND",
+              };
+            }
+            if (targetMismatchCount >= 2) {
+              return {
+                ok: false,
+                circuitBroken: true,
+                model,
+                assistantText: `目标应用“${requestedSend.app ?? requestedSend.rawTarget}”不在前台，已阻止误发。`,
+                steps,
+                usage,
+                toolEvents,
+                ...(targetVerification ? { targetVerification } : {}),
+                error: "TARGET_WINDOW_NOT_FOREGROUND",
+              };
+            }
+            feedbackLine = `BLOCKED SEND: Requested app "${requestedSend.app ?? requestedSend.rawTarget}" is NOT the foreground window (got "${vCtx?.windowTitle ?? ""}"). Focus "${requestedSend.app ?? requestedSend.rawTarget}" first before pressing Enter!`;
+            turnOk = false;
+            turnErr = execErr;
+            break;
+          }
+          if (vCtx.activeChatTitle === "__LOGIN_REQUIRED__") {
             return {
               ok: false,
               model,
@@ -1907,16 +2018,42 @@ export async function runFastGridCuaLoop(
               error: "CHAT_APP_LOGIN_REQUIRED",
             };
           }
-          if (vCtx?.activeChatTitle && !chatTitlesMatch(vCtx.activeChatTitle, resolvedCanonical)) {
+          if (!resolvedCanonical) {
+            const rr = resolveTargetName(requestedSend.rawTarget, vCtx.candidates ?? [], { aliases: aliasStore });
+            targetVerification = {
+              rawTarget: requestedSend.rawTarget,
+              ...(rr.canonical ? { canonical: rr.canonical } : {}),
+              ...(rr.source ? { source: rr.source } : {}),
+              status: rr.status,
+              ...(vCtx.activeChatTitle ? { activeChatTitle: vCtx.activeChatTitle } : {}),
+              verified: false,
+              candidates: rr.candidates,
+              ...(rr.reason ? { reason: rr.reason } : {}),
+            };
+            if (rr.status !== "resolved" || !rr.canonical) {
+              return {
+                ok: false,
+                model,
+                assistantText: `目标“${requestedSend.rawTarget}”未能唯一解析，已阻止误发。`,
+                steps,
+                usage,
+                toolEvents,
+                targetVerification,
+                error: rr.status === "ambiguous" ? "TARGET_AMBIGUOUS" : "TARGET_NOT_FOUND",
+              };
+            }
+            resolvedCanonical = rr.canonical;
+          }
+          if (!vCtx.activeChatTitle || !chatTitlesMatch(vCtx.activeChatTitle, resolvedCanonical)) {
             targetMismatchCount += 1;
             execOk = false;
             execErr = "TARGET_TITLE_MISMATCH";
             if (targetVerification) {
               targetVerification = {
                 ...targetVerification,
-                activeChatTitle: vCtx.activeChatTitle,
+                ...(vCtx.activeChatTitle ? { activeChatTitle: vCtx.activeChatTitle } : {}),
                 verified: false,
-                reason: `EXPECTED_${resolvedCanonical}_GOT_${vCtx.activeChatTitle}`,
+                reason: `EXPECTED_${resolvedCanonical}_GOT_${vCtx.activeChatTitle ?? ""}`,
               };
             }
             if (targetMismatchCount >= 2) {
@@ -1924,7 +2061,7 @@ export async function runFastGridCuaLoop(
                 ok: false,
                 circuitBroken: true,
                 model,
-                assistantText: `当前会话标题“${vCtx.activeChatTitle}”与目标“${resolvedCanonical}”不匹配，已阻止误发。`,
+                assistantText: `当前会话标题“${vCtx.activeChatTitle ?? ""}”与目标“${resolvedCanonical}”不匹配，已阻止误发。`,
                 steps,
                 usage,
                 toolEvents,
@@ -1932,12 +2069,12 @@ export async function runFastGridCuaLoop(
                 error: "TARGET_TITLE_MISMATCH",
               };
             }
-            feedbackLine = `BLOCKED SEND: Active chat header "${vCtx.activeChatTitle}" does NOT match target "${resolvedCanonical}". Click "${resolvedCanonical}" first before pressing Enter!`;
+            feedbackLine = `BLOCKED SEND: Active chat header "${vCtx.activeChatTitle ?? ""}" does NOT match target "${resolvedCanonical}". Click "${resolvedCanonical}" first before pressing Enter!`;
             turnOk = false;
             turnErr = execErr;
             break;
           }
-          if (vCtx?.activeChatTitle && targetVerification) {
+          if (targetVerification) {
             targetVerification = { ...targetVerification, activeChatTitle: vCtx.activeChatTitle, verified: true };
           }
         }
@@ -2196,6 +2333,7 @@ export async function runFastGridCuaLoop(
     steps,
     usage,
     toolEvents,
+    ...(targetVerification ? { targetVerification } : {}),
     error: "MAX_STEPS_EXCEEDED",
   };
 }

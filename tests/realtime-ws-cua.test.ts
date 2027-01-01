@@ -1098,4 +1098,51 @@ describe("realtime-ws-cua", () => {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
   });
+
+  it("verify_stage blocks Enter send with TARGET_WINDOW_NOT_FOREGROUND when wrong app (Feishu) is focused", async () => {
+    let enterCalls = 0;
+    const replies = ['type "hello"\npress enter', 'press enter', 'done "ok"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop('打开记事本翻译后发给QQ里的“我的手机”', {
+        worker: makeFakeWorker({
+          async getActiveChatContext(_sig, _pref, fgOnly) {
+            if (fgOnly) return { ok: false, windowTitle: "飞书", activeChatTitle: "", candidates: [] };
+            return { ok: false, windowTitle: "", activeChatTitle: "", candidates: [] };
+          },
+          async press(combo) {
+            if (combo.toLowerCase() === "enter") enterCalls += 1;
+            return { ok: true };
+          },
+        }),
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-wrong-app",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        maxSteps: 6,
+      });
+      assert.equal(res.ok, false);
+      assert.equal(res.error, "TARGET_WINDOW_NOT_FOREGROUND");
+      assert.equal(enterCalls, 0);
+      assert.equal(res.targetVerification?.verified, false);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });
