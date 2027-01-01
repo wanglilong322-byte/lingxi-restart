@@ -680,6 +680,8 @@ const PS_HOST_SCRIPT = [
   "    } elseif ($op -eq 'press') {",
   "      [LingxiWinNative]::PressCombo([string]$req.combo)",
   "      $out = @{ ok = $true }",
+  "    } elseif ($op -eq 'fg_title') {",
+  "      $out = @{ ok = $true; title = [LingxiWinNative]::GetForegroundTitle() }",
   "    } elseif ($op -eq 'focus_window') {",
   "      $t = [LingxiWinNative]::FocusByQuery([string]$req.query)",
   "      if ($t.Length -gt 0) { $out = @{ ok = $true; title = $t } } else { $out = @{ ok = $false; error = ('NO_WINDOW_MATCHED: ' + [string]$req.query) } }",
@@ -932,6 +934,10 @@ export class PersistentWinNativeWorker {
 
   async press(combo: string, signal?: AbortSignal): Promise<WinOpResult> {
     return (await this.sendOp({ op: "press", combo }, 5_000, signal)) as unknown as WinOpResult;
+  }
+
+  async getForegroundTitle(signal?: AbortSignal): Promise<WinOpResult> {
+    return (await this.sendOp({ op: "fg_title" }, 3_000, signal)) as unknown as WinOpResult;
   }
 
   async focusWindow(query: string, signal?: AbortSignal): Promise<WinOpResult> {

@@ -36,6 +36,9 @@ export interface CuaStepRecord {
   aborted?: boolean;
   vlmMs: number;
   actionMs: number;
+  captureMs?: number;
+  uiWaitMs?: number;
+  batchSize?: number;
   reason?: string;
   finishReason?: string;
   reasoningTokens?: number;

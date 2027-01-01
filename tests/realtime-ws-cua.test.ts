@@ -8,6 +8,7 @@ import { WebSocketServer } from "ws";
 import {
   isRealtimeWsLlmConfig,
   parseRealtimeCommand,
+  parseRealtimeCommands,
   runFastGridCuaLoop,
   runRealtimeWsCuaLoop,
 } from "../src/desktop/realtime-ws-cua.ts";
@@ -654,6 +655,93 @@ describe("realtime-ws-cua", () => {
       assert.ok(seenPrompts.some((p) => p.includes("Stop waiting!")));
       assert.ok(Math.abs((seenClicks[0]?.nx ?? 0) - 500) <= 2);
       assert.ok(Math.abs((seenClicks[0]?.ny ?? 0) - 500) <= 2);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
+
+  it("parseRealtimeCommands supports multi-line batch, <system> wrapper, and bare hotkey", () => {
+    const sys = parseRealtimeCommands("\n\n<system>click 900 400</system>");
+    assert.equal(sys.actions.length, 1);
+    assert.equal(sys.actions[0]?.verb, "click");
+    assert.deepEqual(sys.actions[0]?.args, { nx: 900, ny: 400, button: "left" });
+
+    const bare = parseRealtimeCommands("alt+f4");
+    assert.equal(bare.actions.length, 1);
+    assert.equal(bare.actions[0]?.verb, "press");
+    assert.deepEqual(bare.actions[0]?.args, { combo: "alt+f4" });
+
+    const batch = parseRealtimeCommands('click 800 520\ntype "hello"\nenter\ndone "sent"');
+    assert.equal(batch.actions.length, 4);
+    assert.deepEqual(batch.actions.map((a) => a.verb), ["click", "type", "press", "done"]);
+    assert.deepEqual(batch.actions[2]?.args, { combo: "enter" });
+  });
+
+  it("runFastGridCuaLoop executes multi-action batch in 1 turn and stops immediately on error", async () => {
+    const events: string[] = [];
+    const worker = makeFakeWorker({
+      async click() {
+        events.push("click");
+        return { ok: true, foreground: { hwnd: 1, title: "QQ" } };
+      },
+      async type() {
+        events.push("type");
+        return { ok: true };
+      },
+      async press(combo) {
+        events.push(`press:${combo}`);
+        return { ok: true };
+      },
+      async focusWindow(q) {
+        events.push(`focus:${q}`);
+        return { ok: false, error: "NO_WINDOW_MATCHED" };
+      },
+    });
+    const replies = [
+      'focus_window "Missing"\ntype "should_not_run"',
+      'click 800 520\ntype "hi"\npress enter\ndone "sent"',
+      'done "verified"',
+    ];
+    let turn = 0;
+
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: {
+            prompt_tokens: 60,
+            completion_tokens: 10,
+            total_tokens: 70,
+            completion_tokens_details: { reasoning_tokens: 0 },
+          },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop("发消息给QQ", {
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-relay",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        worker,
+        maxSteps: 6,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.steps.length, 3);
+      assert.deepEqual(events, ["focus:Missing", "click", "type", "press:enter"]);
+      assert.equal(res.steps[0]?.ok, false);
+      assert.equal(res.steps[1]?.action, "batch(click,type,press)");
+      assert.equal(res.steps[1]?.batchSize, 3);
+      assert.equal(res.steps[2]?.action, "done");
     } finally {
       await new Promise<void>((r) => server.close(() => r()));
     }
