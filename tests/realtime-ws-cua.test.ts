@@ -851,4 +851,43 @@ describe("realtime-ws-cua", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("runFastGridCuaLoop drops trailing wait and clamps mid-batch wait to <=250ms", async () => {
+    const replies = ['click 640 360\nwait 1500\npress alt+f4\nwait 1500', 'done "ok"'];
+    let turn = 0;
+    const server = http.createServer((_req, res) => {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(
+        JSON.stringify({
+          choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+          usage: { prompt_tokens: 40, completion_tokens: 8, total_tokens: 48 },
+        }),
+      );
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const t0 = Date.now();
+      const res = await runFastGridCuaLoop("点击并关闭", {
+        worker: makeFakeWorker(),
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-wait-clamp",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        maxSteps: 4,
+      });
+      const elapsed = Date.now() - t0;
+      assert.equal(res.ok, true);
+      assert.equal(res.steps[0]?.action, "batch(click,wait,press)");
+      assert.equal(res.steps[0]?.batchSize, 3);
+      assert.ok(elapsed < 900, `expected <900ms after clamping wait, got ${elapsed}ms`);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

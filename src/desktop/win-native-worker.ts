@@ -1,4 +1,5 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -682,11 +683,24 @@ public static class LingxiWinNative {
 }
 `;
 
+const BRIDGE_DLL_HASH = crypto.createHash("sha256").update(CSHARP_BRIDGE_CODE).digest("hex").slice(0, 16);
+const BRIDGE_DLL_PATH = path.join(os.tmpdir(), `lingxi-win-native-${BRIDGE_DLL_HASH}.dll`).replace(/'/g, "''");
+
 const PS_HOST_SCRIPT = [
   "[Console]::InputEncoding = [System.Text.Encoding]::UTF8",
   "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
   "try {",
-  `  Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes -ErrorAction Stop`,
+  `  $dllPath = '${BRIDGE_DLL_PATH}'`,
+  "  if (Test-Path -LiteralPath $dllPath) {",
+  "    [System.Reflection.Assembly]::LoadFrom($dllPath) | Out-Null",
+  "  } else {",
+  "    try {",
+  `      Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes -OutputAssembly $dllPath -ErrorAction Stop`,
+  "      [System.Reflection.Assembly]::LoadFrom($dllPath) | Out-Null",
+  "    } catch {",
+  `      Add-Type -TypeDefinition @'\n${CSHARP_BRIDGE_CODE}\n'@ -ReferencedAssemblies System.Drawing,System.Windows.Forms,UIAutomationClient,UIAutomationTypes -ErrorAction Stop`,
+  "    }",
+  "  }",
   "} catch {",
   "  $msg = ($_.Exception.Message -replace '[\\r\\n]+', ' ')",
   "  [Console]::Out.WriteLine((@{ ok = $false; fatal = $true; error = $msg } | ConvertTo-Json -Compress))",

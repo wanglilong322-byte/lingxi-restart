@@ -106,8 +106,9 @@ export const HTTP_PIXEL_SYSTEM_PROMPT = [
   '  say "brief status"',
   '  done "brief factual result"',
   "Batching & speed rules:",
-  "1. Batch deterministic sequential actions in ONE turn! Examples:",
+  "1. Batch deterministic sequential actions in ONE turn! NEVER insert wait after open_app/click/type/press or at the end of a batch — the engine auto-waits for UI settle.",
   '   - open_app "Notepad"\\ntype "hello"\\npress alt+f4   (stop there so you can see the Save dialog!)',
+  '   - When a dialog closes and the target chat input is already visible: click <不保存 X Y>\\nclick <QQ input X Y>\\ntype "<translation>"\\npress enter',
   '   - click 800 520\\ntype "hello"\\npress enter          (for visible chat input boxes)',
   '   - write_file "C:\\path\\note.md" "..."\\ndone "saved"',
   "   Stop a batch BEFORE any popup/dialog/window whose button coordinates are not yet visible.",
@@ -1120,7 +1121,7 @@ async function callHttpGridModel(
   const apiKey = llmConfig.apiKey || "local-no-key";
   const timeoutSig = AbortSignal.timeout(Math.max(1000, timeoutMs));
   const fetchSig = signal ? AbortSignal.any([signal, timeoutSig]) : timeoutSig;
-  const trimmedHistory = history.slice(-10);
+  const trimmedHistory = history.slice(-4);
 
   let res: Response;
   if (llmConfig.api === "anthropic-messages") {
@@ -1467,7 +1468,11 @@ export async function runFastGridCuaLoop(
 
     history.push({ user: promptText, assistant: reply.slice(0, 600) });
 
-    const { actions, says } = parseRealtimeCommands(reply, 6);
+    const { actions: rawActions, says } = parseRealtimeCommands(reply, 6);
+    const actions = [...rawActions];
+    while (actions.length > 1 && actions[actions.length - 1]!.verb === "wait") {
+      actions.pop();
+    }
     if (actions.length === 0) {
       const truncated = isTruncatedGridFinishReason(finishReason);
       const errCode = truncated ? "VLM_TRUNCATED_LENGTH" : says.length > 0 ? "SAY_WITHOUT_ACTION" : "UNPARSED_REPLY";
@@ -1599,7 +1604,7 @@ export async function runFastGridCuaLoop(
             : prevVerb === "click" && (v === "click" || v === "double_click")
               ? 150
               : (prevVerb === "type" || prevVerb === "replace_text") && v === "press"
-                ? 40
+                ? (String(action.args.combo ?? "").toLowerCase() === "alt+f4" ? 120 : 40)
                 : 0;
         if (interMs > 0) {
           const wt0 = Date.now();
@@ -1772,7 +1777,7 @@ export async function runFastGridCuaLoop(
                 }
                 await sleep(40, signal);
               }
-              await sleep(80, signal);
+              await sleep(280, signal);
             } else {
               await sleep(450, signal);
             }
@@ -1828,7 +1833,8 @@ export async function runFastGridCuaLoop(
         sameClickStreak = 0;
         toolEvents.push({ toolName: "write_file", args: { path: targetPath, len: content.length }, isError: !execOk });
       } else if (v === "wait") {
-        const ms = Number(action.args.ms ?? 600);
+        const rawMs = Number(action.args.ms ?? 600);
+        const ms = actions.length > 1 ? Math.min(250, Math.max(0, rawMs)) : Math.min(1500, Math.max(100, rawMs));
         const wt0 = Date.now();
         await sleep(ms, signal);
         turnUiWaitMs += Date.now() - wt0;
@@ -1865,7 +1871,7 @@ export async function runFastGridCuaLoop(
     }
 
     const postWaitT0 = Date.now();
-    await sleep(100, signal);
+    await sleep(30, signal);
     turnUiWaitMs += Date.now() - postWaitT0;
 
     const firstA = lastExecAction ?? actions[0]!;
