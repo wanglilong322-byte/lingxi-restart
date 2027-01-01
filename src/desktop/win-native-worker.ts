@@ -34,6 +34,7 @@ export interface WinCaptureOptions {
   maxBytes?: number;
   crosshair?: { nx: number; ny: number } | null;
   grid?: boolean;
+  gridSpace?: "norm1000" | "pixel";
   signal?: AbortSignal;
   timeoutMs?: number;
 }
@@ -382,15 +383,33 @@ public static class LingxiWinNative {
     return false;
   }
 
+  private static bool IsBrowserTitle(string title) {
+    string t = (title ?? "").ToLowerInvariant();
+    return t.Contains("chrome") || t.Contains("edge") || t.Contains("firefox") || t.Contains("brave") || t.Contains("opera") || t.Contains("arc");
+  }
+
   public static string CopyActiveBrowserUrl() {
     string saved = ReadClipboardText();
     try {
+      string fg = GetForegroundTitle();
+      if (!IsBrowserTitle(fg)) {
+        string focused = FocusByQuery("chrome");
+        if (focused.Length == 0) focused = FocusByQuery("edge");
+        if (focused.Length > 0) Thread.Sleep(140);
+      }
       WriteClipboardText("");
-      PressCombo("ctrl+l");
-      Thread.Sleep(100);
-      PressCombo("ctrl+c");
+      PressCombo("alt+d");
       Thread.Sleep(140);
+      PressCombo("ctrl+c");
+      Thread.Sleep(160);
       string copied = ReadClipboardText().Trim();
+      if (copied.Length == 0) {
+        PressCombo("f6");
+        Thread.Sleep(120);
+        PressCombo("ctrl+c");
+        Thread.Sleep(160);
+        copied = ReadClipboardText().Trim();
+      }
       PressCombo("esc");
       Thread.Sleep(40);
       if (copied.Length > 0 && !copied.StartsWith("http://") && !copied.StartsWith("https://") && copied.Contains(".")) {
@@ -411,6 +430,7 @@ public static class LingxiWinNative {
     if (q.Contains("notepad")) { queries.Add("记事本"); queries.Add("无标题"); }
     if (q.Contains("灵犀·声潮") || q.Contains("声潮")) { queries.Add("muse-02"); queries.Add("muse"); }
     if (q.Contains("抖音")) { queries.Add("douyin"); }
+    if (q.Contains("douyin")) { queries.Add("抖音"); }
     if (q.Contains("浏览器")) { queries.Add("chrome"); queries.Add("edge"); }
 
     IntPtr bestHwnd = IntPtr.Zero;
@@ -448,7 +468,7 @@ public static class LingxiWinNative {
     return bestTitle;
   }
 
-  public static string[] CaptureAnnotated(int maxW, int startQ, int maxBytes, bool drawGrid, bool hasCross, double cnx, double cny) {
+  public static string[] CaptureAnnotated(int maxW, int startQ, int maxBytes, bool drawGrid, bool hasCross, double cnx, double cny, bool pixelGrid) {
     EnsureDpi();
     int sw = Math.Max(1, GetSystemMetrics(0));
     int sh = Math.Max(1, GetSystemMetrics(1));
@@ -494,23 +514,44 @@ public static class LingxiWinNative {
             using (SolidBrush bBrush = new SolidBrush(Color.FromArgb(165, 0, 0, 0)))
             using (SolidBrush tBrush = new SolidBrush(Color.FromArgb(240, 0, 245, 255)))
             using (Font font = new Font("Consolas", 9, FontStyle.Bold)) {
-              for (int n = 100; n < 1000; n += 100) {
-                int gx = (int)Math.Round(n / 1000.0 * (nw - 1));
-                int gy = (int)Math.Round(n / 1000.0 * (nh - 1));
-                g.DrawLine(gPen, gx, 0, gx, nh - 1);
-                g.DrawLine(gPen, 0, gy, nw - 1, gy);
-                string lbl = n.ToString();
-                g.FillRectangle(bBrush, Math.Max(0, gx - 14), 0, 28, 14);
-                g.DrawString(lbl, font, tBrush, Math.Max(0, gx - 13), 0);
-                g.FillRectangle(bBrush, 0, Math.Max(0, gy - 7), 28, 14);
-                g.DrawString(lbl, font, tBrush, 1, Math.Max(0, gy - 7));
+              if (pixelGrid) {
+                for (int px = 100; px < nw; px += 100) {
+                  g.DrawLine(gPen, px, 0, px, nh - 1);
+                  string lbl = px.ToString();
+                  int lw = lbl.Length * 7 + 6;
+                  g.FillRectangle(bBrush, Math.Max(0, px - lw / 2), 0, lw, 14);
+                  g.DrawString(lbl, font, tBrush, Math.Max(0, px - lw / 2 + 2), 0);
+                }
+                for (int py = 100; py < nh; py += 100) {
+                  g.DrawLine(gPen, 0, py, nw - 1, py);
+                  string lbl = py.ToString();
+                  int lw = lbl.Length * 7 + 6;
+                  g.FillRectangle(bBrush, 0, Math.Max(0, py - 7), lw, 14);
+                  g.DrawString(lbl, font, tBrush, 1, Math.Max(0, py - 7));
+                }
+              } else {
+                for (int n = 100; n < 1000; n += 100) {
+                  int gx = (int)Math.Round(n / 1000.0 * (nw - 1));
+                  int gy = (int)Math.Round(n / 1000.0 * (nh - 1));
+                  g.DrawLine(gPen, gx, 0, gx, nh - 1);
+                  g.DrawLine(gPen, 0, gy, nw - 1, gy);
+                  string lbl = n.ToString();
+                  g.FillRectangle(bBrush, Math.Max(0, gx - 14), 0, 28, 14);
+                  g.DrawString(lbl, font, tBrush, Math.Max(0, gx - 13), 0);
+                  g.FillRectangle(bBrush, 0, Math.Max(0, gy - 7), 28, 14);
+                  g.DrawString(lbl, font, tBrush, 1, Math.Max(0, gy - 7));
+                }
               }
             }
           }
 
           if (hasCross) {
-            int cx = (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, cnx)) / 1000.0 * (nw - 1));
-            int cy = (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, cny)) / 1000.0 * (nh - 1));
+            int cx = pixelGrid
+              ? (int)Math.Round(Math.Max(0.0, Math.Min((double)(nw - 1), cnx)))
+              : (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, cnx)) / 1000.0 * (nw - 1));
+            int cy = pixelGrid
+              ? (int)Math.Round(Math.Max(0.0, Math.Min((double)(nh - 1), cny)))
+              : (int)Math.Round(Math.Max(0.0, Math.Min(1000.0, cny)) / 1000.0 * (nh - 1));
             using (Pen cPen = new Pen(Color.FromArgb(245, 255, 36, 36), 2))
             using (SolidBrush yBrush = new SolidBrush(Color.Yellow))
             using (SolidBrush bg = new SolidBrush(Color.FromArgb(220, 200, 20, 20)))
@@ -520,10 +561,11 @@ public static class LingxiWinNative {
               g.DrawLine(cPen, cx - 20, cy, cx + 20, cy);
               g.DrawLine(cPen, cx, cy - 20, cx, cy + 20);
               g.FillEllipse(yBrush, cx - 2, cy - 2, 4, 4);
-              string badge = "(" + ((int)Math.Round(cnx)).ToString() + "," + ((int)Math.Round(cny)).ToString() + ")";
-              int bx = Math.Min(nw - 68, Math.Max(2, cx + 14));
+              string badge = "(" + ((int)Math.Round(pixelGrid ? cx : cnx)).ToString() + "," + ((int)Math.Round(pixelGrid ? cy : cny)).ToString() + ")";
+              int bw = badge.Length * 6 + 8;
+              int bx = Math.Min(nw - bw - 2, Math.Max(2, cx + 14));
               int by = Math.Min(nh - 18, Math.Max(16, cy - 16));
-              g.FillRectangle(bg, bx, by, 66, 15);
+              g.FillRectangle(bg, bx, by, bw, 15);
               g.DrawString(badge, f, fg, bx + 2, by + 1);
             }
           }
@@ -614,7 +656,8 @@ const PS_HOST_SCRIPT = [
   "      $hc = ($null -ne $req.crosshair)",
   "      $cnx = if ($hc) { [double]$req.crosshair.nx } else { 0.0 }",
   "      $cny = if ($hc) { [double]$req.crosshair.ny } else { 0.0 }",
-  "      $cap = [LingxiWinNative]::CaptureAnnotated($mw, $q, $mb, $dg, $hc, $cnx, $cny)",
+  "      $pg = if ($req.gridSpace -eq 'pixel') { $true } else { $false }",
+  "      $cap = [LingxiWinNative]::CaptureAnnotated($mw, $q, $mb, $dg, $hc, $cnx, $cny, $pg)",
   "      $out = @{ ok = $true; width = [int]$cap[0]; height = [int]$cap[1]; quality = [int]$cap[2]; jpegBase64 = $cap[3]; grayBase64 = $cap[4]; foreground = @{ hwnd = [LingxiWinNative]::GetForegroundHwnd(); title = [LingxiWinNative]::GetForegroundTitle() } }",
   "    } elseif ($op -eq 'click' -or $op -eq 'double_click' -or $op -eq 'right_click') {",
   "      $btn = if ($op -eq 'right_click') { 'right' } elseif ($req.button) { [string]$req.button } else { 'left' }",
@@ -854,6 +897,7 @@ export class PersistentWinNativeWorker {
         quality: options?.quality ?? 82,
         maxBytes: options?.maxBytes ?? 185_000,
         grid: options?.grid !== false,
+        gridSpace: options?.gridSpace ?? "norm1000",
         crosshair: options?.crosshair ?? null,
       },
       options?.timeoutMs ?? 10_000,

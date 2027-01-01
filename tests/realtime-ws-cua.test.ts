@@ -565,4 +565,97 @@ describe("realtime-ws-cua", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("parseRealtimeCommand unwraps multi-parameter DSML XML for write_file and click", () => {
+    const wf = parseRealtimeCommand(
+      '<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="write_file">\n<｜｜DSML｜｜ parameter name="path" string="true">F:\\obsidian\\东哥知识库\\raw\\note.md</｜｜DSML｜｜ parameter>\n<｜｜DSML｜｜ parameter name="content" string="true"># Title\\n\\n- body</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>',
+    );
+    assert.equal(wf.action?.verb, "write_file");
+    assert.equal(wf.action?.args.path, "F:\\obsidian\\东哥知识库\\raw\\note.md");
+    assert.equal(wf.action?.args.content, "# Title\n\n- body");
+
+    const ck = parseRealtimeCommand(
+      '<｜｜DSML｜｜ invoke name="click"><｜｜DSML｜｜ parameter name="x">640</｜｜DSML｜｜ parameter><｜｜DSML｜｜ parameter name="y">360</｜｜DSML｜｜ parameter></｜｜DSML｜｜ invoke>',
+    );
+    assert.equal(ck.action?.verb, "click");
+    assert.deepEqual(ck.action?.args, { nx: 640, ny: 360, button: "left" });
+
+    const ckNoGt = parseRealtimeCommand(
+      '\n\n<｜｜DSML｜｜ calls>\n<｜｜DSML｜｜ invoke name="click" 800 350</｜｜DSML｜｜ parameter>\n</｜｜DSML｜｜ invoke>\n</｜｜DSML｜｜ calls>',
+    );
+    assert.equal(ckNoGt.action?.verb, "click");
+    assert.deepEqual(ckNoGt.action?.args, { nx: 800, ny: 350, button: "left" });
+  });
+
+  it("runFastGridCuaLoop maps 1280x720 pixel coords to 0..1000 and guards stale-bubble done + scroll/wait loops", async () => {
+    const seenClicks: Array<{ nx: number; ny: number }> = [];
+    const seenPrompts: string[] = [];
+    const worker = makeFakeWorker({
+      async click(nx, ny) {
+        seenClicks.push({ nx, ny });
+        return { ok: true, foreground: { hwnd: 1, title: "QQ" } };
+      },
+    });
+    const replies = [
+      "press alt+f4",
+      'done "already sent"',
+      "scroll 640 360 400",
+      "scroll 640 360 400",
+      "wait 100",
+      "wait 100",
+      "click 640 360",
+      'type "hello"',
+      'done "sent new message"',
+    ];
+    let turn = 0;
+
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as {
+          messages?: Array<{ role: string; content: unknown }>;
+        };
+        const last = body.messages?.[body.messages.length - 1];
+        if (last && Array.isArray(last.content)) {
+          const tp = (last.content as Array<{ type?: string; text?: string }>).find((p) => p.type === "text");
+          seenPrompts.push(String(tp?.text ?? ""));
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: replies[turn++] ?? 'done "ok"' } }],
+            usage: { prompt_tokens: 60, completion_tokens: 8, total_tokens: 68 },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop("打开记事本写一句话，关掉记事本后发给QQ我的手机", {
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-relay",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        worker,
+        maxSteps: 12,
+      });
+
+      assert.equal(res.ok, true);
+      assert.equal(res.steps[1]?.error, "PREMATURE_DONE_NO_SEND");
+      assert.ok(seenPrompts.some((p) => p.includes("NOT typed or pasted the message")));
+      assert.ok(seenPrompts.some((p) => p.includes("scrolled enough")));
+      assert.ok(seenPrompts.some((p) => p.includes("Stop waiting!")));
+      assert.ok(Math.abs((seenClicks[0]?.nx ?? 0) - 500) <= 2);
+      assert.ok(Math.abs((seenClicks[0]?.ny ?? 0) - 500) <= 2);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

@@ -83,6 +83,37 @@ export const REALTIME_SYSTEM_PROMPT = [
   "7. Never output say alone when actions are still needed.",
 ].join("\n");
 
+export const HTTP_PIXEL_SYSTEM_PROMPT = [
+  "You are a fast, precise Windows desktop assistant.",
+  "Output EXACTLY ONE executable command per turn (no markdown fences, no XML tags, no prose).",
+  "The screenshot is 1280x720 PIXELS (X: 0=left..1280=right, Y: 0=top..720=bottom). Faint cyan grid lines mark every 100 PIXELS with exact pixel labels on top (100..1200) and left (100..700).",
+  "Output REAL PIXEL coordinates X in [0..1280], Y in [0..720] directly from the cyan rulers (do NOT normalize to 0..1000).",
+  "If the previous step clicked the screen, a BRIGHT RED CROSSHAIR with its (x,y) pixel badge marks where the click actually landed; use it to immediately adjust if it missed.",
+  "Commands:",
+  "  click X Y [left|right]",
+  "  double_click X Y",
+  "  right_click X Y",
+  "  scroll X Y DY          (DY>0 scroll down, DY<0 scroll up)",
+  '  type "text"            (UTF-16 Unicode direct typing; never touches clipboard; \\n uses Shift+Enter)',
+  '  replace_text "text"    (Ctrl+A, Backspace, then type; use when an input box already has draft text)',
+  "  press ctrl+s           (enter, esc, backspace, tab, ctrl+a, ctrl+c, ctrl+v, ctrl+l, alt+f4, shift+enter)",
+  '  open_app "Name"        (e.g. "记事本", "Notepad", "Obsidian", "Chrome")',
+  '  focus_window "keyword" (bring an existing open/occluded window to foreground by title substring)',
+  '  open_url "https://..."',
+  "  copy_active_url        (reads the EXACT URL from the active browser address bar without touching user clipboard)",
+  '  write_file "C:\\full\\path.md" "markdown content"',
+  "  wait 600",
+  '  say "brief status"',
+  '  done "brief factual result"',
+  "Key rules:",
+  "1. Whenever you need the exact URL of a browser video or webpage, call copy_active_url ONCE first (focus the browser first if needed) instead of transcribing digits from pixels.",
+  "2. When saving a webpage to a markdown file: call copy_active_url once, scroll at most 1-2 times if you need more detail, then call write_file directly with that exact URL. Once write_file succeeds on disk, call done IMMEDIATELY (never rewrite the same file).",
+  "3. In chat apps (QQ, MUSE, etc.), ALWAYS click inside the bottom message input box (e.g. '+ 消息' or blank editor above '发送'), type your NEW message, and send it (Enter or Send button). NEVER treat old chat history bubbles as already sent.",
+  "4. Once your NEW message visibly appears in the chat or the recipient acknowledges it, call done IMMEDIATELY (do NOT keep calling wait).",
+  "5. If a target window is occluded or in the background, call focus_window \"keyword\" directly.",
+  "6. Never fabricate completion. Never output say alone when actions are still needed.",
+].join("\n");
+
 export function isReadOnlyOrNoActionPrompt(prompt: string): boolean {
   return /不要点击|不要打开|只用\s*say|不要操作|仅回复|只回复|看看|查看|检查屏幕|截图看看/i.test(prompt);
 }
@@ -158,9 +189,86 @@ export function parseRealtimeCommand(reply: string): {
   if (targetMatch?.[1]) {
     text = targetMatch[1].trim();
   } else {
-    const invokeMatch = /<[^>]*invoke\s+name="([a-zA-Z_][a-zA-Z0-9_]*)"[^>]*>([\s\S]*?)<\/[^>]*>/i.exec(text);
+    const invokeNoGt = /<[^>]*invoke\s+name="([a-zA-Z_][a-zA-Z0-9_]*)"\s+([^<>]+?)<\/[^>]*>/i.exec(text);
+    const invokeMatch = invokeNoGt
+      ?? /<[^>]*invoke\s+name="([a-zA-Z_][a-zA-Z0-9_]*)"[^>]*>([\s\S]*?)<\/[^>]*invoke[^>]*>/i.exec(text)
+      ?? /<[^>]*invoke\s+name="([a-zA-Z_][a-zA-Z0-9_]*)"[^>]*>([\s\S]*?)<\/[^>]*>/i.exec(text);
     if (invokeMatch?.[1]) {
-      const argsClean = (invokeMatch[2] ?? "").replace(/<\/?[^>]+>/g, " ").trim();
+      const verb = invokeMatch[1].toLowerCase();
+      const body = invokeMatch[2] ?? "";
+      const namedParams: Record<string, string> = {};
+      const posParams: string[] = [];
+      const paramRe = /<[^>]*parameter(?:\s+[^>]*?name="([^"]+)")?[^>]*>([\s\S]*?)<\/[^>]*parameter[^>]*>/gi;
+      let pm: RegExpExecArray | null;
+      while ((pm = paramRe.exec(body)) !== null) {
+        const val = (pm[2] ?? "").trim();
+        if (pm[1]) {
+          namedParams[pm[1].toLowerCase()] = val;
+        }
+        posParams.push(val);
+      }
+      if (Object.keys(namedParams).length > 0 || posParams.length > 0) {
+        if (verb === "write_file") {
+          const p = namedParams.path ?? namedParams.file ?? posParams[0] ?? "";
+          const c = namedParams.content ?? namedParams.text ?? posParams[1] ?? "";
+          if (p) {
+            const unescContent = c.replace(/\\n/g, "\n").replace(/\\t/g, "\t");
+            return {
+              action: {
+                verb: "write_file",
+                args: { path: p, content: unescContent },
+                raw: `write_file "${p}" "${unescContent.slice(0, 80)}"`,
+              },
+              says: [],
+            };
+          }
+        } else if (verb === "click" || verb === "double_click" || verb === "right_click") {
+          const xs = namedParams.x ?? posParams[0] ?? "";
+          const ys = namedParams.y ?? posParams[1] ?? "";
+          const btn = (namedParams.button ?? posParams[2] ?? (verb === "right_click" ? "right" : "left")).toLowerCase();
+          const xn = Number(xs);
+          const yn = Number(ys);
+          if (Number.isFinite(xn) && Number.isFinite(yn)) {
+            return {
+              action: { verb: verb as RealtimeVerb, args: { nx: xn, ny: yn, button: btn }, raw: `${verb} ${xn} ${yn}` },
+              says: [],
+            };
+          }
+        } else if (verb === "scroll") {
+          const xn = Number(namedParams.x ?? posParams[0] ?? 640);
+          const yn = Number(namedParams.y ?? posParams[1] ?? 360);
+          const dy = Number(namedParams.dy ?? namedParams.delta ?? posParams[2] ?? 400);
+          if (Number.isFinite(xn) && Number.isFinite(yn) && Number.isFinite(dy)) {
+            return { action: { verb: "scroll", args: { nx: xn, ny: yn, dy }, raw: `scroll ${xn} ${yn} ${dy}` }, says: [] };
+          }
+        } else if (verb === "press") {
+          const combo = (namedParams.key ?? namedParams.combo ?? posParams[0] ?? "").trim();
+          if (combo) return { action: { verb: "press", args: { combo }, raw: `press ${combo}` }, says: [] };
+        } else if (verb === "wait") {
+          const msRaw = Number(namedParams.ms ?? namedParams.duration ?? posParams[0] ?? 600);
+          const ms = Number.isFinite(msRaw) ? Math.max(100, Math.min(5000, Math.round(msRaw))) : 600;
+          return { action: { verb: "wait", args: { ms }, raw: `wait ${ms}` }, says: [] };
+        } else if (verb === "copy_active_url" || verb === "noop") {
+          return { action: { verb: verb as RealtimeVerb, args: {}, raw: verb }, says: [] };
+        } else if (
+          verb === "type" ||
+          verb === "replace_text" ||
+          verb === "open_app" ||
+          verb === "focus_window" ||
+          verb === "open_url" ||
+          verb === "done" ||
+          verb === "say"
+        ) {
+          const val = namedParams.text ?? namedParams.content ?? namedParams.app ?? namedParams.query ?? namedParams.url ?? namedParams.message ?? posParams[0] ?? "";
+          if (verb === "say") {
+            return { action: null, says: [val] };
+          }
+          if (val) {
+            return { action: { verb: verb as RealtimeVerb, args: { text: val }, raw: `${verb} "${val.slice(0, 80)}"` }, says: [] };
+          }
+        }
+      }
+      const argsClean = body.replace(/<\/?[^>]+>/g, " ").trim();
       text = `${invokeMatch[1]} ${argsClean}`.trim();
     }
   }
@@ -1013,7 +1121,7 @@ async function callHttpGridModel(
       signal: fetchSig,
       body: JSON.stringify({
         model,
-        system: REALTIME_SYSTEM_PROMPT,
+        system: HTTP_PIXEL_SYSTEM_PROMPT,
         max_tokens: 4096,
         temperature: 0.1,
         messages,
@@ -1040,14 +1148,14 @@ async function callHttpGridModel(
       },
       signal: fetchSig,
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: REALTIME_SYSTEM_PROMPT }] },
+        systemInstruction: { parts: [{ text: HTTP_PIXEL_SYSTEM_PROMPT }] },
         contents,
         generationConfig: { temperature: 0.1, maxOutputTokens: 4096 },
       }),
     });
   } else {
     const messages: Array<Record<string, unknown>> = [
-      { role: "system", content: REALTIME_SYSTEM_PROMPT },
+      { role: "system", content: HTTP_PIXEL_SYSTEM_PROMPT },
     ];
     for (const h of trimmedHistory) {
       messages.push({ role: "user", content: h.user });
@@ -1177,7 +1285,8 @@ export async function runFastGridCuaLoop(
   const startedAt = Date.now();
   const remainingMs = () => Math.max(0, maxRunMs - (Date.now() - startedAt));
   const history: HttpHistoryTurn[] = [];
-  let lastClickNorm: { nx: number; ny: number } | null = null;
+  const isSendMessageTask = /发给|发送到|分享给|发到/i.test(prompt);
+  let lastClickPx: { nx: number; ny: number } | null = null;
   let lastClickFgTitle = "";
   let sameClickStreak = 0;
   let prevGrayB64: string | undefined;
@@ -1186,6 +1295,10 @@ export async function runFastGridCuaLoop(
   let noProgressStreak = 0;
   let executedCmdCount = 0;
   let zeroActionDoneRejects = 0;
+  let prematureSendDoneRejects = 0;
+  let hasTypedOrPastedAfterLeaveSource = false;
+  let consecutiveWaits = 0;
+  let consecutiveScrolls = 0;
   let consecutiveVlmErrs = 0;
   const recentCmds: string[] = [];
 
@@ -1202,9 +1315,14 @@ export async function runFastGridCuaLoop(
       quality: 82,
       maxBytes: 185_000,
       grid: true,
-      crosshair: lastClickNorm,
+      gridSpace: "pixel",
+      crosshair: lastClickPx,
       signal,
     });
+    const capW = Math.max(1, Number(cap.width ?? 1280));
+    const capH = Math.max(1, Number(cap.height ?? 720));
+    const toNormX = (px: number) => Math.round((Math.max(0, Math.min(capW - 1, px)) / Math.max(1, capW - 1)) * 1000);
+    const toNormY = (py: number) => Math.round((Math.max(0, Math.min(capH - 1, py)) / Math.max(1, capH - 1)) * 1000);
     if (!cap.ok || !cap.jpegBase64) {
       return {
         ok: false,
@@ -1326,6 +1444,23 @@ export async function runFastGridCuaLoop(
           "You called done with cmd_count=0 without executing any action, and the task is not complete yet. Execute the required desktop/file action first; only call done after verifying completion.";
         continue;
       }
+      if (isSendMessageTask && !hasTypedOrPastedAfterLeaveSource && prematureSendDoneRejects < 1) {
+        prematureSendDoneRejects += 1;
+        noProgressStreak += 1;
+        steps.push({
+          step: stepIdx,
+          action: "done_rejected",
+          ok: false,
+          error: "PREMATURE_DONE_NO_SEND",
+          vlmMs,
+          actionMs: 0,
+          reason: summary,
+        });
+        lastActionDesc = "done rejected (message not typed/pasted in target chat yet)";
+        feedbackLine =
+          "You have NOT typed or pasted the message in the target chat yet — do NOT confuse old chat history bubbles with a new message! Click the target chat input box, type the message, send it (Enter or Send button), then call done.";
+        continue;
+      }
       steps.push({ step: stepIdx, action: action.verb, ok: true, vlmMs, actionMs: 0, reason: summary });
       return { ok: true, model, assistantText: summary, steps, usage, toolEvents };
     }
@@ -1336,9 +1471,22 @@ export async function runFastGridCuaLoop(
     let blocked = false;
     const v = action.verb;
 
+    if (v === "wait") {
+      consecutiveWaits += 1;
+    } else {
+      consecutiveWaits = 0;
+    }
+    if (v === "scroll") {
+      consecutiveScrolls += 1;
+    } else {
+      consecutiveScrolls = 0;
+    }
+
     if (v === "click" || v === "double_click" || v === "right_click") {
-      const nx = Number(action.args.nx);
-      const ny = Number(action.args.ny);
+      const px = Number(action.args.nx);
+      const py = Number(action.args.ny);
+      const nx = toNormX(px);
+      const ny = toNormY(py);
       const btn = (action.args.button as "left" | "right" | "middle") ?? "left";
       const r =
         v === "double_click"
@@ -1348,53 +1496,80 @@ export async function runFastGridCuaLoop(
             : await worker.click(nx, ny, btn, signal);
       execOk = r.ok;
       execErr = r.error;
-      toolEvents.push({ toolName: v, args: { nx, ny, button: btn }, isError: !execOk });
+      toolEvents.push({ toolName: v, args: { px, py, nx, ny, button: btn }, isError: !execOk });
 
       const sameZone =
-        lastClickNorm !== null &&
-        Math.abs(nx - lastClickNorm.nx) <= 25 &&
-        Math.abs(ny - lastClickNorm.ny) <= 25 &&
+        lastClickPx !== null &&
+        Math.abs(px - lastClickPx.nx) <= 28 &&
+        Math.abs(py - lastClickPx.ny) <= 28 &&
+        fgTitle === lastClickFgTitle;
+      const sameBottomBand =
+        lastClickPx !== null &&
+        py >= capH * 0.72 &&
+        Math.abs(py - lastClickPx.ny) <= 28 &&
         fgTitle === lastClickFgTitle;
       sameClickStreak = sameZone && v === "click" ? sameClickStreak + 1 : 1;
-      lastClickNorm = { nx: Math.max(0, Math.min(1000, nx)), ny: Math.max(0, Math.min(1000, ny)) };
+      lastClickPx = {
+        nx: Math.max(0, Math.min(capW - 1, Math.round(px))),
+        ny: Math.max(0, Math.min(capH - 1, Math.round(py))),
+      };
       lastClickFgTitle = r.foreground?.title ?? fgTitle;
 
-      if (sameClickStreak >= 2) {
-        feedbackLine = `You clicked near (${nx},${ny}) ${sameClickStreak} times and the active window did not change. Stop clicking that icon! If you are trying to share a browser video or webpage, call copy_active_url to copy the exact URL directly, then focus_window on the target app and type it.`;
+      if (sameClickStreak >= 2 || (v === "click" && sameBottomBand)) {
+        feedbackLine =
+          py >= capH * 0.72
+            ? `You already clicked the bottom input area at (${Math.round(px)},${Math.round(py)}) — chat input boxes often only show a subtle '|' caret. Stop clicking and call type "..." NOW (include the exact copied URL if sharing a link!), then press enter.`
+            : `You clicked near pixel (${Math.round(px)},${Math.round(py)}) ${sameClickStreak} times and the active window did not change. Check the red crosshair badge and adjust coordinates or call focus_window / copy_active_url.`;
       }
     } else if (v === "scroll") {
-      const nx = Number(action.args.nx);
-      const ny = Number(action.args.ny);
+      const px = Number(action.args.nx);
+      const py = Number(action.args.ny);
+      const nx = toNormX(px);
+      const ny = toNormY(py);
       const dy = Number(action.args.dy);
       const r = await worker.scroll(nx, ny, dy, signal);
       execOk = r.ok;
       execErr = r.error;
-      toolEvents.push({ toolName: "scroll", args: { nx, ny, dy }, isError: !execOk });
+      toolEvents.push({ toolName: "scroll", args: { px, py, nx, ny, dy }, isError: !execOk });
+      if (consecutiveScrolls >= 2) {
+        feedbackLine = "You have already scrolled enough and seen the page content. Call write_file now with the exact URL from copy_active_url instead of scrolling again.";
+      }
     } else if (v === "type") {
       const txt = String(action.args.text ?? "");
       const r = await worker.type(txt, signal);
       execOk = r.ok;
       execErr = r.error;
+      if (execOk) hasTypedOrPastedAfterLeaveSource = true;
       toolEvents.push({ toolName: "type", args: { len: txt.length }, isError: !execOk });
     } else if (v === "replace_text") {
       const txt = String(action.args.text ?? "");
       const r = await worker.replaceText(txt, signal);
       execOk = r.ok;
       execErr = r.error;
+      if (execOk) hasTypedOrPastedAfterLeaveSource = true;
       toolEvents.push({ toolName: "replace_text", args: { len: txt.length }, isError: !execOk });
     } else if (v === "press") {
       const combo = String(action.args.combo ?? "");
       const r = await worker.press(combo, signal);
       execOk = r.ok;
       execErr = r.error;
+      const cl = combo.toLowerCase();
+      if (execOk && cl === "alt+f4") hasTypedOrPastedAfterLeaveSource = false;
+      if (execOk && cl === "ctrl+v") hasTypedOrPastedAfterLeaveSource = true;
+      if (execOk && cl === "enter" && isSendMessageTask && hasTypedOrPastedAfterLeaveSource) {
+        feedbackLine = "You pressed Enter to send the message. Check the screenshot: if your NEW message bubble visibly appears in the target chat, call done IMMEDIATELY (do NOT call wait or re-send the same link).";
+      }
       toolEvents.push({ toolName: "press", args: { key: combo }, isError: !execOk });
     } else if (v === "focus_window") {
       const q = String(action.args.text ?? "");
       const r = await worker.focusWindow(q, signal);
       execOk = r.ok;
       execErr = r.error;
-      lastClickNorm = null;
+      lastClickPx = null;
       sameClickStreak = 0;
+      if (execOk && /qq|muse|声潮|wechat|微信/i.test(q)) {
+        hasTypedOrPastedAfterLeaveSource = false;
+      }
       lastActionDesc = r.ok ? `focus_window "${q}" -> "${r.title}"` : `focus_window "${q}" failed (${r.error})`;
       toolEvents.push({ toolName: "focus_window", args: { query: q }, isError: !execOk });
     } else if (v === "copy_active_url") {
@@ -1429,7 +1604,7 @@ export async function runFastGridCuaLoop(
           execErr = err instanceof Error ? err.message : String(err);
         }
       }
-      lastClickNorm = null;
+      lastClickPx = null;
       sameClickStreak = 0;
       toolEvents.push({ toolName: "open_app", args: { app: appName }, isError: !execOk });
     } else if (v === "open_url") {
@@ -1437,7 +1612,7 @@ export async function runFastGridCuaLoop(
       const r = await openExternalUrl(url);
       execOk = r.ok;
       execErr = r.error;
-      lastClickNorm = null;
+      lastClickPx = null;
       sameClickStreak = 0;
       await sleep(500, signal);
       toolEvents.push({ toolName: "open_url", args: { url }, isError: !execOk });
@@ -1459,7 +1634,7 @@ export async function runFastGridCuaLoop(
           const sz = fs.statSync(targetPath).size;
           execOk = sz > 0;
           if (execOk) {
-            feedbackLine = `write_file succeeded: ${targetPath} (${sz} bytes verified on disk).`;
+            feedbackLine = `write_file succeeded: ${targetPath} (${sz} bytes verified on disk). File is already saved — do NOT call write_file again; call done now if no other steps remain.`;
           } else {
             execErr = "EMPTY_FILE_WRITTEN";
           }
@@ -1468,12 +1643,15 @@ export async function runFastGridCuaLoop(
           execErr = err instanceof Error ? err.message : String(err);
         }
       }
-      lastClickNorm = null;
+      lastClickPx = null;
       sameClickStreak = 0;
       toolEvents.push({ toolName: "write_file", args: { path: targetPath, len: content.length }, isError: !execOk });
     } else if (v === "wait") {
       const ms = Number(action.args.ms ?? 600);
       await sleep(ms, signal);
+      if (consecutiveWaits >= 2) {
+        feedbackLine = "Stop waiting! If your message has already been sent and received/acknowledged, call done now; otherwise take the next concrete action.";
+      }
       toolEvents.push({ toolName: "wait", args: { ms }, isError: false });
     }
 
