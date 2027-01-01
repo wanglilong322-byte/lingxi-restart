@@ -746,4 +746,52 @@ describe("realtime-ws-cua", () => {
       await new Promise<void>((r) => server.close(() => r()));
     }
   });
+
+  it("runFastGridCuaLoop sends thinking.type=disabled when thinkingLevel=off and falls back cleanly on 400", async () => {
+    const seenThinkingFlags: Array<unknown> = [];
+    let firstReq = true;
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString("utf8")) as { thinking?: unknown };
+        seenThinkingFlags.push(body.thinking);
+        if (firstReq && body.thinking) {
+          firstReq = false;
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "unknown parameter: thinking" } }));
+          return;
+        }
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(
+          JSON.stringify({
+            choices: [{ finish_reason: "stop", message: { content: 'done "ok"' } }],
+            usage: { prompt_tokens: 40, completion_tokens: 5, total_tokens: 45, completion_tokens_details: { reasoning_tokens: 0 } },
+          }),
+        );
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const addr = server.address() as { port: number };
+    try {
+      const res = await runFastGridCuaLoop("只用 say 回复连接正常，然后 done", {
+        llmConfig: {
+          provider: "openai-compatible",
+          api: "openai-completions",
+          baseUrl: `http://127.0.0.1:${addr.port}/v1`,
+          model: "mock-no-thinking",
+          apiKey: "test-key",
+          thinkingLevel: "off",
+          source: "env",
+        },
+        worker: makeFakeWorker(),
+        maxSteps: 4,
+      });
+
+      assert.equal(res.ok, true);
+      assert.deepEqual(seenThinkingFlags, [{ type: "disabled" }, undefined]);
+    } finally {
+      await new Promise<void>((r) => server.close(() => r()));
+    }
+  });
 });

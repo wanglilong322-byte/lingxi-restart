@@ -1098,6 +1098,8 @@ function isTruncatedGridFinishReason(reason?: string): boolean {
   return norm === "length" || norm === "max_tokens";
 }
 
+const unsupportedThinkingModels = new Set<string>();
+
 async function callHttpGridModel(
   llmConfig: LlmConfig,
   history: HttpHistoryTurn[],
@@ -1192,6 +1194,16 @@ async function callHttpGridModel(
         { type: "image_url", image_url: { url: `data:image/jpeg;base64,${jpegBase64}` } },
       ],
     });
+    const modelKey = `${base}::${model}`;
+    const sendThinkingOff = llmConfig.thinkingLevel === "off" && !unsupportedThinkingModels.has(modelKey);
+    const makeBody = (withThinkingOff: boolean) =>
+      JSON.stringify({
+        model,
+        temperature: 0.1,
+        max_tokens: 4096,
+        ...(withThinkingOff ? { thinking: { type: "disabled" } } : {}),
+        messages,
+      });
     res = await fetch(`${base}/chat/completions`, {
       method: "POST",
       headers: {
@@ -1199,13 +1211,25 @@ async function callHttpGridModel(
         Authorization: `Bearer ${apiKey}`,
       },
       signal: fetchSig,
-      body: JSON.stringify({
-        model,
-        temperature: 0.1,
-        max_tokens: 4096,
-        messages,
-      }),
+      body: makeBody(sendThinkingOff),
     });
+    if (!res.ok && res.status === 400 && sendThinkingOff) {
+      const errText = await res.text().catch(() => "");
+      if (/thinking|unknown|unsupported|unrecognized|extra/i.test(errText)) {
+        unsupportedThinkingModels.add(modelKey);
+        res = await fetch(`${base}/chat/completions`, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${apiKey}`,
+          },
+          signal: fetchSig,
+          body: makeBody(false),
+        });
+      } else {
+        throw new Error(`HTTP_GRID_400:${errText.slice(0, 140)}`);
+      }
+    }
   }
 
   if (!res.ok) {
